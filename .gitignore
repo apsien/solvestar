@@ -1,0 +1,12 @@
+# OS
+.DS_Store
+
+# Local tooling
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+
+# Secrets
+.env
+.env.*
+!.env.example

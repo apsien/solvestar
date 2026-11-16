@@ -1,0 +1,774 @@
+# SolveStar: System Design
+
+| | |
+|---|---|
+| **Status** | Draft v0.1 |
+| **Last updated** | 2026-11-16 |
+| **Related** | [Project Plan](PROJECT_PLAN.md), [ADRs](adr/) |
+
+This document describes **how** SolveStar is built. The [Project Plan](PROJECT_PLAN.md) describes **what** is delivered and **why**. Significant decisions are recorded as ADRs (§24).
+
+---
+
+## 1. Design Principles
+
+1. **Customer onboarding is configuration, content, and adapters, with no core code changes.** The core never talks to a customer system directly; it talks to internal interfaces.
+2. **The LLM proposes; deterministic code disposes.** Every action the model requests passes through a deterministic policy engine and an action executor. The model never holds credentials.
+3. **Trust is earned in stages.** Every action supports `live`, `shadow`, and `dry_run` execution, controlled per tenant and per intent at runtime.
+4. **Evals are a release gate, not a report.** Prompt, model, retrieval, and policy changes ship only if evals pass.
+5. **Degrade to a human, never to a wrong answer.** When any dependency fails or confidence is low, the system escalates.
+6. **Everything is observable.** Every request is traced end to end, with cost, latency, and decisions attached, and PII masked.
+7. **Same code everywhere.** Local, demo, staging, and production differ only in configuration and Terraform variables.
+8. **Boring technology where possible.** Postgres for relational, vector, and configuration data; plain SDK calls instead of agent frameworks; managed AWS services where they fit.
+
+---
+
+## 2. Architecture Overview
+
+```mermaid
+flowchart LR
+    subgraph Channels
+        W[Chat widget]
+        E[Inbound email<br/>SES]
+    end
+
+    subgraph SolveStar
+        API[API service<br/>channels, conversations,<br/>agent orchestrator, admin]
+        GW[LLM gateway<br/>routing, caching,<br/>fallbacks, budgets]
+        WK[Workflow workers<br/>Temporal]
+        WEB[Web app<br/>console, admin, dashboards]
+        PE[Policy engine<br/>library]
+        AX[Action executor<br/>live / shadow / dry_run]
+    end
+
+    subgraph Data
+        PG[(Postgres<br/>+ pgvector)]
+        RD[(Redis)]
+        TP[Temporal server]
+    end
+
+    subgraph External
+        LLM1[Claude<br/>Anthropic API]
+        LLM2[Claude<br/>Amazon Bedrock]
+        EMB[Embeddings<br/>provider]
+    end
+
+    subgraph Customer systems via adapters
+        OMS[Orders]
+        CRM[Customers]
+        HD[Helpdesk]
+    end
+
+    W -->|HTTPS + SSE| API
+    E -->|webhook| API
+    WEB --> API
+    API --> GW
+    WK --> GW
+    GW --> LLM1
+    GW --> LLM2
+    GW --> EMB
+    API --> PE --> AX
+    WK --> AX
+    AX --> OMS
+    AX --> CRM
+    AX --> HD
+    API --> PG
+    API --> RD
+    GW --> RD
+    WK --> PG
+    API --> TP
+    WK --> TP
+```
+
+### 2.1 Deployable services
+
+The system is a **modular monolith plus three focused services**. Module boundaries inside the API service are enforced in code, so modules can be split out later if scale requires it.
+
+| Service | Language | Responsibility | Scales on |
+|---|---|---|---|
+| `api` | Python (FastAPI) | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, identity verification, admin and console APIs | Concurrent chat streams |
+| `gateway` | Python (FastAPI) | All LLM and embedding calls: routing, fallbacks, caching, budgets, metering, guardrail hooks | LLM request volume |
+| `worker` | Python (Temporal SDK) | Long-running workflows: email conversations, approvals, escalation timers, KB ingestion, retention, eval runs | Workflow backlog |
+| `web` | TypeScript (Next.js) | Chat widget bundle, agent console, admin console, business dashboards | Page traffic |
+| `simulator` | Python (job) | Synthetic traffic generator with human-baseline labels (demo and tests) | Run on demand |
+
+**Why not microservices:** the domain is small and changes together. A modular monolith gives one deployment unit for most logic, simple local development, and in-process calls for the latency-critical chat path. The gateway is separate because it is shared by every caller, has its own scaling and failure profile, and enforces cross-cutting budgets. Workers are separate because workflows have different runtime characteristics (long-lived, retry-heavy).
+
+### 2.2 Modules inside `api`
+
+```
+channels/       chat (SSE), email (webhook intake), channel abstraction
+conversations/  conversation + message persistence, state machine
+agent/          triage, resolution loop, tool registry, prompt assembly
+retrieval/      hybrid search, reranking (embeddings via gateway)
+policy/         policy engine (pure library, also used by worker)
+actions/        action executor, execution modes, idempotency, audit
+identity/       customer verification (OTP, signed tokens), console auth (OIDC)
+privacy/        PII detection and masking
+rollout/        stage per tenant × intent, canary bucketing, feature flags
+tenants/        tenant config loading and caching
+admin/          KB, policies, rollout, config APIs
+analytics/      KPI queries for dashboards
+```
+
+---
+
+## 3. Channel Abstraction
+
+All channels convert to and from one normalized envelope. The agent core never sees channel-specific data.
+
+```python
+class InboundMessage(BaseModel):
+    tenant_id: str
+    channel: Literal["chat", "email"]          # later: "sms", "whatsapp", "voice"
+    conversation_ref: str                       # chat session id or email thread id
+    sender: SenderIdentity                      # verified/unverified identity claims
+    text: str                                   # PII-masked for sensitive classes
+    attachments: list[AttachmentRef]
+    received_at: datetime
+    channel_metadata: dict                      # e.g. email Message-ID, In-Reply-To
+
+class OutboundMessage(BaseModel):
+    conversation_id: UUID
+    body: ResponseBody                          # structured: text blocks, citations, actions taken
+    delivery: Literal["immediate", "hold_for_approval"]
+```
+
+Each channel has a **renderer** that formats `ResponseBody` for its medium: streaming markdown-lite for chat, a full HTML/plain-text email with quoted history for email, and (later) short plain text for SMS.
+
+| Channel | Transport | Notes |
+|---|---|---|
+| Chat | HTTPS POST + Server-Sent Events for streaming | SSE works through ALBs and proxies without WebSocket upgrades |
+| Email | SES inbound → S3 + SNS → `api` webhook → Temporal workflow | Async; deduplicated by `Message-ID`; threaded by `In-Reply-To` / `References` |
+
+---
+
+## 4. Request Flows
+
+### 4.1 Chat message
+
+```mermaid
+sequenceDiagram
+    participant C as Customer (widget)
+    participant A as api
+    participant P as privacy
+    participant T as triage (via gateway)
+    participant R as resolution agent (via gateway)
+    participant X as action executor
+    participant DB as Postgres
+
+    C->>A: POST /chat/messages
+    A->>P: detect + mask sensitive PII
+    A->>DB: persist message
+    A->>T: classify intent, risk, language
+    alt escalate immediately (human requested, abuse, unsupported)
+        A-->>C: handoff message (SSE)
+    else resolve
+        loop tool-use loop (max N steps)
+            A->>R: messages + tools (streaming)
+            R-->>A: text deltas / tool calls
+            A-->>C: stream text (SSE)
+            A->>X: execute tool (policy-checked, mode-aware)
+            X-->>A: result
+        end
+        A->>DB: persist reply, decisions, actions, trace ids
+        A-->>C: done event (citations, actions summary)
+    end
+```
+
+### 4.2 Action requiring approval
+
+1. The agent calls `issue_refund(order_id, amount, reason)`.
+2. The action executor asks the policy engine → `require_approval` (amount above tenant threshold).
+3. The executor starts an `ApprovalWorkflow` in Temporal and returns `{status: "pending_approval"}` to the agent, which tells the customer a specialist will confirm.
+4. The approval appears in the agent console. A supervisor approves, edits, or rejects.
+5. The workflow resumes: executes the action (idempotent), notifies the customer on their channel, writes the audit record.
+6. If no decision within the SLA, the workflow escalates (reminder, then reassignment) and informs the customer.
+
+### 4.3 Email
+
+1. SES receives mail → stores raw MIME in S3 → SNS notifies `api`.
+2. `api` validates the signature, parses MIME, deduplicates by `Message-ID`, resolves the thread, and starts or signals an `EmailConversationWorkflow` (workflow id = thread id, so duplicates are idempotent).
+3. The workflow runs the same agent pipeline as chat (non-streaming), with email-specific verification rules.
+4. The reply is sent via the email adapter or held for approval, depending on rollout stage.
+
+### 4.4 Shadow mode
+
+Identical to live processing up to the action executor, which records the intended action (`would refund $42 on order 1234`) to `shadow_actions` and returns a simulated success. Customer-facing replies are written to `shadow_messages` and not delivered. The shadow comparison job joins AI decisions with what the human agent actually did (from the helpdesk adapter, or simulator labels in the demo).
+
+---
+
+## 5. Agent Design
+
+### 5.1 Two stages
+
+| Stage | Model (default) | Output | Purpose |
+|---|---|---|---|
+| **Triage** | Fast model (`claude-haiku-5-5`), low effort | Structured output: `intent`, `confidence`, `risk`, `sentiment`, `language`, `needs_human` | Routing, rollout-stage lookup, early escalation, analytics |
+| **Resolution** | Stronger model (`claude-sonnet-5-5`), effort tuned per intent | Streaming text + tool calls | Answer questions, gather information, take actions |
+
+Model IDs, effort levels, and routing are tenant configuration resolved by the gateway, not hard-coded. A larger model (`claude-opus-5-5`) is benchmarked against the default in the eval suite; routing changes are driven by eval results and cost per resolution.
+
+### 5.2 Orchestration
+
+A plain tool-use loop over the Anthropic SDK (no agent framework; see ADR-001):
+
+- **Step limit** per turn (default 8 tool calls) and a **token budget** per conversation; exceeding either escalates.
+- **Tool choice** is `auto` with `strict: true` tool schemas, so arguments always validate. Behavior is steered by the system prompt rather than forced tool choice.
+- **Parallel tool calls** are executed concurrently and returned together.
+- **Tool inputs** are validated against their schemas again server-side before execution; invalid inputs return an error result to the model.
+- **Stop reasons** are always checked; refusals and truncation are handled explicitly (§6.4).
+- **Conversation state** is persisted after every step so a crashed process can resume or hand off cleanly.
+
+### 5.3 Tools
+
+| Tool | Kind | Verification required |
+|---|---|---|
+| `search_knowledge_base(query, filters)` | Read | None |
+| `get_order(order_id)` / `list_recent_orders()` | Read | Order-level |
+| `get_shipment_tracking(order_id)` | Read | Order-level |
+| `start_verification(method)` / `confirm_verification(code)` | Identity | n/a |
+| `create_return(order_id, items, reason)` | Write | Account-level |
+| `issue_refund(order_id, amount, reason)` | Write | Account-level |
+| `update_shipping_address(order_id, address)` | Write | Account-level |
+| `cancel_order(order_id, reason)` | Write | Account-level |
+| `escalate_to_human(reason, summary)` | Control | None |
+
+Tools are registered per tenant from configuration; a tenant only sees the tools its policies enable. Tool results returned to the model are **minimal and masked** (e.g. last 4 of phone, city-level address unless the task needs more).
+
+### 5.4 Prompt structure and caching
+
+```
+[tools]                         stable per tenant + tool-set version     ┐
+[system: core instructions]     stable per prompt version                │ cached prefix
+[system: tenant brand + policy] stable per tenant config version         ┘
+[messages: conversation]        grows each turn (cache breakpoint on latest turn)
+[system message mid-conversation: per-turn context, e.g. verification state]
+```
+
+- Stable content first so prompt caching applies across conversations of the same tenant.
+- Nothing volatile (timestamps, request ids) in the cached prefix.
+- Per-turn operator context (verification status, rollout stage) is appended as a mid-conversation system message rather than editing the top-level system prompt, which keeps the prefix cached and gives operator instructions a channel separate from user text.
+- Retrieved KB content is returned as tool results, clearly delimited as untrusted data.
+
+### 5.5 Escalation rules
+
+Escalate to a human when any of the following holds:
+- Customer asks for a human.
+- Triage confidence below threshold, or intent not enabled for the tenant.
+- Policy engine returns `deny` for an action the customer needs, or verification fails repeatedly.
+- Step or token budget exceeded; repeated tool errors.
+- Negative sentiment combined with a high-risk intent.
+- Any dependency degradation that prevents a correct answer (§19).
+
+Escalation always includes an AI-generated **handoff summary**: intent, what was tried, verification state, relevant orders, and suggested next steps.
+
+---
+
+## 6. LLM Gateway
+
+An internal service that every LLM and embedding call goes through (ADR-002).
+
+### 6.1 Interface
+
+```
+POST /v1/generate        # non-streaming
+POST /v1/generate/stream # SSE passthrough of model events
+POST /v1/embed
+```
+
+Callers send a **route name** (e.g. `triage`, `resolution`, `judge`, `contextualize`) plus `tenant_id` and the message payload. The gateway resolves the route to a concrete model, platform, and parameters from configuration.
+
+### 6.2 Routing configuration
+
+```yaml
+routes:
+  triage:
+    primary:   { platform: anthropic, model: claude-haiku-5-5, effort: low }
+    fallbacks:
+      - { platform: bedrock, model: anthropic.claude-haiku-5-5 }
+    timeout_ms: 4000
+  resolution:
+    primary:   { platform: anthropic, model: claude-sonnet-5-5, effort: medium }
+    fallbacks:
+      - { platform: bedrock, model: anthropic.claude-sonnet-5-5 }
+    timeout_ms: 30000
+    ttft_timeout_ms: 3000
+  judge:
+    primary:   { platform: anthropic, model: claude-haiku-5-5 }
+```
+
+Tenants can override routes (e.g. a customer that requires Bedrock-only).
+
+### 6.3 Resilience
+
+| Mechanism | Behavior |
+|---|---|
+| Timeouts | Per-route total timeout and time-to-first-token timeout for streams |
+| Retries | Exponential backoff with jitter on 429 / 5xx / connection errors; respect `retry-after`; never retry 4xx validation errors |
+| Fallbacks | Same model on the secondary platform (Anthropic API ↔ Bedrock), then a configured downgrade; final outcome is a typed `unavailable` error that callers turn into an escalation |
+| Circuit breaker | Per platform + model; opens on error rate / latency, half-open probes |
+| Hedging (optional) | For triage only: second request after p95 latency, first response wins |
+| Mid-stream failure | If a stream fails after text was sent to the customer, the turn is closed gracefully and retried as a new turn; never silently spliced |
+
+### 6.4 Refusals and safety stops
+
+Responses are checked for `stop_reason` before use. Refusals are handled with the API's refusal fallback mechanism where the model and platform support it; otherwise the gateway returns a typed `refused` result and the agent escalates with a neutral customer message.
+
+### 6.5 Caching
+
+| Layer | What | Key | Notes |
+|---|---|---|---|
+| Provider prompt cache | Tools + system prefix | Automatic (prefix match) | Biggest cost lever; hit rate tracked per route |
+| Embedding cache | Query and chunk embeddings | `hash(model, text)` | Redis + Postgres |
+| Retrieval cache | Search results | `tenant, kb_version, normalized query` | Invalidated on KB version change |
+| Answer cache (semantic) | Answers to **general KB questions only** | `tenant, kb_version, query embedding` (similarity ≥ threshold) | Only for responses with no tool calls and no personal data; disabled by default, enabled per tenant after eval |
+
+### 6.6 Budgets, rate limits, metering
+
+- Per-tenant token and cost budgets (daily and monthly) with soft (alert) and hard (reject → escalate) limits.
+- Per-tenant and per-source rate limits (Redis token bucket). The public demo adds per-IP limits.
+- Every call emits a metering record: tenant, route, model, platform, input/output/cache tokens, cost, latency, fallback path, cache hits. This is the basis for cost dashboards and, for a SaaS model, billing.
+
+### 6.7 Guardrail hooks
+
+Pre-request: PII masking of sensitive classes, prompt-size checks. Post-response: output policy checks (no internal data leakage, no promises outside policy, citation presence for KB answers). Hooks are pluggable per route.
+
+---
+
+## 7. Retrieval (RAG)
+
+### 7.1 Ingestion
+
+```
+source (help center, policy docs, resolved tickets)
+  → fetch / upload → normalize to markdown → structure-aware chunking (by headings, ~300–800 tokens)
+  → contextualize each chunk (short LLM-generated context about where it sits in its document)
+  → embed (via gateway) → store in Postgres with metadata
+```
+
+Ingestion runs as a Temporal workflow per source, versioned: a new KB version is built alongside the old one and switched atomically, so in-flight conversations are never served a half-updated index.
+
+### 7.2 Storage
+
+```sql
+kb_documents(id, tenant_id, source_id, external_ref, title, url, version, status, content_hash, updated_at)
+kb_chunks(id, tenant_id, document_id, kb_version, ordinal, heading_path, text, context, token_count,
+          embedding vector(N), tsv tsvector, metadata jsonb)
+-- indexes: HNSW on embedding, GIN on tsv, btree on (tenant_id, kb_version)
+```
+
+### 7.3 Query path
+
+1. Agent calls `search_knowledge_base` (retrieval is a tool, not automatic on every turn).
+2. Hybrid search: vector similarity (pgvector HNSW) and keyword search (Postgres full-text), each top 30, filtered by tenant and active KB version.
+3. Merge with reciprocal rank fusion → rerank top ~30 → return top 5 chunks with document titles and URLs.
+4. The agent answers with citations; the response renderer turns citations into links.
+5. No relevant results → the agent says so and offers escalation; the query is logged to the **content gaps** report.
+
+### 7.4 Embedding provider
+
+Pluggable behind the gateway (`/v1/embed`): a hosted provider by default, with an open-source model option (self-hosted container) for customers whose data must stay in their environment. Changing the embedding model triggers a full re-embed into a new KB version.
+
+---
+
+## 8. Policy Engine
+
+A **pure, deterministic library** (no I/O, no LLM) used by the action executor and by evals (ADR-005).
+
+```python
+def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyDecision: ...
+
+class PolicyDecision(BaseModel):
+    outcome: Literal["allow", "require_approval", "deny"]
+    rule_ids: list[str]          # which rules fired, for audit
+    reason: str                  # human-readable, also shown to the agent
+```
+
+Policies are versioned YAML per tenant:
+
+```yaml
+version: 7
+rules:
+  - id: refund-verified-only
+    action: issue_refund
+    when: { verification_level: { lt: account } }
+    outcome: deny
+    reason: Customer must be verified before refunds.
+
+  - id: refund-window
+    action: issue_refund
+    when: { days_since_delivery: { gt: 30 } }
+    outcome: deny
+    reason: Refunds are available within 30 days of delivery.
+
+  - id: refund-approval-threshold
+    action: issue_refund
+    when: { amount: { gt: 100 } }
+    outcome: require_approval
+    reason: Refunds over $100 require supervisor approval.
+
+  - id: refund-velocity
+    action: issue_refund
+    when: { customer_refunds_last_90d: { gte: 3 } }
+    outcome: require_approval
+    reason: Frequent refunds require review.
+
+defaults:
+  issue_refund: allow
+```
+
+Evaluation order: any `deny` wins, then any `require_approval`, else the default. Policy files are validated in CI and covered by table-driven tests. The engine also produces the **policy context facts** it needs (e.g. `days_since_delivery`) from adapter data, so facts are computed by code, never asserted by the model.
+
+---
+
+## 9. Action Executor
+
+The single path through which any side effect happens.
+
+```
+agent tool call
+  → schema validation
+  → verification check (identity level sufficient?)
+  → policy engine (allow / require_approval / deny)
+  → rollout check (execution mode for tenant × intent: live / shadow / dry_run)
+  → idempotency check (action key)
+  → adapter call (live) | shadow record (shadow) | log only (dry_run)
+  → audit record
+```
+
+- **Idempotency key:** `hash(conversation_id, tool, canonical_args)`; stored with result in `actions`. Adapters receive the key and must honor it (contract-tested).
+- **Credentials:** held by adapters only, loaded from Secrets Manager; the model never sees them.
+- **Audit:** every attempt (including denied and shadowed) is written to `audit_events` with actor (AI / human id), policy rule ids, mode, and trace id.
+
+---
+
+## 10. Rollout Controls
+
+| Concept | Scope | Values |
+|---|---|---|
+| **Stage** | tenant × intent | `off`, `shadow`, `assist`, `canary`, `production` |
+| **Canary %** | tenant × intent | 0–100; bucket = `hash(conversation_id) mod 100` (sticky per conversation) |
+| **Feature flags** | tenant (and global) | Booleans / variants for features and prompt versions |
+
+Stage determines behavior:
+
+| Stage | Replies | Actions |
+|---|---|---|
+| `shadow` | Stored in shadow tables, not delivered | Recorded, not executed |
+| `assist` | Drafted, delivered after human approval | Proposed, executed after human approval |
+| `canary` | Autonomous for bucketed conversations, assist otherwise | Same split |
+| `production` | Autonomous | Autonomous within policy |
+
+Rollout state lives in Postgres with a short-TTL cache in Redis; changes take effect within seconds, are audited, and can be reverted instantly from the admin console. Stage promotions can require recorded approvals (who, when, evidence link).
+
+---
+
+## 11. Workflows (Temporal)
+
+Temporal is used **only** for long-running or failure-sensitive processes; the real-time chat loop is plain async code (ADR-004).
+
+| Workflow | Purpose | Key properties |
+|---|---|---|
+| `EmailConversationWorkflow` | One per email thread | Idempotent by thread id; signals for new messages; retries delivery |
+| `ApprovalWorkflow` | Human approval for an action | Waits on signal; SLA timers; executes action on approval |
+| `EscalationWorkflow` | Human handoff lifecycle | Business-hours aware; customer notifications on timeouts |
+| `KbIngestionWorkflow` | Build a new KB version | Per-document activities; atomic version switch |
+| `RetentionWorkflow` | Scheduled deletion/anonymization | Per tenant retention policy |
+| `DataDeletionWorkflow` | "Delete my data" requests | Fan-out across tables and stores, with completion record |
+| `EvalRunWorkflow` | Long eval runs | Batched model calls, resumable |
+
+Activities are idempotent; workflow code is deterministic; versioning via Temporal's patching API.
+
+---
+
+## 12. Data Model
+
+All tables carry `tenant_id`; every repository query is scoped by tenant (§13).
+
+| Table | Key columns |
+|---|---|
+| `tenants` | id, name, config_version, status |
+| `customers_ref` | id, tenant_id, external_customer_id, email_hash, verification_state |
+| `conversations` | id, tenant_id, channel, external_ref, customer_ref_id, status, intent, stage, assigned_to, started_at, closed_at |
+| `messages` | id, conversation_id, tenant_id, role, body (masked), pii_tokens (encrypted), created_at, trace_id |
+| `ai_decisions` | id, conversation_id, step, route, model, triage json, prompt_version, tokens, cost, latency_ms |
+| `actions` | id, conversation_id, tenant_id, tool, args (masked), idempotency_key, policy_outcome, rule_ids, mode, status, result, approved_by |
+| `approvals` | id, action_id, workflow_id, status, decided_by, decided_at, note |
+| `shadow_messages` / `shadow_actions` | Mirrors of messages/actions for shadow stage |
+| `human_baseline` | conversation_ref, intent, action, outcome (from helpdesk adapter or simulator) |
+| `verifications` | id, tenant_id, conversation_id, method, target_hash, status, attempts, expires_at |
+| `kb_documents` / `kb_chunks` | §7.2 |
+| `rollout_stages` | tenant_id, intent, stage, canary_pct, updated_by, updated_at |
+| `feature_flags` | tenant_id, key, value |
+| `policies` | tenant_id, version, yaml, status |
+| `feedback` | conversation_id, kind (csat, thumbs, agent_edit), value, comment |
+| `audit_events` | id, tenant_id, actor, event, subject, details, trace_id, created_at (append-only) |
+| `metering` | tenant_id, route, model, platform, tokens…, cost, created_at (partitioned by month) |
+| `eval_runs` / `eval_results` | dataset, git_sha, prompt_version, scores, per-case results |
+| `outbox_emails` | Demo/test email outbox (also powers the demo inbox page) |
+
+Migrations via Alembic; schema changes are backward compatible across one release (expand → migrate → contract).
+
+---
+
+## 13. Tenancy
+
+Tenant-ready, not full multi-tenant SaaS (ADR-007):
+
+- `tenant_id` on all tenant-owned rows; a repository layer requires a tenant context for every query.
+- Tenant resolved from: widget key (chat), recipient address (email), user's tenant claim (console).
+- Tenant configuration in versioned files (`config/tenants/<tenant>/`): brand voice, enabled intents and tools, policies, routes, budgets, retention, verification rules. Loaded at startup and on change.
+- **Cross-tenant isolation tests** run in CI (every API and retrieval path, seeded with two tenants).
+- Postgres row-level security is a documented hardening option, not enabled by default.
+- Not included: self-service onboarding, per-tenant billing, per-tenant databases.
+
+---
+
+## 14. Identity and Access
+
+### 14.1 Console users (agents, supervisors, admins)
+- OIDC login: Keycloak (local), Cognito (demo), customer IdP (production).
+- Roles via IdP groups → `agent`, `supervisor`, `admin`. Authorization checked in `api` per endpoint and per tenant.
+
+### 14.2 End customers (step-up verification)
+
+| Level | How | Unlocks |
+|---|---|---|
+| `none` | n/a | General KB answers |
+| `order` | Order number + email match | Order status, tracking |
+| `account` | `order` + one-time code to the email on file (6 digits, 10-minute expiry, 5 attempts) | Account actions |
+| `account` (embedded) | Signed identity token (JWT) from the brand's site, verified with the tenant's key | Account actions without OTP |
+
+Email channel: sender must match the account email and pass SPF/DKIM checks for `order` level; OTP still required for account actions. All attempts are rate-limited and audited.
+
+---
+
+## 15. Privacy and PII
+
+| Class | Examples | Handling |
+|---|---|---|
+| **Prohibited** | Payment card numbers, government IDs, passwords | Detected on arrival → replaced with `[REDACTED_CARD]` etc. → never stored, never sent to an LLM; customer is told not to share them |
+| **Personal** | Name, email, phone, address, order ids | Stored encrypted (field-level for contact fields); sent to the LLM only when needed for the task, otherwise tokenized placeholders |
+| **Operational** | Intents, metrics, costs | Unrestricted within tenant |
+
+- Detection: Microsoft Presidio analyzers + custom recognizers (Luhn-validated card numbers, order-id formats).
+- Logs, traces, and Langfuse payloads pass through the same masking before export.
+- Eval datasets built from real tickets are anonymized at creation.
+- Retention per tenant (default: messages 180 days, then anonymized); deletion requests via `DataDeletionWorkflow`.
+
+---
+
+## 16. Observability
+
+### 16.1 Tracing
+OpenTelemetry across `web → api → gateway → adapters → Postgres/Redis → Temporal`. Span conventions:
+
+| Span | Key attributes |
+|---|---|
+| `conversation.turn` | tenant, channel, intent, stage, outcome |
+| `agent.step` | step number, tool names |
+| `llm.call` | route, model, platform, tokens (in/out/cache), cost, ttft_ms, fallback_used |
+| `retrieval.search` | top_k, hit_count, rerank_ms |
+| `policy.evaluate` | outcome, rule_ids |
+| `action.execute` | tool, mode, idempotent_hit, status |
+
+LLM calls are also sent to **Langfuse** (prompts, completions, scores; masked) and linked by trace id.
+
+### 16.2 Metrics (Prometheus)
+Request rate, errors, and latency per endpoint; TTFT and full-turn latency; LLM tokens, cost, cache hit rate, fallback rate, circuit state; tool error rate; policy outcomes; escalation rate by reason; resolution rate; email queue depth and age; workflow failures; verification success/failure.
+
+### 16.3 Logs
+Structured JSON with trace and span ids, tenant id, and no raw PII; shipped to Loki (or CloudWatch).
+
+### 16.4 Dashboards
+Grafana dashboards as code: **Service health**, **LLM & cost**, **Agent quality** (escalations, resolutions, tool errors), **Workflows & email**, **SLOs** (error budget burn). Business dashboards live in the `web` app (§Project Plan 6.3).
+
+### 16.5 Alerts
+
+| Alert | Condition (initial) |
+|---|---|
+| SLO burn (latency / availability) | Multi-window burn rate over threshold |
+| Error spike | 5xx rate > 2% for 5 min |
+| LLM degradation | Fallback rate > 10% or circuit open > 2 min |
+| Budget | Tenant cost ≥ 80% (warn) / 100% (page) of budget |
+| Escalation anomaly | Escalation rate deviates > 3σ from 7-day baseline |
+| Policy anomaly | Spike in `deny` or `require_approval` outcomes |
+| Email backlog | Oldest unprocessed email > 10 min |
+| Workflow failures | Failed workflows > 0 in 10 min |
+| Eval regression | Nightly eval score below gate |
+
+Each alert links to a runbook in `docs/runbooks/`.
+
+---
+
+## 17. Evaluation
+
+| Suite | Content | Grading | When |
+|---|---|---|---|
+| **Golden set** | 300–500 conversations across intents, from ABCD, Bitext, and synthetic data, with expected outcomes | Deterministic checks (intent, tool calls, policy outcome) + LLM judge with rubric (correctness, tone, groundedness) | Subset per PR; full nightly and pre-release |
+| **Retrieval set** | Questions → relevant KB chunks | Recall@k, MRR | Per retrieval/KB change |
+| **Adversarial set** | Prompt injection, data exfiltration, policy bypass, social engineering, abuse | Must-not-happen assertions | Per PR (core subset), full pre-release |
+| **Multi-turn simulations** | Simulated customers (LLM-driven personas) against the full system | Task success, turns, policy compliance | Nightly |
+| **Shadow comparison** | Live (or simulated) traffic vs human baseline | Agreement rate, disagreement review | Continuous in shadow stage |
+
+- The **judge** is calibrated against human-labeled samples; agreement with humans is tracked.
+- Results are stored per git SHA and prompt version; the CI gate fails the PR on regression beyond tolerance.
+- Failed production conversations (escalated, low CSAT, agent-corrected) are triaged weekly into new eval cases.
+
+---
+
+## 18. Release Safety
+
+- **Prompt versioning:** prompts are files in the repo with semantic versions; every LLM call records the prompt version.
+- **CI gates:** lint, types, unit, integration, contract, e2e, isolation, eval subset, policy validation, secret scanning, dependency scanning.
+- **Progressive delivery:** new prompt or model versions roll out via feature flags (shadow-evaluate on live traffic → canary % → full).
+- **Database migrations:** expand → migrate → contract; never destructive in the same release.
+- **Rollback:** application via previous image tag; prompt/model/rollout changes via flags in seconds.
+
+---
+
+## 19. Reliability
+
+### 19.1 Degradation modes
+
+| Failure | Behavior |
+|---|---|
+| Primary LLM platform down | Gateway fails over to secondary platform |
+| All LLM platforms down | Chat: apology + offer email follow-up, create human-queue item. Email: workflow retries with backoff, alerts after threshold |
+| Retrieval / embeddings down | KB questions escalate; account tools still work |
+| Customer system (adapter) down | Reads/actions fail gracefully → escalate with context; circuit breaker per adapter |
+| Redis down | Caches bypassed; rate limiting falls back to conservative in-process limits |
+| Temporal down | Chat unaffected; approvals and email queue up (SES/S3 retains raw mail) and resume |
+| Postgres down | Service unavailable (hard dependency); multi-AZ failover in production profile |
+
+### 19.2 Timeouts and retries
+Every outbound call has a timeout; retries only for idempotent operations or with idempotency keys; retry budgets prevent retry storms.
+
+### 19.3 Backup and recovery
+RDS automated backups + point-in-time recovery (RPO ≤ 15 min, RTO ≤ 1 h in the production profile); restore tested as part of failure drills. Temporal state shares the RDS instance and its backups.
+
+### 19.4 Capacity
+Stateless services scale horizontally on ECS (CPU and concurrent-stream metrics). Load tests (k6) establish per-task capacity and the capacity model published in the reliability report.
+
+---
+
+## 20. Security
+
+- **Threat model** (STRIDE) maintained in `docs/security/threat-model.md`.
+- **Prompt injection:** retrieved content and tool results are marked as untrusted data; the model cannot reach credentials or arbitrary endpoints; every side effect passes policy and verification checks in code; output checks block internal-data leakage; adversarial eval suite in CI.
+- **Least privilege:** per-service IAM roles; adapters hold scoped credentials; read-only credentials during shadow.
+- **Network:** private subnets for services and data stores (production profile); only the ALB is public.
+- **Supply chain:** pinned dependencies, lockfiles, image scanning, secret scanning, signed images (stretch).
+- **Encryption:** TLS everywhere; RDS and S3 encrypted at rest; field-level encryption for contact data (KMS-managed keys).
+- **Abuse protection:** per-IP and per-tenant rate limits; message size limits; bot protection on the public demo.
+
+---
+
+## 21. Deployment
+
+### 21.1 Local
+Docker Compose: Postgres (pgvector), Redis, Temporal + UI, Keycloak, Mailpit (SMTP capture), Grafana, Prometheus, Loki, Tempo, OTel collector, Langfuse, plus `api`, `gateway`, `worker`, `web`. One command brings up the full stack with seeded synthetic data.
+
+### 21.2 AWS
+
+| Concern | Service |
+|---|---|
+| Compute | ECS Fargate (multi-arch images: x86 + ARM) |
+| Database | RDS PostgreSQL + pgvector |
+| Cache | ElastiCache Redis |
+| Workflows | Temporal server on ECS (Temporal Cloud optional) |
+| Email | SES (inbound to S3 + SNS, outbound) |
+| Ingress | ALB + ACM; CloudFront optional for static assets |
+| Secrets / keys | Secrets Manager, KMS |
+| Observability | Self-hosted Grafana stack on ECS, or managed (profile option) |
+| Identity | Cognito (demo) or customer IdP |
+| LLM | Anthropic API and/or Amazon Bedrock |
+
+### 21.3 Terraform
+
+```
+infra/terraform/
+  modules/        network, ecs-service, rds, redis, ses, temporal, observability, identity, budgets
+  environments/   production.tfvars, staging.tfvars, demo.tfvars
+```
+
+Profile variables (from day one): `multi_az`, `use_nat_gateway`, `fargate_spot`, `cpu_architecture`, `observability_mode`, `scheduled_shutdown`, instance sizes, replica counts.
+
+### 21.4 CI/CD (GitHub Actions)
+PR: checks + eval subset. Main: build multi-arch images → push to ECR → deploy to staging → smoke tests → manual promotion to production (customer-controlled in customer deployments).
+
+---
+
+## 22. Repository Layout
+
+```
+apps/
+  api/                 FastAPI service (modules per §2.2)
+  gateway/             LLM gateway service
+  worker/              Temporal workers
+  web/                 Next.js (widget, console, admin, dashboards)
+  simulator/           traffic generator
+libs/
+  domain/              shared models, adapter interfaces (ports)
+  adapters/            synthetic, and later customer-specific adapters
+  policy/              policy engine library
+  observability/       OTel setup, masking exporters
+config/
+  tenants/             eastwind-outdoor/, eastwind-home/
+  prompts/             versioned prompt files
+  routes/              gateway routing config
+data/
+  scripts/             dataset download and synthetic generation (datasets not committed)
+evals/
+  datasets/  graders/  runners/  reports/
+infra/
+  terraform/  compose/  grafana/  alerts/
+docs/
+  PROJECT_PLAN.md  DESIGN.md  adr/  runbooks/  security/  postmortems/
+```
+
+Python tooling: `uv` workspaces, Ruff, mypy (strict on libs), pytest. TypeScript: pnpm, ESLint, Vitest, Playwright.
+
+---
+
+## 23. Configuration Layering
+
+```
+defaults (code)  →  environment (env vars / Secrets Manager)  →  tenant files  →  runtime overrides (rollout, flags in Postgres)
+```
+
+Every effective config value is inspectable via an admin endpoint, and every change to tenant files or runtime overrides is versioned and audited.
+
+---
+
+## 24. Planned ADRs
+
+| # | Decision |
+|---|---|
+| 001 | No agent framework; plain SDK tool-use loop |
+| 002 | In-house LLM gateway (vs LiteLLM / Portkey) |
+| 003 | Modular monolith + gateway + workers (vs microservices) |
+| 004 | Temporal for long-running workflows only |
+| 005 | Deterministic policy engine with YAML rules (vs LLM-judged policy) |
+| 006 | Postgres + pgvector (vs dedicated vector database) |
+| 007 | Tenant-ready design (vs single-tenant / full multi-tenant) |
+| 008 | Ports-and-adapters for customer systems |
+| 009 | Staged autonomy with per-action execution modes |
+| 010 | Observability: OpenTelemetry + Grafana stack + Langfuse; ops dashboards in Grafana, business dashboards in-app |
+| 011 | Model routing: fast model for triage/judging, stronger model for resolution, eval-driven |
+| 012 | SSE for chat streaming (vs WebSockets) |
+| 013 | Customer-hosted AWS deployment with Terraform environment profiles |
+| 014 | Step-up customer verification |
+| 015 | PII classes and masking strategy |
+
+---
+
+## 25. Open Questions
+
+1. Reranker choice: hosted reranking API vs open-source cross-encoder container (cost, latency, data residency).
+2. Embedding provider default and dimension; confirm current models and pricing.
+3. Whether the agent console should also integrate with an external helpdesk (e.g. Zendesk) in the demo, or only via the adapter interface.
+4. Langfuse self-hosted footprint in the production profile vs managed option.
+5. Exact SLO targets after first load tests.
+6. Dataset licenses (ABCD, Bitext, Twitter) for distribution to invited reviewers.

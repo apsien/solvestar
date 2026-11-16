@@ -16,7 +16,7 @@ This document describes **how** SolveStar is built. The [Project Plan](PROJECT_P
 2. **The LLM proposes; deterministic code disposes.** Every action the model requests passes through a deterministic policy engine and an action executor. The model never holds credentials.
 3. **Trust is earned in stages.** Every action supports `live`, `shadow`, and `dry_run` execution, controlled per tenant and per intent at runtime.
 4. **Evals are a release gate, not a report.** Prompt, model, retrieval, and policy changes ship only if evals pass.
-5. **Degrade to a human, never to a wrong answer.** When any dependency fails or confidence is low, the system escalates.
+5. **When in doubt, reassign to a human rather than risk a wrong answer.** When any dependency fails or confidence is low, the conversation is reassigned to a human agent with full context.
 6. **Everything is observable.** Every request is traced end to end, with cost, latency, and decisions attached, and PII masked.
 7. **Same code everywhere.** Local, demo, staging, and production differ only in configuration and Terraform variables.
 8. **Boring technology where possible.** Postgres for relational, vector, and configuration data; plain SDK calls instead of agent frameworks; managed AWS services where they fit.

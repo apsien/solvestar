@@ -109,6 +109,7 @@ SolveStar is an AI customer support platform deployed **in Eastwind's own AWS ac
 - Voice (phone) channel.
 - Multi-language support.
 - Kubernetes (EKS) deployment option.
+- **Built-in helpdesk for small customers.** For customers without a helpdesk (support handled via shared inbox or spreadsheets), SolveStar provides a lightweight system of record: tickets, assignment, status, notes, and customer history in the agent console, implemented as a native `HelpdeskService` adapter. Targets the hosted (SaaS) offering; requires inbox connectors (Gmail, Outlook) and commerce-platform adapters (e.g. Shopify).
 
 ---
 
@@ -427,7 +428,7 @@ The platform itself is built in these phases before customer deployment. Each ph
 | 3 | Email channel (inbound and outbound, threading, idempotency) |
 | 4 | Observability and alerting, SLOs, business dashboards, AWS deployment via Terraform, load tests |
 | 5 | Release safety (eval gates in CI, canary/shadow, feature flags), shadow mode and rollout controls, traffic simulator, incident drills, runbooks, demo environment and walkthrough |
-| Stretch | SMS / WhatsApp, voice, multi-language, Kubernetes option |
+| Stretch | SMS / WhatsApp, voice, multi-language, Kubernetes option, built-in helpdesk for small customers |
 
 ## Appendix B: Key Technology Choices
 

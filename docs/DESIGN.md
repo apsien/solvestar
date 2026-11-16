@@ -141,6 +141,31 @@ Each channel has a **renderer** that formats `ResponseBody` for its medium: stre
 | Chat | HTTPS POST + Server-Sent Events for streaming | SSE works through ALBs and proxies without WebSocket upgrades |
 | Email | SES inbound → S3 + SNS → `api` webhook → Temporal workflow | Async; deduplicated by `Message-ID`; threaded by `In-Reply-To` / `References` |
 
+### 3.1 Helpdesk integration
+
+The customer's helpdesk (e.g. Zendesk, Freshdesk, Gorgias) remains the **system of record for support cases**: human agents work there, and the customer's reporting, customer history, and QA processes run on it. SolveStar integrates with it through the `HelpdeskService` port; it does not replace it.
+
+**What each system holds:**
+
+| Helpdesk (business record) | SolveStar database (working copy + AI layer) |
+|---|---|
+| Ticket per conversation, customer-visible transcript, AI summary, final status, tags (`ai_resolved`, `intent:refund`) | Live conversation state, AI decisions (model, prompt version, cost), tool calls, policy decisions, action idempotency, shadow-mode records, masked text and encrypted PII tokens |
+
+**Sync:** on escalation, SolveStar creates or updates a ticket with the transcript, a summary (intent, what was tried, verification status), and hands it to the right queue. On AI resolution, it logs a solved ticket so every case appears in the helpdesk. Timing is configurable per tenant (default: at escalation and resolution; optionally a ticket at conversation start for live supervision). Internal AI data and shadow-mode activity are never written to the helpdesk. `conversations.helpdesk_ticket_id` links the two.
+
+**Integration patterns** (per channel, per tenant):
+
+| | A. SolveStar in front | B. SolveStar behind the helpdesk |
+|---|---|---|
+| Chat | SolveStar chat widget | Helpdesk chat hands off to SolveStar |
+| Email | Support address routes to SolveStar (SES) | Email arrives in the helpdesk; webhook to SolveStar, which replies via the helpdesk API |
+| Helpdesk sees | Transcript at escalation / resolution | Everything, live |
+| Best for | Chat, new channels | Email at customers with established helpdesk workflows |
+
+The build implements pattern A for chat and email; pattern B is an additional channel adapter. Customers commonly mix them (A for chat, B for email).
+
+**Customers without a helpdesk** (stretch goal): a built-in `HelpdeskService` adapter stores tickets in the SolveStar database, and the agent console provides lightweight ticket management. In the demo, the agent console plus a simulated helpdesk stands in for the customer's helpdesk.
+
 ---
 
 ## 4. Request Flows
@@ -490,7 +515,7 @@ All tables carry `tenant_id`; every repository query is scoped by tenant (§13).
 |---|---|
 | `tenants` | id, name, config_version, status |
 | `customers_ref` | id, tenant_id, external_customer_id, email_hash, verification_state |
-| `conversations` | id, tenant_id, channel, external_ref, customer_ref_id, status, intent, stage, assigned_to, started_at, closed_at |
+| `conversations` | id, tenant_id, channel, external_ref (channel thread id), helpdesk_ticket_id, customer_ref_id, status, intent, stage, assigned_to, started_at, closed_at |
 | `messages` | id, conversation_id, tenant_id, role, body (masked), pii_tokens (encrypted), created_at, trace_id |
 | `ai_decisions` | id, conversation_id, step, route, model, triage json, prompt_version, tokens, cost, latency_ms |
 | `actions` | id, conversation_id, tenant_id, tool, args (masked), idempotency_key, policy_outcome, rule_ids, mode, status, result, approved_by |
@@ -768,7 +793,7 @@ Every effective config value is inspectable via an admin endpoint, and every cha
 
 1. Reranker choice: hosted reranking API vs open-source cross-encoder container (cost, latency, data residency).
 2. Embedding provider default and dimension; confirm current models and pricing.
-3. Whether the agent console should also integrate with an external helpdesk (e.g. Zendesk) in the demo, or only via the adapter interface.
+3. ~~Whether the agent console should also integrate with an external helpdesk (e.g. Zendesk) in the demo, or only via the adapter interface.~~ Resolved: see §3.1.
 4. Langfuse self-hosted footprint in the production profile vs managed option.
 5. Exact SLO targets after first load tests.
 6. Dataset licenses (ABCD, Bitext, Twitter) for distribution to invited reviewers.

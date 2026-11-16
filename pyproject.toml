@@ -1,0 +1,47 @@
+[project]
+name = "solvestar"
+version = "0.1.0"
+description = "SolveStar AI customer support platform"
+requires-python = ">=3.12"
+dependencies = [
+    "solvestar-api",
+    "solvestar-gateway",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["apps/*"]
+
+[tool.uv.sources]
+solvestar-api = { workspace = true }
+solvestar-gateway = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "httpx2",
+    "mypy",
+    "pytest",
+    "ruff",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["solvestar_api", "solvestar_gateway"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["solvestar_api", "solvestar_gateway"]
+
+[tool.pytest.ini_options]
+testpaths = ["apps"]
+addopts = "--import-mode=importlib"

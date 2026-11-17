@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "SolveStar API service: channels, conversations, agent orchestration, admin"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic",
     "fastapi",
+    "psycopg[binary]",
+    "pydantic-settings",
+    "pyyaml",
+    "sqlalchemy",
     "uvicorn[standard]",
 ]
 

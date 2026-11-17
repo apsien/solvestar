@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "SolveStar AI customer support platform"
 requires-python = ">=3.12"
 dependencies = [
+    "eastwind-mock",
+    "solvestar-adapters",
     "solvestar-api",
+    "solvestar-domain",
     "solvestar-gateway",
 ]
 
@@ -12,10 +15,13 @@ dependencies = [
 package = false
 
 [tool.uv.workspace]
-members = ["apps/*"]
+members = ["apps/*", "libs/*"]
 
 [tool.uv.sources]
+eastwind-mock = { workspace = true }
+solvestar-adapters = { workspace = true }
 solvestar-api = { workspace = true }
+solvestar-domain = { workspace = true }
 solvestar-gateway = { workspace = true }
 
 [dependency-groups]
@@ -24,6 +30,7 @@ dev = [
     "mypy",
     "pytest",
     "ruff",
+    "types-pyyaml",
 ]
 
 [tool.ruff]
@@ -35,13 +42,26 @@ extend-exclude = ["docs"]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["solvestar_api", "solvestar_gateway"]
+known-first-party = [
+    "eastwind_mock",
+    "solvestar_adapters",
+    "solvestar_api",
+    "solvestar_domain",
+    "solvestar_gateway",
+]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-packages = ["solvestar_api", "solvestar_gateway"]
+plugins = ["pydantic.mypy"]
+packages = [
+    "eastwind_mock",
+    "solvestar_adapters",
+    "solvestar_api",
+    "solvestar_domain",
+    "solvestar_gateway",
+]
 
 [tool.pytest.ini_options]
-testpaths = ["apps"]
+testpaths = ["apps", "libs"]
 addopts = "--import-mode=importlib"

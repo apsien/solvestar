@@ -1,0 +1,6 @@
+id: eastwind-home
+name: Eastwind Home
+config_version: 1
+commerce:
+  adapter: eastwind
+  store: home

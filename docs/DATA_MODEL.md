@@ -1,0 +1,454 @@
+# SolveStar: Data Model
+
+| | |
+|---|---|
+| **Status** | Living document, updated when the schema changes |
+| **Last updated** | 2026-11-16 |
+| **Related** | [System Design §12](DESIGN.md#12-data-model), [Architecture](ARCHITECTURE.md), [Flows](FLOWS.md), [ADR-006](adr/006-postgres-pgvector.md), [ADR-007](adr/007-tenant-ready-design.md), [ADR-008](adr/008-ports-and-adapters.md) |
+
+This document describes the databases SolveStar uses, every table built so far, how tables relate, and which tables arrive in later phases. Built tables are described from the code (`apps/api/src/solvestar_api/db/models.py`, `apps/eastwind-mock/src/eastwind_mock/schema.py`); planned tables follow DESIGN.md §12 and may change when their item is planned.
+
+---
+
+## 1. Two databases, two owners
+
+| | `solvestar` | `eastwind_commerce` |
+|---|---|---|
+| **What it is** | SolveStar's own database, created when SolveStar is deployed | The customer's existing commerce system (orders, customers, products) |
+| **In this repo** | Real schema, managed by Alembic migrations | Simulated by `apps/eastwind-mock` for development and demos |
+| **Who owns the data** | The customer (runs in the customer's AWS account) | The customer |
+| **Who owns the schema** | SolveStar (the vendor) | The customer |
+| **How SolveStar reaches it** | Directly (SQLAlchemy) | **Only** through the commerce API, via the Eastwind adapter. Never by SQL |
+| **Holds** | Conversations, messages, AI decisions, audit trail, and (later) knowledge base, actions, approvals, rollout state | Business records: orders, shipments, refunds, customers, products |
+
+```mermaid
+flowchart LR
+    subgraph SolveStar
+        API[api service]
+        AD[Eastwind adapter]
+        SDB[(solvestar<br/>Postgres)]
+    end
+    subgraph Eastwind["Eastwind (customer systems)"]
+        EAPI[Commerce API<br/>simulated: eastwind-mock]
+        EDB[(eastwind_commerce<br/>Postgres)]
+    end
+    API -->|SQL| SDB
+    API --> AD -->|HTTPS, read-only today| EAPI --> EDB
+```
+
+SolveStar keeps **references** to customer records (`customers_ref.external_customer_id`, order ids in messages), never copies of them. Order details are fetched live through the adapter on each request, so they are always current and the customer's system stays the system of record.
+
+Locally, both databases live in the same Postgres container for convenience. At a real customer they are separate systems.
+
+---
+
+## 2. `solvestar` database: built tables
+
+Created by migration `0001_initial_schema` (item 1.2).
+
+### 2.1 Entity relationship diagram
+
+```mermaid
+erDiagram
+    tenants ||--o{ customers_ref : "has"
+    tenants ||--o{ conversations : "has"
+    tenants ||--o{ messages : "scopes"
+    tenants ||--o{ ai_decisions : "scopes"
+    tenants ||--o{ audit_events : "has"
+    customers_ref |o--o{ conversations : "identified in"
+    conversations ||--o{ messages : "contains"
+    conversations ||--o{ ai_decisions : "records"
+
+    tenants {
+        string id PK "eastwind-outdoor"
+        string name
+        int config_version
+        string status "active"
+        timestamptz created_at
+    }
+    customers_ref {
+        uuid id PK
+        string tenant_id FK
+        string external_customer_id "UK with tenant_id"
+        string email_hash "indexed"
+        string verification_state "none"
+        timestamptz created_at
+    }
+    conversations {
+        uuid id PK
+        string tenant_id FK
+        string channel "chat, email"
+        string external_ref "UK with tenant_id, channel"
+        uuid customer_ref_id FK "nullable"
+        string status
+        string intent "nullable"
+        string stage "rollout stage"
+        string assigned_to "nullable"
+        timestamptz started_at
+        timestamptz closed_at "nullable"
+    }
+    messages {
+        uuid id PK
+        uuid conversation_id FK
+        string tenant_id FK
+        string role
+        string body "PII-masked"
+        bytea pii_tokens "encrypted, nullable"
+        timestamptz created_at
+        string trace_id
+    }
+    ai_decisions {
+        uuid id PK
+        uuid conversation_id FK
+        string tenant_id FK
+        string step
+        string route
+        string model
+        jsonb triage "nullable"
+        string prompt_version
+        int input_tokens
+        int output_tokens
+        numeric cost_usd
+        int latency_ms
+        timestamptz created_at
+        string trace_id
+    }
+    audit_events {
+        bigint id PK "identity"
+        string tenant_id FK
+        string actor
+        string event
+        string subject "nullable"
+        jsonb details
+        string trace_id
+        timestamptz created_at
+    }
+```
+
+**Cardinality:**
+- A tenant has many customer references, conversations, and audit events. Every tenant-owned row carries `tenant_id`.
+- A conversation belongs to one tenant and has many messages and AI decisions.
+- A conversation is linked to **zero or one** customer reference: zero while the customer is anonymous, set once they are identified (for example by order number and email).
+- A customer reference can appear in many conversations over time.
+
+`messages` and `ai_decisions` carry `tenant_id` as well as `conversation_id`, even though the tenant could be found through the conversation. This keeps every query tenant-scoped without a join (DESIGN.md §13) and makes per-tenant retention and deletion simple.
+
+### 2.2 Tables
+
+#### `tenants`
+One row per brand SolveStar serves. Synced from `config/tenants/<id>/tenant.yaml` by `python -m solvestar_api.tenants.sync` (idempotent upsert). The YAML file is the source of truth; the row exists so other tables can reference the tenant with a foreign key.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | text, PK | Matches the config directory name, e.g. `eastwind-outdoor` |
+| `name` | text | Display name, e.g. `Eastwind Outdoor` |
+| `config_version` | integer | Version of the tenant config file, recorded so decisions can be traced to the config in force |
+| `status` | text, default `active` | |
+| `created_at` | timestamptz, default now | |
+
+Example: `('eastwind-outdoor', 'Eastwind Outdoor', 1, 'active', …)`
+
+#### `customers_ref`
+A **pointer** to a customer in the tenant's own systems. No profile data (name, address, phone) is copied; those are fetched through the adapter when needed.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `tenant_id` | text, FK → `tenants.id`, indexed | |
+| `external_customer_id` | text | The customer's id in the tenant's system, e.g. `EO-C100189`. Unique per tenant |
+| `email_hash` | text, nullable, indexed | Hash of the normalized email, to find a returning customer without storing the address |
+| `verification_state` | text, default `none` | Highest verification level reached: `none`, `order`, `account` (DESIGN.md §14.2) |
+| `created_at` | timestamptz | |
+
+Constraint: `uq_customers_ref_tenant_id_external_customer_id` (`tenant_id`, `external_customer_id`).
+
+#### `conversations`
+One row per support conversation on any channel. SolveStar's working record; the helpdesk ticket is the business record (DESIGN.md §3.1).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `tenant_id` | text, FK, indexed | |
+| `channel` | text | `chat` or `email` (later `sms`, `whatsapp`, `voice`) |
+| `external_ref` | text, nullable | Channel thread id: chat session id or email thread id |
+| `customer_ref_id` | uuid, FK → `customers_ref.id`, nullable, indexed | Set once the customer is identified |
+| `status` | text | Lifecycle state; values in [FLOWS.md §2](FLOWS.md#2-conversation-lifecycle) |
+| `intent` | text, nullable | Latest triage intent, e.g. `order_status` |
+| `stage` | text | Rollout stage applied to this conversation (`shadow`, `assist`, `canary`, `production`), fixed at start so behaviour is consistent within a conversation |
+| `assigned_to` | text, nullable | Human agent or queue after escalation |
+| `started_at` | timestamptz | |
+| `closed_at` | timestamptz, nullable | |
+
+Constraints and indexes:
+- `uq_conversations_tenant_id_channel_external_ref`: the same chat session or email thread maps to one conversation, so redelivered email or a reconnecting widget cannot create duplicates.
+- `ix_conversations_tenant_id_status`: the console's "open conversations for this tenant" queries.
+
+#### `messages`
+Every message in a conversation, from any party.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `conversation_id` | uuid, FK, indexed | |
+| `tenant_id` | text, FK, indexed | |
+| `role` | text | Who wrote it; values in [FLOWS.md §2](FLOWS.md#2-conversation-lifecycle) |
+| `body` | text | Message text, PII-masked once masking is enabled (item 2.7), e.g. `My order [ORDER_1] hasn't arrived` |
+| `pii_tokens` | bytea, nullable | Encrypted map from placeholders to original values, so authorized users can see the original |
+| `created_at` | timestamptz | |
+| `trace_id` | text, nullable | Links to the distributed trace for the turn (Phase 4) |
+
+#### `ai_decisions`
+One row per model call made for a conversation: the evidence for what the AI did, why, and what it cost.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `conversation_id` | uuid, FK, indexed | |
+| `tenant_id` | text, FK, indexed | |
+| `step` | text | Which step of the turn, e.g. `triage`, `resolution:1`, `handoff_summary` |
+| `route` | text | Gateway route used, e.g. `triage`, `resolution` |
+| `model` | text | Model that answered, e.g. `claude-haiku-5-5` (may differ from the route's primary after a fallback) |
+| `triage` | jsonb, nullable | Structured triage output: intent, confidence, risk, sentiment, language, needs_human |
+| `prompt_version` | text | Version of the prompt file used |
+| `input_tokens`, `output_tokens` | integer | |
+| `cost_usd` | numeric(12,6) | |
+| `latency_ms` | integer | |
+| `created_at` | timestamptz | |
+| `trace_id` | text, nullable | |
+
+Example: `step='triage', route='triage', model='claude-haiku-5-5', triage={"intent": "order_status", "confidence": 0.93, "risk": "low", "sentiment": "neutral", "language": "en", "needs_human": false}, input_tokens=812, output_tokens=64, cost_usd=0.001132, latency_ms=410`. (Illustrative values.)
+
+#### `audit_events`
+Append-only record of security- and business-relevant events: who did what, to what, and when.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigint, identity PK | Monotonic, so events have a total order |
+| `tenant_id` | text, FK | |
+| `actor` | text | `ai`, `system`, or a user id |
+| `event` | text | e.g. `conversation.escalated`, `verification.succeeded`, `action.denied` |
+| `subject` | text, nullable | What the event is about, e.g. a conversation id or order id |
+| `details` | jsonb, default `{}` | Event data, e.g. policy rule ids, execution mode |
+| `trace_id` | text, nullable | |
+| `created_at` | timestamptz | |
+
+Index: `ix_audit_events_tenant_id_created_at`, for "events for this tenant in this period".
+
+**Append-only enforcement:** the migration installs the trigger `audit_events_append_only` (function of the same name), which raises `audit_events is append-only` on any `UPDATE` or `DELETE`. This holds even for code with full table privileges. Retention of audit events (deleting old rows) will need a separate, audited mechanism (for example partition drops) when retention is built.
+
+---
+
+## 3. `solvestar` database: planned tables
+
+From DESIGN.md §12, with the implementation item that adds each. Columns are indicative; each is designed when its item is planned. All carry `tenant_id` (tenant edges omitted from the diagram for readability).
+
+```mermaid
+erDiagram
+    conversations ||--o{ verifications : "attempts"
+    conversations ||--o{ actions : "requests"
+    actions ||--o| approvals : "may need"
+    conversations ||--o{ feedback : "receives"
+    conversations ||--o{ shadow_messages : "shadow of messages"
+    conversations ||--o{ shadow_actions : "shadow of actions"
+    kb_documents ||--o{ kb_chunks : "split into"
+    eval_runs ||--o{ eval_results : "contains"
+
+    conversations {
+        uuid id PK
+        string helpdesk_ticket_id "added in 1.5"
+    }
+    kb_documents {
+        uuid id PK
+        string tenant_id
+        string title
+        string url
+        int version
+        string content_hash
+    }
+    kb_chunks {
+        uuid id PK
+        uuid document_id FK
+        int kb_version
+        string heading_path
+        string text
+        vector embedding "HNSW index"
+        tsvector tsv "GIN index"
+    }
+    actions {
+        uuid id PK
+        uuid conversation_id FK
+        string tool
+        jsonb args "masked"
+        string idempotency_key UK
+        string policy_outcome
+        string mode "live, shadow, dry_run"
+        string status
+    }
+    approvals {
+        uuid id PK
+        uuid action_id FK
+        string workflow_id
+        string status
+        string decided_by
+    }
+    verifications {
+        uuid id PK
+        uuid conversation_id FK
+        string method "order, otp, jwt"
+        string status
+        int attempts
+        timestamptz expires_at
+    }
+```
+
+| Table(s) | Purpose | Item |
+|---|---|---|
+| `metering` | One row per LLM or embedding call: tenant, route, model, platform, tokens, cost, latency, fallback path. Partitioned by month | 1.3 |
+| `kb_documents`, `kb_chunks` | Help-center content, chunked and embedded, with KB versions switched atomically | 1.4 |
+| `conversations.helpdesk_ticket_id` (column) | Link to the ticket in the customer's helpdesk | 1.5 |
+| `eval_runs`, `eval_results` | Eval results per git SHA and prompt version (may start as files) | 1.7 |
+| `verifications` | Verification attempts: method, status, attempts, expiry | 2.1 |
+| `policies` | Active policy version per tenant (policy content lives in versioned YAML) | 2.2 |
+| `actions` | Every side-effect attempt with idempotency key, policy outcome, mode, result | 2.3 |
+| `approvals` | Human approval for an action, linked to its Temporal workflow | 2.4 |
+| `outbox_emails` | Demo and test email outbox | 3.2 |
+| `rollout_stages`, `feature_flags` | Stage and canary % per tenant × intent; feature flags | 5.1 |
+| `shadow_messages`, `shadow_actions` | What the AI would have said and done in shadow stage | 5.2 |
+| `human_baseline` | What human agents actually did, for shadow comparison | 5.2, 5.3 |
+| `feedback` | CSAT, thumbs, agent edits | Not yet scheduled |
+
+Two open data-model points are listed in [FLOWS.md §5](FLOWS.md#5-open-points-found-while-drawing-the-flows): where per-conversation verification lives before `verifications` exists, and the agreed values for `status` and `role`.
+
+---
+
+## 4. `eastwind_commerce` database (simulated customer system)
+
+This schema belongs to the (simulated) customer, not to SolveStar. It is created directly from metadata by `make seed` (no migrations: reseeding rebuilds it), and SolveStar never queries it; it exists so the mock API has realistic data behind it. Amounts are integer cents. Both stores share the tables, separated by a `store` column (`outdoor`, `home`).
+
+### 4.1 Entity relationship diagram
+
+```mermaid
+erDiagram
+    customers ||--o{ orders : "places"
+    orders ||--|{ order_lines : "contains"
+    products ||--o{ order_lines : "sold as"
+    orders ||--o{ fulfillments : "shipped in"
+    fulfillments ||--|{ tracking_events : "tracked by"
+    orders ||--o{ refunds : "refunded by"
+
+    products {
+        string sku PK "EO-TNT-0101"
+        string store "indexed"
+        string name
+        string category
+        int price_cents
+        bool final_sale
+        int warranty_months
+    }
+    customers {
+        string id PK "EO-C100189"
+        string store "indexed"
+        string email
+        string first_name
+        string last_name
+        string phone "nullable"
+        jsonb address "nullable"
+        timestamptz created_at
+    }
+    orders {
+        string id PK "EO-101734"
+        string store "indexed"
+        string customer_id FK "indexed"
+        string status
+        timestamptz placed_at
+        int subtotal_cents
+        int shipping_cents
+        int tax_cents
+        int total_cents
+        jsonb shipping_address
+        timestamptz cancelled_at "nullable"
+    }
+    order_lines {
+        string order_id PK, FK
+        int line_no PK
+        string sku FK
+        int quantity
+        int unit_price_cents
+    }
+    fulfillments {
+        string id PK "EO-101734-F1"
+        string order_id FK "indexed"
+        string carrier
+        string tracking_number
+        string status
+        text_array skus
+        timestamptz shipped_at "nullable"
+        date estimated_delivery "nullable"
+        timestamptz delivered_at "nullable"
+    }
+    tracking_events {
+        string fulfillment_id PK, FK
+        int seq PK
+        timestamptz occurred_at
+        string status
+        string location "nullable"
+        string description
+    }
+    refunds {
+        string id PK "EO-100034-R1"
+        string order_id FK "indexed"
+        int amount_cents
+        string reason
+        timestamptz created_at
+    }
+```
+
+**Notes:**
+- An order has one or more lines and zero or more fulfillments (none while processing or if cancelled; more than one for a partial shipment).
+- `fulfillments.skus` lists which products a shipment carries. It is an array rather than a link table, matching how many commerce systems expose it.
+- `tracking_events` are ordered by `seq` within a fulfillment.
+- Order status values: `processing`, `partially_shipped`, `shipped`, `delivered`, `cancelled`. Shipment and tracking status values: `label_created`, `in_transit`, `out_for_delivery`, `delivered`, `exception`.
+
+### 4.2 Example: a lost-shipment order (planted scenario)
+
+| Table | Row |
+|---|---|
+| `orders` | `EO-101734`, customer `EO-C100189`, `shipped`, subtotal 37485, shipping 0, tax 2999, total 40484 |
+| `order_lines` | line 1: `EO-FTW-0402` × 2 at 10995; line 2: `EO-TNT-0501` × 1 at 15495 |
+| `fulfillments` | `EO-101734-F1`, UPS, `in_transit`, both SKUs, estimated delivery long past, not delivered |
+| `tracking_events` | 1 `label_created` Reno, NV → 2 `in_transit` (picked up) Reno, NV → 3 `in_transit` Louisville, KY, then no further updates |
+
+Ids are stable for a given seed; dates are relative to the time of seeding.
+
+### 4.3 From Eastwind's API to SolveStar's domain model
+
+The mock API returns Eastwind's own JSON shape. The adapter (`libs/adapters/src/solvestar_adapters/eastwind.py`) maps it to SolveStar's domain models (`libs/domain/src/solvestar_domain/models.py`), so nothing else in SolveStar depends on Eastwind's schema (ADR-008).
+
+| Eastwind (table → API field) | Domain model | Mapping |
+|---|---|---|
+| `customers` → customer object | `Customer` | `address` is exposed as `default_address` → `Address` |
+| `products` → product object | `Product` | `price_cents` → `price: Money` |
+| `orders` → order object | `Order` | `*_cents` → `Money` (cents ÷ 100 as `Decimal`, with currency) |
+| `order_lines` + `products` → `line_items[]` | `OrderLine` | API joins product `name` and `final_sale` onto each line |
+| `fulfillments` → `fulfillments[]` | `Shipment` | Renamed; status mapped to `ShipmentStatus` |
+| `tracking_events` → `fulfillments[].tracking_events[]` | `TrackingEvent` | |
+| `refunds` → `refunds[]` | `Refund` | `amount_cents` → `amount: Money` |
+
+Error handling at the boundary: a missing record (HTTP 404) becomes `None`; timeouts, connection errors, other non-200 responses, invalid JSON, and payloads that do not match the expected shape all become `UpstreamError`, which the agent turns into a graceful escalation ([FLOWS.md F7](FLOWS.md#f7-degraded-dependencies)).
+
+Each tenant is configured with its adapter and store (`config/tenants/eastwind-outdoor/tenant.yaml`: `commerce: {adapter: eastwind, store: outdoor}`), and the adapter prefixes every request with `/stores/<store>`, so one tenant can never read another store's records.
+
+---
+
+## 5. Conventions
+
+| Topic | Convention |
+|---|---|
+| Tenant scoping | Every tenant-owned row has `tenant_id`; every query filters by it (enforced by the repository layer in item 2.5; isolation tests in CI) |
+| Primary keys | UUID for SolveStar rows; identity `bigint` for `audit_events` (ordering); text for `tenants` (readable ids from config) |
+| Status-like columns | Plain text validated in application code, so adding a value needs no migration |
+| Timestamps | `timestamptz`, stored in UTC, defaulting to `now()` |
+| Money | `numeric` in SolveStar (`cost_usd`); `Decimal` with currency in domain models; integer cents in Eastwind's system |
+| Naming | Constraint and index names follow a fixed convention (`pk_`, `fk_`, `uq_`, `ix_`), so migrations are reproducible |
+| Personal data | Not copied from customer systems; message text is masked and original values are held encrypted (item 2.7, ADR-015) |
+| Migrations | Alembic, `apps/api/migrations/`; every migration upgrades and downgrades (tested); changes are backward compatible across one release: expand → migrate → contract (DESIGN.md §18) |

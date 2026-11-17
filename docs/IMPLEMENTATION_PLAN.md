@@ -53,7 +53,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | Design wording: human reassignment principle | `docs/design-wording` | `3b13e63` |
 | [ADRs 001–015](adr/): key decisions | `docs/adrs` | `0ccee46` |
 | Helpdesk integration (DESIGN.md §3.1) and built-in helpdesk stretch goal (Project Plan §4.3) | `docs/helpdesk-integration` | `c61b093` |
-| Implementation Plan (this document) | `docs/implementation-plan` | This branch |
+| Implementation Plan (this document) | `docs/implementation-plan` | `d9c84a8` |
+| [Architecture](ARCHITECTURE.md), [Flows](FLOWS.md), [Data Model](DATA_MODEL.md) | `docs/architecture` | This branch |
 
 `.gitignore` (OS files, local tooling files, secrets) was committed directly to `main` before the first branch (`0cd8af7`).
 

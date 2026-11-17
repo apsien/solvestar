@@ -1,0 +1,286 @@
+# SolveStar: Architecture
+
+| | |
+|---|---|
+| **Status** | Living document, updated as components are built |
+| **Last updated** | 2026-11-16 |
+| **Related** | [System Design](DESIGN.md) (detailed design), [Data Model](DATA_MODEL.md), [Flows](FLOWS.md), [ADRs](adr/), [Implementation Plan](IMPLEMENTATION_PLAN.md) |
+
+This document shows every component of SolveStar, the systems around it, and how they talk to each other, at three levels of zoom: the system in its environment, the deployable services and data stores, and the modules inside the API service. Each component is marked with its build status. Design details live in DESIGN.md; this document is the map.
+
+**Status legend:** ✅ built · 🔜 next · ⏳ planned (with implementation item)
+
+---
+
+## 1. System context
+
+Who uses SolveStar, and which outside systems it depends on.
+
+```mermaid
+flowchart TB
+    CUST([End customer<br/>shopper of a brand])
+    STAFF([Support staff<br/>agents, supervisors])
+    ADMIN([Customer admins<br/>support ops, IT])
+
+    SS[[SolveStar<br/>AI customer support platform]]
+
+    subgraph CS["Customer's existing systems (Eastwind)"]
+        SITE[Brand storefront<br/>embeds chat widget]
+        COM[Commerce API<br/>orders, customers, products]
+        HD[Helpdesk<br/>tickets, human agents]
+        IDP[Identity provider<br/>staff login]
+    end
+
+    subgraph EXT["External services"]
+        ANT[Anthropic API<br/>Claude models]
+        BR[Amazon Bedrock<br/>Claude models, fallback]
+        EMB[Embeddings provider]
+        SES[Email<br/>Amazon SES]
+    end
+
+    CUST -->|chat in the widget| SITE
+    SITE -->|widget: HTTPS + SSE| SS
+    CUST -->|email| SES
+    SES -->|inbound mail| SS
+    SS -->|replies| SES
+    STAFF -->|console| SS
+    STAFF -->|work escalated tickets| HD
+    ADMIN -->|configure, roll out, monitor| SS
+    SS -->|read orders; later actions| COM
+    SS -->|create and update tickets| HD
+    SS -->|staff sign-in| IDP
+    SS -->|LLM calls| ANT
+    SS -->|LLM calls on failover| BR
+    SS -->|embeddings| EMB
+```
+
+| Party or system | Relationship to SolveStar |
+|---|---|
+| End customer | Asks for help by chat (widget on the brand site) or email. Never logs in to SolveStar; identity is verified per conversation (DESIGN.md §14.2) |
+| Support staff | Handle escalations and approvals. Work in the customer's helpdesk (system of record) and SolveStar's console (approvals, live conversations) |
+| Customer admins | Configure tenants, policies, and rollout stages; watch dashboards |
+| Commerce API | Source of truth for orders, shipments, refunds, customers, products. Reached only through an adapter (ADR-008). Simulated by `apps/eastwind-mock` |
+| Helpdesk | System of record for support cases (DESIGN.md §3.1). Reached only through the `HelpdeskService` port. Simulated in item 1.5 |
+| Identity provider | Staff sign-in by OIDC. Keycloak locally |
+| Anthropic API, Bedrock | Claude models. Only the gateway calls them |
+| Embeddings provider | Vectors for retrieval. Only the gateway calls it (provider is an open decision) |
+| Email (SES) | Inbound and outbound email channel. Mailpit locally |
+
+---
+
+## 2. Containers: services and data stores
+
+### 2.1 Diagram
+
+Everything inside the SolveStar boundary runs in the **customer's AWS account** (ADR-013); the vendor ships the software. Arrows point from caller to callee.
+
+```mermaid
+flowchart LR
+    subgraph Clients
+        WID[Chat widget<br/>in brand site]
+        CON[Console<br/>browser]
+    end
+
+    subgraph SolveStar["SolveStar (customer's AWS account)"]
+        WEB[web<br/>Next.js<br/>⏳ 1.6]
+        API[api<br/>FastAPI<br/>✅ skeleton]
+        GW[gateway<br/>FastAPI<br/>🔜 1.3]
+        WK[worker<br/>Temporal workers<br/>⏳ 2.4]
+        PG[(Postgres + pgvector<br/>solvestar DB<br/>✅)]
+        RD[(Redis<br/>✅ running, unused)]
+        TP[Temporal server<br/>✅ running, unused]
+    end
+
+    subgraph Customer["Customer systems"]
+        COM[Commerce API<br/>✅ simulated]
+        HD[Helpdesk<br/>⏳ 1.5 simulated]
+        IDP[IdP<br/>✅ Keycloak running]
+    end
+
+    subgraph External
+        ANT[Anthropic API]
+        BR[Bedrock<br/>⏳ 4.4]
+        EMB[Embeddings]
+        SES[SES / Mailpit<br/>⏳ 3.1]
+    end
+
+    WID -->|HTTPS, SSE| API
+    CON --> WEB
+    WEB -->|HTTPS| API
+    SES -->|webhook| API
+    API -->|HTTPS| GW
+    WK -->|HTTPS| GW
+    API -->|adapters, HTTPS| COM
+    API -->|adapter, HTTPS| HD
+    WK -->|adapters, HTTPS| COM
+    WK -->|adapter, HTTPS| HD
+    WK -->|send| SES
+    API -->|SQL| PG
+    WK -->|SQL| PG
+    GW -->|SQL: metering| PG
+    API --> RD
+    GW --> RD
+    API -->|start, signal workflows| TP
+    WK -->|poll tasks| TP
+    TP -->|SQL| PG
+    WEB -->|OIDC| IDP
+    GW --> ANT
+    GW --> BR
+    GW --> EMB
+```
+
+### 2.2 Services
+
+| Service | Responsibility | Status |
+|---|---|---|
+| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ skeleton with `/healthz`, schema, tenant sync; agent in 1.5, chat in 1.6 |
+| `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ skeleton with `/healthz`; built in 1.3 |
+| `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ⏳ 2.4 |
+| `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ⏳ 1.6 (widget), 2.6 (console) |
+| `simulator` | Synthetic customer traffic with human-baseline labels, for shadow mode and demos | ⏳ 5.3 |
+| `eastwind-mock` | **Not part of SolveStar.** Stands in for the customer's commerce system in development and demos | ✅ |
+
+**Why this split:** most logic changes together and the chat path is latency-sensitive, so it lives in one service with in-process calls. The gateway is separate because every caller shares it and it has its own failure and scaling profile; the worker is separate because workflows are long-lived and retry-heavy (DESIGN.md §2.1, ADR-003).
+
+### 2.3 Data stores
+
+| Store | Holds | Used by | Status |
+|---|---|---|---|
+| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, and later KB vectors, actions, approvals, metering, rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ schema 0001 |
+| Postgres (Temporal's DBs) | Workflow state | Temporal server | ✅ running |
+| Redis | Caches (embeddings, retrieval, rollout state), rate-limit buckets. Never the only copy of anything | api, gateway | ✅ running, first used in 1.3 |
+| Temporal server | Durable workflow execution | api (starts and signals), worker (executes) | ✅ running, first used in 2.4 |
+
+### 2.4 Local development
+
+`make up` starts the infrastructure in Docker; services run on the host with `make run-api`, `make run-gateway`, `make run-eastwind`.
+
+| Component | Local address |
+|---|---|
+| api | http://localhost:8000 |
+| gateway | http://localhost:8001 |
+| eastwind-mock (commerce API) | http://localhost:8002 |
+| Postgres | localhost:5432 (`solvestar`, `eastwind_commerce`, Temporal's DBs) |
+| Redis | localhost:6379 |
+| Temporal / UI | localhost:7233 / http://localhost:8080 |
+| Keycloak (IdP) | http://localhost:8081 |
+| Mailpit (email) | SMTP localhost:1025, UI http://localhost:8025 |
+
+---
+
+## 3. Components inside `api`
+
+Modules with enforced boundaries (DESIGN.md §2.2). Arrows show which module calls which.
+
+```mermaid
+flowchart TB
+    subgraph api
+        CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>⏳ 1.6 / 3.1]
+        PR[privacy<br/>PII detection, masking<br/>⏳ 2.7]
+        CV[conversations<br/>state machine, persistence<br/>⏳ 1.5]
+        RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
+        AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>⏳ 1.5]
+        RT[retrieval<br/>hybrid search, rerank<br/>⏳ 1.4]
+        ID[identity<br/>verification, staff auth<br/>⏳ 1.5 / 2.1 / 2.6]
+        AX[actions<br/>action executor<br/>⏳ 2.3]
+        PO[policy<br/>libs/policy, pure<br/>⏳ 2.2]
+        TN[tenants<br/>config load, sync<br/>✅]
+        ADM[admin and console APIs<br/>⏳ 2.6]
+    end
+
+    subgraph libs
+        DOM[libs/domain<br/>models, ports<br/>✅]
+        ADP[libs/adapters<br/>Eastwind adapter ✅<br/>helpdesk ⏳ 1.5]
+    end
+
+    GW[gateway]
+    PG[(Postgres)]
+
+    CH --> PR --> CV
+    CV --> RO
+    CV --> AG
+    AG -->|LLM calls| GW
+    AG -->|search_knowledge_base| RT
+    RT -->|embed query| GW
+    RT --> PG
+    AG -->|read tools| ADP
+    AG -->|verification tools| ID
+    AG -->|write tools| AX
+    AX --> ID
+    AX --> PO
+    AX --> RO
+    AX --> ADP
+    AG -->|escalate_to_human| ADP
+    CV --> PG
+    AX --> PG
+    ADM --> CV
+    ADM --> RO
+    ADM --> TN
+    TN --> PG
+    ADP -.implements.-> DOM
+```
+
+| Module | Responsibility | Key rule |
+|---|---|---|
+| `channels` | Convert chat and email to and from the normalized `InboundMessage` / `OutboundMessage` envelope; render replies per medium | The agent never sees channel-specific data |
+| `privacy` | Detect and mask PII before anything is stored or sent to a model | Prohibited data (cards, government ids) is never stored or sent |
+| `conversations` | Conversation and message persistence, lifecycle state machine ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)) | State persisted after every agent step |
+| `rollout` | Stage and canary bucket for tenant × intent | Decides whether replies and actions are live, assisted, or shadowed |
+| `agent` | Triage, resolution tool-use loop, tool registry, prompt assembly, escalation rules, handoff summary | Every LLM call goes through the gateway; step and token limits |
+| `retrieval` | Hybrid vector and keyword search, rank fusion, reranking, citations | Always filtered by tenant and active KB version |
+| `identity` | Customer verification (order, one-time code, signed token); staff OIDC | Order details never revealed before verification |
+| `actions` | The single path for side effects: validation → verification → policy → mode → idempotency → adapter → audit | No side effect bypasses it |
+| `policy` | Pure, deterministic rule evaluation (`allow`, `require_approval`, `deny`) | No I/O, no LLM; facts computed by code |
+| `tenants` | Load tenant config files; sync to the `tenants` table | Config files are the source of truth |
+| `admin` | Console and admin APIs: conversations, approvals, KB, policies, rollout | Role checks per endpoint and tenant |
+
+**Ports and adapters** (`libs/domain`, `libs/adapters`, ADR-008): the core depends only on the ports (`CustomerService`, `OrderService`, `ProductService`, later `HelpdeskService` and write methods). Each tenant is wired to adapters for its own systems. Replacing the Eastwind adapter with one for another commerce platform changes nothing else.
+
+---
+
+## 4. Interactions
+
+Every connection between components, with its contract and failure behaviour. Timeouts and retry figures are initial values from DESIGN.md and are tuned under load (item 4.5).
+
+| # | From → To | Protocol | Sync / async | Auth | Timeout and retries | On failure | Status |
+|---|---|---|---|---|---|---|---|
+| 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE | Sync, streaming | Widget key identifies tenant; per-IP and per-tenant rate limits | Client reconnects SSE; duplicate sends ignored by client message id ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ⏳ 1.6 |
+| 2 | SES → api | SNS-signed webhook; raw mail in S3 | Async | SNS signature check | SNS redelivers; dedup by `Message-ID` | Mail retained in S3; processed when api recovers | ⏳ 3.1 |
+| 3 | web (console) → api | HTTPS JSON | Sync | OIDC token, role checks | Standard | Error shown to staff | ⏳ 2.6 |
+| 4 | api, worker → gateway | HTTPS JSON; SSE for streaming | Sync | Service credential (internal network) | Per-route total and time-to-first-token timeouts | Typed `unavailable` / `refused` result → escalate | 🔜 1.3 |
+| 5 | gateway → Anthropic API | HTTPS (Anthropic SDK), streaming | Sync | API key (Secrets Manager) | Backoff with jitter on 429/5xx, honour `retry-after`; circuit breaker | Fail over to Bedrock, then downgrade, then `unavailable` | 🔜 1.3 |
+| 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ⏳ 4.4 |
+| 7 | gateway → embeddings provider | HTTPS | Sync | API key or IAM | Retries; embedding cache | Retrieval unavailable → KB questions escalate | 🔜 1.3 |
+| 8 | api, worker → commerce API (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context | ✅ reads (1.2); writes ⏳ 2.3 |
+| 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ⏳ 1.5 (simulated), 2.4 (durable retry) |
+| 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
+| 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed; conservative in-process rate limits | ⏳ 1.3 |
+| 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries | Chat unaffected; approvals and email queue and resume | ⏳ 2.4 |
+| 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ⏳ 2.4 |
+| 14 | worker → SES | HTTPS (AWS SDK) / SMTP to Mailpit locally | Async | IAM role | Workflow retries delivery | Alert after threshold | ⏳ 3.2 |
+| 15 | web → IdP | OIDC | Sync | OIDC client | Standard | Staff cannot sign in; customer chat unaffected | ⏳ 2.6 |
+| 16 | All services → telemetry (OTel collector, Langfuse) | OTLP, HTTPS | Async | Internal | Buffered, dropped under pressure | Never blocks a request | ⏳ 4.1 |
+
+**Cross-cutting rules:**
+- Only the gateway talks to model providers; only adapters talk to customer systems. Both hold their own credentials, which the model never sees.
+- Every outbound call has a timeout. Retries happen only for idempotent operations or with idempotency keys, within retry budgets.
+- Every request carries the tenant id and a trace id end to end.
+
+---
+
+## 5. Build status summary
+
+| Component | Status | Item |
+|---|---|---|
+| Monorepo, tooling, local infrastructure, CI config | ✅ | 1.1 |
+| Domain models and ports, Eastwind adapter (reads), simulated commerce API and data | ✅ | 1.2 |
+| SolveStar schema (6 tables), tenant config and sync | ✅ | 1.2 |
+| LLM gateway | 🔜 | 1.3 |
+| Knowledge base and retrieval | ⏳ | 1.4 |
+| Agent, read tools, order-level verification, escalation, simulated helpdesk | ⏳ | 1.5 |
+| Chat channel and widget | ⏳ | 1.6 |
+| Eval framework | ⏳ | 1.7 |
+| Account verification, policy, actions, worker, console, PII | ⏳ | Phase 2 |
+| Email channel | ⏳ | Phase 3 |
+| Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
+| Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

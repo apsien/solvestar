@@ -1,0 +1,15 @@
+[project]
+name = "solvestar-db"
+version = "0.1.0"
+description = "SolveStar database models, shared by the services (migrations live in apps/api)"
+requires-python = ">=3.12"
+dependencies = [
+    "sqlalchemy",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solvestar_db"]

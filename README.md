@@ -58,14 +58,16 @@ The data generator plants scenarios that the agent, policies, and evals rely on:
 
 ```
 apps/
-  api/            API service (SolveStar database schema and migrations)
-  gateway/        LLM gateway
+  api/            API service (SolveStar database migrations)
+  gateway/        LLM gateway: routes, retries, fallbacks, metering
   eastwind-mock/  simulated Eastwind Commerce systems and help-center content
 libs/
   domain/         domain models and ports (interfaces to customer systems)
   adapters/       adapters implementing the ports (Eastwind)
+  db/             SolveStar database models, shared by the services
 config/
   tenants/        per-tenant configuration
+  gateway/        LLM routes and model prices
 infra/
   compose/        local infrastructure
 docs/             plan, design, ADRs
@@ -81,3 +83,4 @@ docs/             plan, design, ADRs
 | `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |
 | `make fmt` | Auto-fix lint and formatting |
 | `make check` | Lint, type-check, and test (database tests need `make up`) |
+| `make smoke-llm` | Call the real Anthropic API through the gateway's routes (needs `ANTHROPIC_API_KEY` in `.env`; costs well under a cent) |

@@ -4,9 +4,18 @@ version = "0.1.0"
 description = "SolveStar LLM gateway: routing, fallbacks, caching, budgets, metering"
 requires-python = ">=3.12"
 dependencies = [
+    "anthropic",
     "fastapi",
+    "psycopg[binary]",
+    "pydantic-settings",
+    "pyyaml",
+    "solvestar-db",
+    "sqlalchemy[asyncio]",
     "uvicorn[standard]",
 ]
+
+[tool.uv.sources]
+solvestar-db = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

@@ -3,11 +3,11 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import create_engine
 
-from solvestar_api.db.models import Base
 from solvestar_api.settings import Settings
+from solvestar_db.models import Base
 
 if context.config.config_file_name is not None:
-    fileConfig(context.config.config_file_name)
+    fileConfig(context.config.config_file_name, disable_existing_loggers=False)
 
 # Tests pass a URL via config attributes; otherwise use the application settings.
 url = context.config.attributes.get("database_url") or Settings().database_url

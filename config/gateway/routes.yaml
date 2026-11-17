@@ -1,0 +1,43 @@
+# LLM gateway routes (DESIGN.md §6.2). Callers name a route; the gateway picks the model.
+#
+# Each target is tried up to max_attempts times (retryable errors only), then the next
+# fallback. Fallbacks stay on the Anthropic API until Bedrock arrives (item 4.4), when the
+# same model on Bedrock becomes the first fallback of each route.
+#
+# timeout_s applies to each attempt. For streams, ttft_timeout_s bounds the wait for the
+# first content delta; until then a failed attempt can still be retried or fall back.
+
+routes:
+  triage:
+    primary: { platform: anthropic, model: claude-haiku-5-5, effort: low }
+    fallbacks:
+      - { platform: anthropic, model: claude-sonnet-5-5, effort: low }
+    timeout_s: 4
+    max_tokens: 1024
+
+  resolution:
+    primary: { platform: anthropic, model: claude-sonnet-5-5, effort: medium }
+    fallbacks:
+      - { platform: anthropic, model: claude-sonnet-5, effort: medium }
+    timeout_s: 30
+    # Adaptive thinking can precede the first text, so this is looser than DESIGN.md's
+    # 3 s example; tuned under load in item 4.5.
+    ttft_timeout_s: 10
+    max_tokens: 4096
+
+  handoff_summary:
+    primary: { platform: anthropic, model: claude-haiku-5-5, effort: low }
+    fallbacks:
+      - { platform: anthropic, model: claude-sonnet-5-5, effort: low }
+    timeout_s: 10
+    max_tokens: 1024
+
+  judge:
+    primary: { platform: anthropic, model: claude-haiku-5-5, effort: low }
+    timeout_s: 30
+    max_tokens: 2048
+
+  contextualize:
+    primary: { platform: anthropic, model: claude-haiku-5-5, effort: low }
+    timeout_s: 30
+    max_tokens: 512

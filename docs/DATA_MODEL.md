@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Living document, updated when the schema changes |
-| **Last updated** | 2026-11-16 |
+| **Last updated** | 2026-11-17 |
 | **Related** | [System Design §12](DESIGN.md#12-data-model), [Architecture](ARCHITECTURE.md), [Flows](FLOWS.md), [ADR-006](adr/006-postgres-pgvector.md), [ADR-007](adr/007-tenant-ready-design.md), [ADR-008](adr/008-ports-and-adapters.md) |
 
 This document describes the databases SolveStar uses, every table built so far, how tables relate, and which tables arrive in later phases. Built tables are described from the code (`apps/api/src/solvestar_api/db/models.py`, `apps/eastwind-mock/src/eastwind_mock/schema.py`); planned tables follow DESIGN.md §12 and may change when their item is planned.
@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migration `0001_initial_schema` (item 1.2).
+Created by migrations `0001_initial_schema` (item 1.2) and `0002_metering` (item 1.3). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -55,6 +55,7 @@ erDiagram
     tenants ||--o{ messages : "scopes"
     tenants ||--o{ ai_decisions : "scopes"
     tenants ||--o{ audit_events : "has"
+    tenants ||--o{ metering : "billed to"
     customers_ref |o--o{ conversations : "identified in"
     conversations ||--o{ messages : "contains"
     conversations ||--o{ ai_decisions : "records"
@@ -113,6 +114,27 @@ erDiagram
         timestamptz created_at
         string trace_id
     }
+    metering {
+        uuid id PK "call_id"
+        string tenant_id FK
+        uuid conversation_id "no FK, indexed"
+        string route
+        string platform
+        string model
+        string outcome
+        int attempts
+        jsonb fallback_path
+        int input_tokens
+        int output_tokens
+        int cache_creation_input_tokens
+        int cache_read_input_tokens
+        numeric cost_usd
+        int latency_ms
+        int ttft_ms "nullable"
+        string provider_request_id
+        string trace_id
+        timestamptz created_at
+    }
     audit_events {
         bigint id PK "identity"
         string tenant_id FK
@@ -126,7 +148,7 @@ erDiagram
 ```
 
 **Cardinality:**
-- A tenant has many customer references, conversations, and audit events. Every tenant-owned row carries `tenant_id`.
+- A tenant has many customer references, conversations, audit events, and metering records. Every tenant-owned row carries `tenant_id`.
 - A conversation belongs to one tenant and has many messages and AI decisions.
 - A conversation is linked to **zero or one** customer reference: zero while the customer is anonymous, set once they are identified (for example by order number and email).
 - A customer reference can appear in many conversations over time.
@@ -218,6 +240,34 @@ One row per model call made for a conversation: the evidence for what the AI did
 
 Example: `step='triage', route='triage', model='claude-haiku-5-5', triage={"intent": "order_status", "confidence": 0.93, "risk": "low", "sentiment": "neutral", "language": "en", "needs_human": false}, input_tokens=812, output_tokens=64, cost_usd=0.001132, latency_ms=410`. (Illustrative values.)
 
+#### `metering`
+One row per call through the LLM gateway, written by the gateway (DESIGN.md §6.6): which model answered, how many attempts it took, and what it cost. The basis for cost dashboards, budgets (item 2.5), and SaaS billing.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | The `call_id` the gateway returns to the caller, so the agent can link its `ai_decisions` row to this record (item 1.5) |
+| `tenant_id` | text, FK | |
+| `conversation_id` | uuid, nullable, indexed | No foreign key: the gateway also serves calls outside conversations (evals, KB ingestion) and must not depend on the api's write order |
+| `route` | text | e.g. `triage`, `resolution` |
+| `platform`, `model` | text | What finally answered, or the last target tried if none did |
+| `outcome` | text | `ok`, `refused`, `max_tokens`, `unavailable` (every target failed), `error` (malformed request, or a stream that failed or was abandoned after output began) |
+| `attempts` | integer | All attempts across the route's targets |
+| `fallback_path` | jsonb, default `[]` | Each failed attempt in order: platform, model, error kind, HTTP status. Empty when the first attempt succeeded |
+| `input_tokens`, `output_tokens` | integer | |
+| `cache_creation_input_tokens`, `cache_read_input_tokens` | integer | Prompt-cache writes and reads, priced differently from regular input |
+| `cost_usd` | numeric(12,6) | Computed from `config/gateway/pricing.yaml` |
+| `latency_ms` | integer | Whole call, including retries and fallbacks |
+| `ttft_ms` | integer, nullable | Time to first token, for streams |
+| `provider_request_id` | text, nullable | The platform's request id, for support tickets with the provider |
+| `trace_id` | text, nullable | |
+| `created_at` | timestamptz | |
+
+Index: `ix_metering_tenant_id_created_at`, for cost per tenant per period. Monthly partitioning (DESIGN.md §12) is deferred until volume warrants it.
+
+Example: `route='resolution', model='claude-sonnet-5-5', outcome='ok', attempts=1, fallback_path=[], input_tokens=18, output_tokens=12, cost_usd=0.000156, latency_ms=1136, ttft_ms=610` (from a local test call).
+
+`metering` and `ai_decisions` overlap on tokens and cost on purpose: `metering` is the gateway's billing record of every call, including failed ones and calls outside conversations; `ai_decisions` is the agent's record of why each call was made within a conversation.
+
 #### `audit_events`
 Append-only record of security- and business-relevant events: who did what, to what, and when.
 
@@ -303,7 +353,6 @@ erDiagram
 
 | Table(s) | Purpose | Item |
 |---|---|---|
-| `metering` | One row per LLM or embedding call: tenant, route, model, platform, tokens, cost, latency, fallback path. Partitioned by month | 1.3 |
 | `kb_documents`, `kb_chunks` | Help-center content, chunked and embedded, with KB versions switched atomically | 1.4 |
 | `conversations.helpdesk_ticket_id` (column) | Link to the ticket in the customer's helpdesk | 1.5 |
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version (may start as files) | 1.7 |

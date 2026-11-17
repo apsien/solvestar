@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Living document, updated as each item completes |
-| **Last updated** | 2026-11-16 |
+| **Last updated** | 2026-11-17 |
 | **Related** | [Project Plan](PROJECT_PLAN.md) (what and why), [System Design](DESIGN.md) (how), [ADRs](adr/) (key decisions) |
 
 This document breaks the product build phases (Project Plan, Appendix A) into implementation items. Each item lists its scope, acceptance criteria, how to test it, and, once complete, what was delivered and any decisions or deviations from the design.
@@ -30,8 +30,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 0 | Planning and design documents | Done |
 | 1 | 1. Repository scaffold and local infrastructure | Done |
 | 1 | 2. Domain model, simulated customer systems, SolveStar schema | Done |
-| 1 | 3. LLM gateway | Next |
-| 1 | 4. Knowledge base and retrieval (RAG) | Planned |
+| 1 | 3. LLM gateway | Done |
+| 1 | 4. Knowledge base and retrieval (RAG) | Next |
 | 1 | 5. Agent: triage, resolution loop, read-only tools, escalation | Planned |
 | 1 | 6. Chat channel and chat widget | Planned |
 | 1 | 7. Evaluation framework | Planned |
@@ -54,7 +54,7 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | [ADRs 001–015](adr/): key decisions | `docs/adrs` | `0ccee46` |
 | Helpdesk integration (DESIGN.md §3.1) and built-in helpdesk stretch goal (Project Plan §4.3) | `docs/helpdesk-integration` | `c61b093` |
 | Implementation Plan (this document) | `docs/implementation-plan` | `d9c84a8` |
-| [Architecture](ARCHITECTURE.md), [Flows](FLOWS.md), [Data Model](DATA_MODEL.md) | `docs/architecture` | This branch |
+| [Architecture](ARCHITECTURE.md), [Flows](FLOWS.md), [Data Model](DATA_MODEL.md) | `docs/architecture` | `628eaca` |
 
 `.gitignore` (OS files, local tooling files, secrets) was committed directly to `main` before the first branch (`0cd8af7`).
 
@@ -222,30 +222,108 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - `make seed` is re-runnable and rebuilds the simulated data, so no separate reset target.
 - The mock runs via `make run-eastwind`; container images for all services come in Phase 4.
 
-### 1.3 LLM gateway: Next
+### 1.3 LLM gateway: Done
 
-**Scope:** the `gateway` service through which every LLM and embedding call passes (DESIGN.md §6, ADR-002, ADR-011).
-- Endpoints: `POST /v1/generate`, `POST /v1/generate/stream` (SSE), `POST /v1/embed`.
-- Route configuration in `config/routes/` (e.g. `triage`, `resolution`, `judge`, `contextualize`) resolved to platform, model, and parameters; per-tenant overrides.
-- Anthropic platform client; a pluggable platform interface so Bedrock can be added (Phase 4, with AWS access).
-- Resilience: per-route timeouts and time-to-first-token timeout, retries with backoff and jitter (honouring `retry-after`), fallback chain, per-platform circuit breaker, typed `unavailable` and `refused` results.
-- Stop-reason handling (refusals, truncation).
-- Metering: one record per call (tenant, route, model, platform, input/output/cache tokens, cost, latency, fallback path) in a `metering` table.
-- Embedding provider behind `/v1/embed`, with an embedding cache.
+**Scope:** the `gateway` service through which every LLM call passes (DESIGN.md §6, ADR-002, ADR-011): routes, resilience, refusal and truncation handling, metering.
+
+**Delivered** (`feat/llm-gateway`, merged 2026-11-17):
+- Endpoints `POST /v1/generate` and `POST /v1/generate/stream` (Server-Sent Events: the model's events, then `gateway.done` or `gateway.error`). Callers send a route name, tenant id, optional conversation and trace ids, and a Messages API payload; the route sets the model, effort, and default `max_tokens`. Responses include outcome (`ok`, `refused`, `max_tokens`), model, platform, attempts, fallback used, tokens, cost, latency, time to first token, and a `call_id` matching the metering row.
+- Routes `triage`, `resolution`, `handoff_summary`, `judge`, `contextualize` in `config/gateway/routes.yaml`; model prices in `config/gateway/pricing.yaml`. Both validated at startup (unknown fields, unknown platforms, and models without prices stop the gateway).
+- Anthropic platform behind a `Platform` interface (Bedrock plugs in at item 4.4); SDK retries disabled so the gateway sees every attempt.
+- Resilience: per-attempt timeouts, time-to-first-token timeout for streams, retries with exponential backoff and full jitter (honouring `retry-after`), fallback chain per route, circuit breaker per platform and model, typed errors (`unknown_route` 404, `invalid_request` 400, `unavailable` 503, `interrupted` for streams that fail after output began).
+- Metering: `metering` table (migration `0002`), one row per call with tokens (including cache writes and reads), cost, attempts, fallback path, latency, and provider request id.
+- `libs/db`: SolveStar's database models moved out of `apps/api` so the api and gateway share them; migrations stay in `apps/api`.
+- `make smoke-llm`: live test against the real Anthropic API (not part of `make check` or CI).
+- Tests: 58 gateway tests (config, pricing, backoff and circuit breaker, executor scenarios against a scriptable fake platform, Anthropic error mapping via the real SDK over a mock transport, HTTP API and SSE format, metering in Postgres).
 
 **Acceptance criteria:**
 - A route name plus payload returns a model response; streaming relays model events.
 - Retries, timeouts, fallbacks, and circuit breaking are proven by tests against a fake platform (no real API calls in CI).
-- Every call produces a metering record with correct token and cost figures.
+- Every call, including failed ones, produces a metering record with correct token and cost figures.
 - A smoke test against the real Anthropic API passes when a key is configured.
 
-**How to test:** to be written when the item is planned.
+**How to test:**
 
-**Prerequisites:** `ANTHROPIC_API_KEY` in `.env`; embedding provider decision (see Open decisions).
+1. Automated checks:
+   ```bash
+   make install
+   make up
+   make check       # expect: all passed, 2 skipped (the live tests, which only run via make smoke-llm)
+   ```
+2. Apply the new migration (and tenants, which metering rows reference):
+   ```bash
+   make seed        # expect "Running upgrade 0001 -> 0002, Metering..." if not yet applied
+   ```
+3. Real API smoke test (needs `ANTHROPIC_API_KEY` in `.env`; costs well under a cent):
+   ```bash
+   make smoke-llm
+   ```
+   Expect two lines (triage on `claude-haiku-5-5` with its cost, resolution on `claude-sonnet-5-5` with its reply and time to first token) and `2 passed`.
+   The smoke test calls the API directly and keeps its metering records in memory, so it writes nothing to the database; metering rows come from calls to the running gateway (steps 4 and 5).
+4. Run the gateway (`make run-gateway`) and call it from another terminal. The API docs are at http://localhost:8001/docs.
+   ```bash
+   # One response
+   curl -s -X POST localhost:8001/v1/generate -H 'content-type: application/json' -d '{
+     "route": "triage", "tenant_id": "eastwind-outdoor",
+     "request": {"max_tokens": 100, "messages": [{"role": "user", "content": "Where is my order?"}]}
+   }' | python3 -m json.tool
 
-### 1.4 Knowledge base and retrieval (RAG): Planned
+   # Streamed response: model events, then gateway.done with tokens and cost
+   curl -s -N -X POST localhost:8001/v1/generate/stream -H 'content-type: application/json' -d '{
+     "route": "resolution", "tenant_id": "eastwind-home",
+     "request": {"max_tokens": 200, "messages": [{"role": "user", "content": "Explain your return policy in two sentences."}]}
+   }'
+
+   # Errors: unknown route -> 404; choosing the model yourself -> 422
+   curl -s -X POST localhost:8001/v1/generate -H 'content-type: application/json' \
+     -d '{"route": "nope", "tenant_id": "eastwind-outdoor", "request": {"messages": [{"role": "user", "content": "x"}]}}'
+   curl -s -X POST localhost:8001/v1/generate -H 'content-type: application/json' \
+     -d '{"route": "triage", "tenant_id": "eastwind-outdoor", "request": {"model": "claude-opus-5-5", "messages": [{"role": "user", "content": "x"}]}}'
+   ```
+   A small `max_tokens` shows truncation handling: the outcome is `max_tokens` instead of `ok`.
+5. Metering rows for those calls:
+   ```bash
+   alias psql-ss='docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar'
+   psql-ss -d solvestar -c "select created_at, tenant_id, route, model, outcome, attempts, input_tokens, output_tokens, cost_usd, latency_ms, ttft_ms from metering order by created_at desc limit 5;"
+   ```
+6. Failure handling with a bad key: stop the gateway (Ctrl+C) and restart it with an invalid key (an environment variable overrides `.env`):
+   ```bash
+   ANTHROPIC_API_KEY=sk-ant-invalid make run-gateway
+   ```
+   Repeat the first call in step 4. Expect `503` with `"type": "unavailable"` and "Invalid or expired Anthropic API key" in the message. The metering row shows `outcome = unavailable`, 2 attempts (primary, then fallback, neither retried), and the failures in `fallback_path`:
+   ```bash
+   psql-ss -d solvestar -c "select route, outcome, attempts, fallback_path from metering order by created_at desc limit 1;"
+   ```
+   Restart normally (`make run-gateway`) afterwards.
+7. Retries, timeouts, fallbacks, the circuit breaker, and stream failures are simulated in tests; see each scenario by name:
+   ```bash
+   uv run pytest -v apps/gateway/tests/test_executor.py
+   ```
+8. Optional: the Anthropic Console shows the calls under the `solvestar` workspace's usage.
+
+**Troubleshooting:**
+- `make smoke-llm` fails with `ANTHROPIC_API_KEY is not set`: add the key to `.env`.
+- `503` with "Invalid or expired Anthropic API key": the key in `.env` is wrong, revoked, or past its expiry; create a new one in the Console.
+- No metering rows, and the gateway log shows `Failed to write metering record`: the migration is not applied or the tenant id is not in `tenants`; run `make seed`. Metering failures never fail the call itself.
+- `make check` shows 2 skipped: expected; those are the live tests.
+
+**Decisions and deviations:**
+- Moved out of 1.3, each to the item that first needs it: `/v1/embed` and the embedding cache to 1.4; per-tenant route overrides, budgets, and rate limits to 2.5; authentication between services and the gateway to 2.5 and 4.4 (locally the gateway listens only on localhost).
+- Database models moved to `libs/db` so both services import them, rather than the gateway keeping a copy that could drift from the migrations.
+- Configuration lives in `config/gateway/` (routes and prices) rather than `config/routes/`. Two prices are assumptions to check against the pricing page: Haiku 5.5 cache reads (taken as 0.1x input) and Sonnet 5 (taken as equal to Sonnet 5.5).
+- Fallbacks stay on the Anthropic API until Bedrock arrives (4.4): `resolution` → `claude-sonnet-5`; `triage` and `handoff_summary` → `claude-sonnet-5-5` at low effort; `judge` and `contextualize` have none. When a fallback model cannot read earlier thinking blocks, the API drops them and the request still succeeds; the gateway never edits message history.
+- Payloads stay in the Messages API format (every planned platform serves Claude); `model` and `stream` are reserved for the gateway.
+- Each target gets up to 2 attempts (retryable errors only). A `retry-after` above 10 seconds falls back instead of waiting. Non-retryable errors other than a malformed request (bad key, unknown model) skip straight to the next target; a malformed request returns 400 without trying others.
+- Timeouts apply per attempt. `resolution` waits up to 10 seconds for the first token rather than DESIGN.md's 3-second example, because adaptive thinking can precede the first text; to be tuned under load (4.5).
+- Streams are retried or fall back only before the first content delta; after that a failure ends the stream with `gateway.error` rather than splicing in a second answer. A client that disconnects mid-stream is still metered (outcome `error`).
+- The circuit breaker is per gateway process (5 consecutive failures open it for 30 seconds, then one probe). Sharing state across instances can follow if load tests need it.
+- `metering` is not yet partitioned by month (a later migration can add it once volume warrants); `conversation_id` has no foreign key because the gateway also serves calls outside conversations. Requests to unknown routes are rejected before any model call and are not metered.
+- Alembic's logging setup no longer disables loggers that already exist, so errors from application code are not silenced in processes that run migrations.
+
+### 1.4 Knowledge base and retrieval (RAG): Next
 
 **Scope:** DESIGN.md §7, ADR-006.
+- Embeddings endpoint in the gateway (`POST /v1/embed`) with the chosen provider, an embedding cache, and metering (moved from 1.3).
 - `kb_documents` and `kb_chunks` tables (HNSW vector index, full-text index), with KB versions.
 - Ingestion command for the help-center articles: normalize, structure-aware chunking by headings, contextual enrichment of each chunk (via the gateway), embedding, atomic switch to the new KB version. (The Temporal ingestion workflow follows in Phase 2.)
 - Hybrid search: vector and keyword search per tenant and active KB version, reciprocal rank fusion, reranking, top results with document titles and URLs.
@@ -255,6 +333,8 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - Ingestion is idempotent; re-ingesting produces a new version without disturbing the active one.
 - Searches never return another tenant's content (tested).
 - A retrieval test set reaches agreed recall@5 and MRR targets.
+
+**Prerequisites:** embedding provider decision (see Open decisions) and its API key in `.env`.
 
 ### 1.5 Agent: triage, resolution loop, read-only tools, escalation: Planned
 
@@ -309,7 +389,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 | 2.2 Policy engine | Pure library `libs/policy`, per-tenant versioned YAML policies, facts computed by code from adapter data (DESIGN.md §8, ADR-005) | Table-driven tests for every rule; policy files validated in CI |
 | 2.3 Write actions and action executor | Write methods on ports and the mock API with `Idempotency-Key`; executor pipeline (validation → verification → policy → mode → idempotency → adapter → audit); `actions` table; adapter contract tests (DESIGN.md §9) | Every side effect passes the executor; duplicate requests never repeat an action |
 | 2.4 Durable workflows | `worker` service on Temporal: `ApprovalWorkflow`, `EscalationWorkflow`, `KbIngestionWorkflow` (DESIGN.md §11, ADR-004) | Approvals survive restarts; SLA timers escalate; ingestion switches versions atomically |
-| 2.5 Tenancy hardening | Tenant context required by the repository layer; per-tenant tools, routes, budgets; gateway budgets and rate limits; cross-tenant isolation tests (DESIGN.md §13, ADR-007) | Isolation tests cover every API and retrieval path |
+| 2.5 Tenancy hardening | Tenant context required by the repository layer; per-tenant tools, routes, budgets; gateway budgets and rate limits; service authentication to the gateway; cross-tenant isolation tests (DESIGN.md §13, ADR-007) | Isolation tests cover every API and retrieval path |
 | 2.6 Console and access | OIDC login (Keycloak locally), roles (agent, supervisor, admin); agent console: conversations, escalations, approvals; admin basics (DESIGN.md §14.1) | Role checks enforced per endpoint and tenant; approvals completed from the console |
 | 2.7 PII protection | Detection and masking (Presidio plus custom recognizers), prohibited data never stored or sent to a model, encrypted PII tokens, masked logs (DESIGN.md §15, ADR-015) | Test corpus of PII never reaches storage, logs, or model calls in prohibited classes |
 | 2.8 Evals for actions | Golden and adversarial cases for actions, policy, and verification | Zero policy violations in the suite |
@@ -360,8 +440,9 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 
 | Decision | Needed by | Notes |
 |---|---|---|
-| Embedding provider and dimension | 1.3 | Hosted provider (default) vs self-hosted open-source model; requires an API key for hosted |
+| Embedding provider and dimension | 1.4 | Recommended: Voyage AI (hosted, one API key) behind the gateway; Bedrock embeddings in 4.4 for customers whose data must stay in their AWS account; self-hosted open-source model as an option |
 | Reranker | 1.4 | Hosted reranking API vs open-source cross-encoder (DESIGN.md §25) |
 | Public dataset licenses (ABCD, Bitext, Twitter) | 1.7 | Required before use in evals shared with reviewers |
 | Bedrock access | 4.4 | AWS account with Bedrock model access for the fallback platform |
 | GitHub repository | Before first push | Private repository, CI on GitHub Actions |
+| Identity federation for model access | 1.7 (CI), 4.4 (AWS) | Short-lived tokens from GitHub Actions or AWS IAM instead of static API keys; local development keeps a key in `.env` |

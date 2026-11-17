@@ -1,0 +1,366 @@
+# SolveStar: Implementation Plan
+
+| | |
+|---|---|
+| **Status** | Living document, updated as each item completes |
+| **Last updated** | 2026-11-16 |
+| **Related** | [Project Plan](PROJECT_PLAN.md) (what and why), [System Design](DESIGN.md) (how), [ADRs](adr/) (key decisions) |
+
+This document breaks the product build phases (Project Plan, Appendix A) into implementation items. Each item lists its scope, acceptance criteria, how to test it, and, once complete, what was delivered and any decisions or deviations from the design.
+
+Phase 1 is planned in detail. Later phases list their items and acceptance criteria and are refined when each phase starts.
+
+---
+
+## How work is done
+
+- **One branch per item** (`feat/<item>`, `docs/<topic>`), reviewed and approved before merging to `main`.
+- **Plan before code:** each item starts with a short plan (scope, decisions, open questions) agreed before implementation.
+- **Definition of done:**
+  - `make check` passes (lint, format, strict type checks, tests), including database tests.
+  - Acceptance criteria are met and covered by automated tests where practical.
+  - Manual test steps are written down (below) and have been run.
+  - README, design doc, and this plan are updated where the item changes them.
+- **Simplicity:** each item adds only what it needs; tables, services, and config arrive in the item that first uses them.
+
+## Status overview
+
+| Phase | Item | Status |
+|---|---|---|
+| 0 | Planning and design documents | Done |
+| 1 | 1. Repository scaffold and local infrastructure | Done |
+| 1 | 2. Domain model, simulated customer systems, SolveStar schema | Done |
+| 1 | 3. LLM gateway | Next |
+| 1 | 4. Knowledge base and retrieval (RAG) | Planned |
+| 1 | 5. Agent: triage, resolution loop, read-only tools, escalation | Planned |
+| 1 | 6. Chat channel and chat widget | Planned |
+| 1 | 7. Evaluation framework | Planned |
+| 2 | Verification, policy engine, actions, workflows, tenancy, console, PII | Planned |
+| 3 | Email channel | Planned |
+| 4 | Observability, AWS deployment, load tests | Planned |
+| 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
+
+---
+
+## Phase 0: Planning and design
+
+**Goal:** agree what is being built and how before writing code.
+
+| Document | Branch | Merged |
+|---|---|---|
+| [Project Plan](PROJECT_PLAN.md): goals, deliverables, phases, rollout | `docs/project-plan` | `2602090` |
+| [System Design](DESIGN.md): architecture and components | `docs/project-plan` | `2602090` |
+| Design wording: human reassignment principle | `docs/design-wording` | `3b13e63` |
+| [ADRs 001–015](adr/): key decisions | `docs/adrs` | `0ccee46` |
+| Helpdesk integration (DESIGN.md §3.1) and built-in helpdesk stretch goal (Project Plan §4.3) | `docs/helpdesk-integration` | `c61b093` |
+| Implementation Plan (this document) | `docs/implementation-plan` | This branch |
+
+`.gitignore` (OS files, local tooling files, secrets) was committed directly to `main` before the first branch (`0cd8af7`).
+
+---
+
+## Phase 1: Core conversational system
+
+**Goal:** a customer can chat with SolveStar about either brand, get grounded answers with citations from the help center, look up their orders and shipments, and be handed to a human when needed; quality is measured by an eval suite.
+
+### 1.1 Repository scaffold and local infrastructure: Done
+
+**Scope:** monorepo layout, Python workspace and tooling, local infrastructure, CI.
+
+**Delivered** (`feat/scaffold`, merged 2026-11-16, `bd0eb94`):
+- uv workspace (Python 3.12, pinned in `.python-version`, locked in `uv.lock`) with `api` and `gateway` FastAPI services and health endpoints.
+- Ruff (lint and format), mypy in strict mode, pytest.
+- Docker Compose: Postgres 17 with pgvector, Redis, Temporal and Temporal UI, Keycloak, Mailpit.
+- Makefile (`install`, `up`, `down`, `logs`, `lint`, `fmt`, `typecheck`, `test`, `check`), `.env.example`, README.
+- `.gitignore` extended with Python entries (virtualenv, tool caches, build output).
+- GitHub Actions CI: lint, format, types, tests. Configured but not yet run: first run happens when the repository is pushed to GitHub (see Pending housekeeping).
+
+**Acceptance criteria:**
+- `make check` passes; all containers start and report healthy; both services answer `/healthz`.
+
+**How to test:**
+
+1. Code checks:
+   ```bash
+   make install     # creates .venv with Python 3.12 and all dependencies
+   make check       # expect: "All checks passed!", mypy success, all tests passed
+   ```
+2. Infrastructure:
+   ```bash
+   make up
+   docker compose -f infra/compose/docker-compose.yml ps
+   ```
+   Expect six services running; Postgres, Redis, and Mailpit show `(healthy)`. Temporal can take about 20 seconds on first start.
+3. Database and cache:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres \
+     psql -U solvestar -d solvestar -c "select extname, extversion from pg_extension;"   # expect: vector
+   docker compose -f infra/compose/docker-compose.yml exec redis redis-cli ping          # expect: PONG
+   ```
+4. Web UIs in a browser:
+
+   | URL | Expect |
+   |---|---|
+   | http://localhost:8080 | Temporal UI, `default` namespace |
+   | http://localhost:8081 | Keycloak; admin console login `admin` / `admin` |
+   | http://localhost:8025 | Mailpit, empty inbox |
+
+5. Services, each in its own terminal:
+   ```bash
+   make run-api        # then: curl localhost:8000/healthz   → {"status":"ok"}
+   make run-gateway    # then: curl localhost:8001/healthz   → {"status":"ok"}
+   ```
+   http://localhost:8000/docs shows the generated API docs. Stop each service with Ctrl+C.
+6. Clean up:
+   ```bash
+   make down                                                    # stop containers, keep data
+   docker compose -f infra/compose/docker-compose.yml down -v   # also delete the database volume
+   ```
+
+**Troubleshooting:**
+- "Port is already allocated": another program (often a locally installed Postgres) uses one of 5432, 6379, 7233, 8080, 8081, 8025.
+- Temporal restarting: check `make logs`; it settles once Postgres is ready.
+
+### 1.2 Domain model, simulated customer systems, SolveStar schema: Done
+
+**Scope:** SolveStar's domain models and ports; a simulated Eastwind Commerce system reached only through an adapter; SolveStar's own database schema; help-center content.
+
+**Delivered** (`feat/domain-data`, merged 2026-11-16, `53c9aac`):
+- `libs/domain`: domain models (`Order`, `Customer`, `Product`, `Shipment`, `Refund`, …), ports (`OrderService`, `CustomerService`, `ProductService`), `UpstreamError`.
+- `apps/eastwind-mock`: simulated Eastwind Commerce HTTP API (port 8002) over its own `eastwind_commerce` database, in Eastwind's own JSON shape; fault injection (latency, error rate).
+- Deterministic synthetic data generator: per store 500 customers, 2,000 orders, 115 (Outdoor) / 86 (Home) products; planted scenarios: lost, delayed, and partial shipments; frequent refunders; orders inside and outside the 30-day return window; final-sale items; cancellations.
+- `libs/adapters/eastwind.py`: HTTP adapter implementing the ports and mapping Eastwind's API to domain models.
+- SolveStar schema via Alembic: `tenants`, `customers_ref`, `conversations`, `messages`, `ai_decisions`, `audit_events` (append-only, enforced by a database trigger).
+- Tenant configuration files (`config/tenants/eastwind-{outdoor,home}/tenant.yaml`) and sync to the `tenants` table.
+- Help-center articles: 14 per brand, consistent with the data (return window, warranty by category, sizes).
+- Root `conftest.py`: `make_database` fixture creating throwaway test databases; database tests skip locally when Postgres is down and fail in CI.
+- mypy pydantic plugin enabled.
+- `make migrate`, `make seed`, `make run-eastwind`; Postgres service in CI (not yet run, as for 1.1).
+- README: quick start with `make seed`, run targets, simulated customer systems section.
+
+**Acceptance criteria:**
+- Same seed and time produce identical data; all planted scenarios present; order totals and tracking timelines consistent.
+- The mock API isolates stores; fault injection works.
+- The adapter maps to domain models; missing records return `None`; timeouts, server errors, and malformed payloads raise `UpstreamError`.
+- Migrations upgrade, downgrade, and upgrade again; migrations match the models; `audit_events` rejects UPDATE and DELETE.
+- Tenant sync is idempotent.
+
+**How to test:**
+
+The example IDs below are stable: re-seeding with the default seed produces the same IDs (dates move with the current time).
+
+1. Automated checks:
+   ```bash
+   make install
+   make up          # database tests need Postgres; without it they are skipped
+   make check       # expect: all tests passed, none skipped
+   ```
+2. Seed the data:
+   ```bash
+   make seed
+   ```
+   Expect the migration to run (or nothing, if already applied), `Synced tenants: eastwind-home, eastwind-outdoor`, and per store: products, 500 customers, 2000 orders, and a refund count.
+3. Inspect both databases. The alias works only in the terminal where it is defined:
+   ```bash
+   alias psql-ss='docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar'
+
+   psql-ss -d solvestar -c '\dt'                          # 6 tables + alembic_version
+   psql-ss -d solvestar -c 'select * from tenants;'       # the two Eastwind brands
+   psql-ss -d eastwind_commerce -c "select store, status, count(*) from orders group by 1,2 order by 1,3 desc;"
+   ```
+   Expect 10 `partially_shipped` orders per store and a mix of other statuses.
+4. Append-only audit log (the UPDATE must fail with `audit_events is append-only`):
+   ```bash
+   psql-ss -d solvestar -c "insert into audit_events (tenant_id, actor, event) values ('eastwind-home','me','test');"
+   psql-ss -d solvestar -c "update audit_events set actor='someone-else';"
+   ```
+5. Simulated Eastwind API: run `make run-eastwind` in another terminal and open http://localhost:8002/docs, or:
+   ```bash
+   # Lost shipment: tracking stopped days ago, past its estimated delivery
+   curl -s localhost:8002/stores/outdoor/orders/EO-101734 | python3 -m json.tool
+   # Delayed shipment: "Delayed: severe weather" tracking event
+   curl -s localhost:8002/stores/outdoor/orders/EO-101892 | python3 -m json.tool
+   # Customer search (case-insensitive) and order history
+   curl -s "localhost:8002/stores/home/customers?email=VIRGINIA.MANN.1@example.com"
+   curl -s "localhost:8002/stores/home/customers/EH-C100001/orders?limit=3" | python3 -m json.tool
+   # Final-sale product
+   curl -s localhost:8002/stores/home/products/EH-BED-0205
+   # Store isolation: an Outdoor order from the Home store → 404
+   curl -s -o /dev/null -w '%{http_code}\n' localhost:8002/stores/home/orders/EO-101734
+   ```
+6. Fault injection: stop the mock (Ctrl+C) and restart it as an unreliable system:
+   ```bash
+   EASTWIND_FAULT_ERROR_RATE=0.5 EASTWIND_FAULT_LATENCY_MS=300 make run-eastwind
+   for i in $(seq 10); do curl -s -o /dev/null -w '%{http_code} ' localhost:8002/stores/outdoor/orders/EO-101734; done; echo
+   ```
+   Expect a mix of `200` and `503`, each taking about 300 ms.
+7. Help-center content:
+   ```bash
+   ls apps/eastwind-mock/content/help-center/*/
+   cat apps/eastwind-mock/content/help-center/outdoor/return-policy.md
+   ```
+8. Optional, with a database client (e.g. DBeaver): connect to `localhost:5432` as `solvestar` / `solvestar`.
+9. Clean up:
+   ```bash
+   make down                                                    # keep data
+   docker compose -f infra/compose/docker-compose.yml down -v   # wipe data, including the audit row from step 4
+   ```
+
+**Troubleshooting:**
+- `command not found: psql-ss`: the alias was defined in a different terminal; run the `alias` line again.
+- Tests show "skipped": Postgres is not running; run `make up`.
+- Database client shows no tables: it is connected to the default `postgres` database. Set the database to `solvestar` (in DBeaver: Edit Connection → Main → Database; PostgreSQL tab → Show all databases), then look under Databases → solvestar / eastwind_commerce → Schemas → public → Tables.
+- `temporal` databases missing: they are created when the Temporal container starts (`make up`).
+
+**Decisions and deviations:**
+- The adapter calls an HTTP API rather than querying the database directly, because production adapters are API clients and customer IT rarely allows direct database access.
+- The simulated system is named `eastwind_commerce` (the customer's system in the demo narrative); the generator lives with it in `apps/eastwind-mock`.
+- The helpdesk port and simulated helpdesk move to item 1.5, where escalation first uses them. Helpdesk integration is documented in DESIGN.md §3.1.
+- The helpdesk ticket id gets its own column (`conversations.helpdesk_ticket_id`, item 1.5) instead of sharing `external_ref` with the channel thread id.
+- Product counts follow from the catalog's variants (115 and 86) rather than the planned ~150.
+- `make seed` is re-runnable and rebuilds the simulated data, so no separate reset target.
+- The mock runs via `make run-eastwind`; container images for all services come in Phase 4.
+
+### 1.3 LLM gateway: Next
+
+**Scope:** the `gateway` service through which every LLM and embedding call passes (DESIGN.md §6, ADR-002, ADR-011).
+- Endpoints: `POST /v1/generate`, `POST /v1/generate/stream` (SSE), `POST /v1/embed`.
+- Route configuration in `config/routes/` (e.g. `triage`, `resolution`, `judge`, `contextualize`) resolved to platform, model, and parameters; per-tenant overrides.
+- Anthropic platform client; a pluggable platform interface so Bedrock can be added (Phase 4, with AWS access).
+- Resilience: per-route timeouts and time-to-first-token timeout, retries with backoff and jitter (honouring `retry-after`), fallback chain, per-platform circuit breaker, typed `unavailable` and `refused` results.
+- Stop-reason handling (refusals, truncation).
+- Metering: one record per call (tenant, route, model, platform, input/output/cache tokens, cost, latency, fallback path) in a `metering` table.
+- Embedding provider behind `/v1/embed`, with an embedding cache.
+
+**Acceptance criteria:**
+- A route name plus payload returns a model response; streaming relays model events.
+- Retries, timeouts, fallbacks, and circuit breaking are proven by tests against a fake platform (no real API calls in CI).
+- Every call produces a metering record with correct token and cost figures.
+- A smoke test against the real Anthropic API passes when a key is configured.
+
+**How to test:** to be written when the item is planned.
+
+**Prerequisites:** `ANTHROPIC_API_KEY` in `.env`; embedding provider decision (see Open decisions).
+
+### 1.4 Knowledge base and retrieval (RAG): Planned
+
+**Scope:** DESIGN.md §7, ADR-006.
+- `kb_documents` and `kb_chunks` tables (HNSW vector index, full-text index), with KB versions.
+- Ingestion command for the help-center articles: normalize, structure-aware chunking by headings, contextual enrichment of each chunk (via the gateway), embedding, atomic switch to the new KB version. (The Temporal ingestion workflow follows in Phase 2.)
+- Hybrid search: vector and keyword search per tenant and active KB version, reciprocal rank fusion, reranking, top results with document titles and URLs.
+- Content-gap logging when nothing relevant is found.
+
+**Acceptance criteria:**
+- Ingestion is idempotent; re-ingesting produces a new version without disturbing the active one.
+- Searches never return another tenant's content (tested).
+- A retrieval test set reaches agreed recall@5 and MRR targets.
+
+### 1.5 Agent: triage, resolution loop, read-only tools, escalation: Planned
+
+**Scope:** DESIGN.md §5, ADR-001.
+- Triage with structured output (intent, confidence, risk, sentiment, language, needs_human) on the fast model.
+- Resolution tool-use loop on the stronger model: step limit, token budget, parallel tool calls, server-side input validation, stop-reason handling, state persisted after each step.
+- Tools: `search_knowledge_base`, `get_order`, `list_recent_orders`, `get_shipment_tracking`, `escalate_to_human`; minimal, masked tool results.
+- Order-level verification (order number plus email) required before order tools. (One-time codes and signed tokens follow in Phase 2.)
+- Versioned prompt files in `config/prompts/`, with a prompt structure that maximizes prompt caching.
+- Escalation rules and AI handoff summary; `HelpdeskService` port and a simulated Eastwind helpdesk (tickets) so escalations create tickets; `conversations.helpdesk_ticket_id`.
+- Persistence to `conversations`, `messages`, `ai_decisions`, `audit_events`.
+
+**Acceptance criteria:**
+- Scripted conversations for each intent produce the expected tool calls and outcomes.
+- Order details are never revealed before verification.
+- Customer system or LLM failures lead to graceful escalation, not errors.
+- Every model call is recorded with route, model, prompt version, tokens, and cost.
+
+### 1.6 Chat channel and chat widget: Planned
+
+**Scope:** DESIGN.md §3, §4.1, ADR-012.
+- Normalized channel envelope; chat endpoint (`POST /chat/messages`) with streaming replies over Server-Sent Events.
+- Tenant resolved from the widget key.
+- `apps/web` (Next.js, shadcn/ui, Tailwind): embeddable chat widget with streaming, cited help articles, AI disclosure, and "talk to a person"; a demo storefront page per brand.
+
+**Acceptance criteria:**
+- End-to-end conversations work in the browser for both brands, with streaming and citations.
+- Playwright tests cover the main chat flows.
+
+### 1.7 Evaluation framework: Planned
+
+**Scope:** DESIGN.md §17.
+- `evals/`: datasets, graders, runners, reports; results stored per git SHA and prompt version.
+- Golden set v1 across intents (synthetic, plus public datasets once licenses are confirmed); deterministic checks (intent, tool calls, outcome) and an LLM judge with a rubric (correctness, tone, groundedness).
+- Core adversarial set (prompt injection, data exfiltration, verification bypass).
+- CI runs a cost-capped subset and fails on regression; full runs on demand.
+- Benchmark of the default resolution model against a larger model on cost per resolution and quality.
+
+**Acceptance criteria:**
+- `make eval` produces a report with per-case results and aggregate scores.
+- A deliberately degraded prompt fails the CI gate.
+
+---
+
+## Phase 2: Actions, policy, workflows, tenancy, console
+
+**Goal:** the agent takes real account actions safely within customer-controlled policy, with human approval where required, and staff manage it through the console.
+
+| Item | Scope | Acceptance criteria |
+|---|---|---|
+| 2.1 Account-level verification | One-time codes by email (Mailpit locally), signed identity tokens from the brand site, `verifications` table, rate limits and audit (DESIGN.md §14.2, ADR-014) | Account actions impossible without account-level verification; attempts limited and audited |
+| 2.2 Policy engine | Pure library `libs/policy`, per-tenant versioned YAML policies, facts computed by code from adapter data (DESIGN.md §8, ADR-005) | Table-driven tests for every rule; policy files validated in CI |
+| 2.3 Write actions and action executor | Write methods on ports and the mock API with `Idempotency-Key`; executor pipeline (validation → verification → policy → mode → idempotency → adapter → audit); `actions` table; adapter contract tests (DESIGN.md §9) | Every side effect passes the executor; duplicate requests never repeat an action |
+| 2.4 Durable workflows | `worker` service on Temporal: `ApprovalWorkflow`, `EscalationWorkflow`, `KbIngestionWorkflow` (DESIGN.md §11, ADR-004) | Approvals survive restarts; SLA timers escalate; ingestion switches versions atomically |
+| 2.5 Tenancy hardening | Tenant context required by the repository layer; per-tenant tools, routes, budgets; gateway budgets and rate limits; cross-tenant isolation tests (DESIGN.md §13, ADR-007) | Isolation tests cover every API and retrieval path |
+| 2.6 Console and access | OIDC login (Keycloak locally), roles (agent, supervisor, admin); agent console: conversations, escalations, approvals; admin basics (DESIGN.md §14.1) | Role checks enforced per endpoint and tenant; approvals completed from the console |
+| 2.7 PII protection | Detection and masking (Presidio plus custom recognizers), prohibited data never stored or sent to a model, encrypted PII tokens, masked logs (DESIGN.md §15, ADR-015) | Test corpus of PII never reaches storage, logs, or model calls in prohibited classes |
+| 2.8 Evals for actions | Golden and adversarial cases for actions, policy, and verification | Zero policy violations in the suite |
+
+## Phase 3: Email channel
+
+| Item | Scope | Acceptance criteria |
+|---|---|---|
+| 3.1 Inbound email | SES inbound (local: Mailpit plus a simulated webhook), MIME parsing, deduplication by `Message-ID`, threading (DESIGN.md §4.3) | Duplicate deliveries processed once; replies thread correctly |
+| 3.2 Email conversations | `EmailConversationWorkflow`, email renderer, outbound sending, email verification rules (SPF/DKIM plus one-time codes) | End-to-end email conversations for both brands; delivery retried on failure |
+| 3.3 Email evals | Email-specific golden cases | Pass the quality gates |
+
+## Phase 4: Observability, deployment, scale
+
+| Item | Scope | Acceptance criteria |
+|---|---|---|
+| 4.1 Instrumentation | OpenTelemetry tracing across services, metrics, structured logs, Langfuse for LLM traces (DESIGN.md §16, ADR-010) | A single trace follows a conversation turn end to end |
+| 4.2 Dashboards and alerts | Local Grafana, Prometheus, Loki, Tempo; dashboards and alert rules as code; SLOs; runbooks linked from alerts; business dashboards in `web` | Every alert has a runbook; dashboards load from code |
+| 4.3 Container images and CI/CD | Multi-arch images for all services; build, push, deploy pipeline | Images built and deployed from CI |
+| 4.4 AWS deployment | Terraform modules and profiles (production, staging, demo); Bedrock platform in the gateway (DESIGN.md §21, ADR-013) | Production profile deploys from scratch; demo profile cost within target |
+| 4.5 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
+
+## Phase 5: Rollout, shadow mode, release safety, demo
+
+| Item | Scope | Acceptance criteria |
+|---|---|---|
+| 5.1 Rollout controls | Stage per tenant × intent, canary buckets, feature flags, admin UI, audited changes (DESIGN.md §10, ADR-009) | Stage changes take effect within seconds and roll back instantly |
+| 5.2 Shadow mode | Shadow tables, comparison job against the human baseline, shadow reports (DESIGN.md §4.4) | Shadow report shows agreement rate and disagreements |
+| 5.3 Traffic simulator | `apps/simulator`: persona-driven synthetic customers with human-baseline labels | Realistic traffic drives shadow mode and demos |
+| 5.4 Release safety | Eval gates in CI, prompt and model rollouts via flags, migration discipline (DESIGN.md §18) | A regression is blocked before release |
+| 5.5 Operations | Incident drills, sample postmortems, backup and restore test | Project Plan D9 complete |
+| 5.6 Demo | Demo environment, guided walkthrough, recorded video | Project Plan D13 complete |
+
+## Stretch goals
+
+See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes option, built-in helpdesk for small customers.
+
+---
+
+## Pending housekeeping
+
+- **GitHub:** create the private repository, authenticate (`gh auth login`), push `main`, and confirm the first CI run passes.
+- **Merged branches:** delete local branches already merged to `main` (`docs/project-plan`, `docs/design-wording`, `docs/adrs`, `docs/helpdesk-integration`, `feat/scaffold`, `feat/domain-data`).
+
+---
+
+## Open decisions
+
+| Decision | Needed by | Notes |
+|---|---|---|
+| Embedding provider and dimension | 1.3 | Hosted provider (default) vs self-hosted open-source model; requires an API key for hosted |
+| Reranker | 1.4 | Hosted reranking API vs open-source cross-encoder (DESIGN.md §25) |
+| Public dataset licenses (ABCD, Bitext, Twitter) | 1.7 | Required before use in evals shared with reviewers |
+| Bedrock access | 4.4 | AWS account with Bedrock model access for the fallback platform |
+| GitHub repository | Before first push | Private repository, CI on GitHub Actions |

@@ -7,6 +7,7 @@ dependencies = [
     "eastwind-mock",
     "solvestar-adapters",
     "solvestar-api",
+    "solvestar-db",
     "solvestar-domain",
     "solvestar-gateway",
 ]
@@ -21,6 +22,7 @@ members = ["apps/*", "libs/*"]
 eastwind-mock = { workspace = true }
 solvestar-adapters = { workspace = true }
 solvestar-api = { workspace = true }
+solvestar-db = { workspace = true }
 solvestar-domain = { workspace = true }
 solvestar-gateway = { workspace = true }
 
@@ -46,6 +48,7 @@ known-first-party = [
     "eastwind_mock",
     "solvestar_adapters",
     "solvestar_api",
+    "solvestar_db",
     "solvestar_domain",
     "solvestar_gateway",
 ]
@@ -58,6 +61,7 @@ packages = [
     "eastwind_mock",
     "solvestar_adapters",
     "solvestar_api",
+    "solvestar_db",
     "solvestar_domain",
     "solvestar_gateway",
 ]
@@ -65,3 +69,5 @@ packages = [
 [tool.pytest.ini_options]
 testpaths = ["apps", "libs"]
 addopts = "--import-mode=importlib"
+# Shared test helpers that test modules import directly.
+pythonpath = ["apps/gateway/tests"]

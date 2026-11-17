@@ -6,9 +6,9 @@ uv run python -m solvestar_api.tenants.sync
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.dialects.postgresql import insert
 
-from solvestar_api.db.models import Tenant
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig, load_tenant_configs
+from solvestar_db.models import Tenant
 
 
 def sync_tenants(engine: Engine, configs: list[TenantConfig]) -> None:

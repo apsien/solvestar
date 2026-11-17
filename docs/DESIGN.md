@@ -743,12 +743,13 @@ apps/
 libs/
   domain/              shared models, adapter interfaces (ports)
   adapters/            synthetic, and later customer-specific adapters
+  db/                  database models shared by services (migrations in apps/api)
   policy/              policy engine library
   observability/       OTel setup, masking exporters
 config/
   tenants/             eastwind-outdoor/, eastwind-home/
   prompts/             versioned prompt files
-  routes/              gateway routing config
+  gateway/             gateway routes and model prices
 data/
   scripts/             dataset download and synthetic generation (datasets not committed)
 evals/

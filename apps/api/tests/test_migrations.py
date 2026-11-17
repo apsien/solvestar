@@ -9,7 +9,7 @@ from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import DBAPIError
 
-from solvestar_api.db.models import Base
+from solvestar_db.models import Base
 
 ALEMBIC_INI = Path(__file__).parents[1] / "alembic.ini"
 
@@ -30,7 +30,7 @@ def test_upgrade_downgrade_upgrade(database_url: str) -> None:
     engine = create_engine(database_url)
 
     command.upgrade(config, "head")
-    assert {"tenants", "conversations", "messages", "audit_events"} <= set(
+    assert {"tenants", "conversations", "messages", "audit_events", "metering"} <= set(
         inspect(engine).get_table_names()
     )
 

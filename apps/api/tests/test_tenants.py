@@ -6,9 +6,9 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, select
 
-from solvestar_api.db.models import Tenant
 from solvestar_api.tenants.config import load_tenant_configs
 from solvestar_api.tenants.sync import sync_tenants
+from solvestar_db.models import Tenant
 
 REPO_ROOT = Path(__file__).parents[3]
 

@@ -1,0 +1,6 @@
+id: eastwind-outdoor
+name: Eastwind Outdoor
+config_version: 1
+commerce:
+  adapter: eastwind
+  store: outdoor

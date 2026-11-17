@@ -1,0 +1,32 @@
+"""Tenant configuration files: config/tenants/<tenant-id>/tenant.yaml (DESIGN.md §13)."""
+
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel, ConfigDict
+
+
+class CommerceConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    adapter: str
+    store: str
+
+
+class TenantConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    config_version: int
+    commerce: CommerceConfig
+
+
+def load_tenant_configs(tenants_dir: Path) -> list[TenantConfig]:
+    configs = []
+    for path in sorted(tenants_dir.glob("*/tenant.yaml")):
+        config = TenantConfig.model_validate(yaml.safe_load(path.read_text()))
+        if config.id != path.parent.name:
+            raise ValueError(f"{path}: id {config.id!r} does not match its directory name")
+        configs.append(config)
+    return configs

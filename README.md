@@ -17,14 +17,16 @@ AI customer support platform: resolves routine support requests end to end, take
 cp .env.example .env      # then fill in API keys
 make install              # create the Python environment
 make up                   # start local infrastructure
+make seed                 # migrate the SolveStar database, load tenants and synthetic Eastwind data
 make check                # lint, type-check, test
 ```
 
-Run a service locally:
+Run a service locally (each in its own terminal):
 
 ```bash
-uv run uvicorn solvestar_api.main:app --reload --port 8000
-uv run uvicorn solvestar_gateway.main:app --reload --port 8001
+make run-api              # SolveStar API on :8000
+make run-gateway          # LLM gateway on :8001
+make run-eastwind         # simulated Eastwind Commerce API on :8002
 ```
 
 ## Local services
@@ -38,18 +40,31 @@ uv run uvicorn solvestar_gateway.main:app --reload --port 8001
 | Mailpit | SMTP `localhost:1025`, UI at http://localhost:8025 |
 | API | http://localhost:8000 |
 | LLM gateway | http://localhost:8001 |
+| Eastwind Commerce API (simulated) | http://localhost:8002 |
 
 Local credentials are for development only.
+
+## Simulated customer systems
+
+SolveStar reaches a customer's systems (orders, customers, products) only through adapters. For development and demos, `apps/eastwind-mock` stands in for Eastwind Commerce's systems: an HTTP API over its own `eastwind_commerce` database, filled with deterministic synthetic data for the two stores. It also holds each brand's help-center articles. At a real customer, the Eastwind adapter is replaced by one for their systems; nothing else changes.
+
+The data generator plants scenarios that the agent, policies, and evals rely on: lost and delayed shipments, partial shipments, orders inside and outside the 30-day return window, final-sale items, and customers with frequent refunds. Fault injection (`EASTWIND_FAULT_LATENCY_MS`, `EASTWIND_FAULT_ERROR_RATE`) simulates an unreliable customer system.
 
 ## Repository layout
 
 ```
 apps/
-  api/        API service
-  gateway/    LLM gateway
+  api/            API service (SolveStar database schema and migrations)
+  gateway/        LLM gateway
+  eastwind-mock/  simulated Eastwind Commerce systems and help-center content
+libs/
+  domain/         domain models and ports (interfaces to customer systems)
+  adapters/       adapters implementing the ports (Eastwind)
+config/
+  tenants/        per-tenant configuration
 infra/
-  compose/    local infrastructure
-docs/         plan, design, ADRs
+  compose/        local infrastructure
+docs/             plan, design, ADRs
 ```
 
 ## Common commands
@@ -58,5 +73,7 @@ docs/         plan, design, ADRs
 |---|---|
 | `make up` / `make down` | Start / stop local infrastructure |
 | `make logs` | Follow infrastructure logs |
+| `make migrate` | Apply SolveStar database migrations |
+| `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |
 | `make fmt` | Auto-fix lint and formatting |
-| `make check` | Lint, type-check, and test |
+| `make check` | Lint, type-check, and test (database tests need `make up`) |

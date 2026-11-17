@@ -25,6 +25,8 @@ This document describes **how** SolveStar is built. The [Project Plan](PROJECT_P
 
 ## 2. Architecture Overview
 
+For all components, their interactions, and build status, see [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ```mermaid
 flowchart LR
     subgraph Channels
@@ -169,6 +171,8 @@ The build implements pattern A for chat and email; pattern B is an additional ch
 ---
 
 ## 4. Request Flows
+
+For end-to-end flows from first message to resolution or escalation, the conversation lifecycle, and degraded-dependency paths, see [FLOWS.md](FLOWS.md).
 
 ### 4.1 Chat message
 
@@ -508,6 +512,8 @@ Activities are idempotent; workflow code is deterministic; versioning via Tempor
 ---
 
 ## 12. Data Model
+
+For table details, relationships, and which tables are built, see [DATA_MODEL.md](DATA_MODEL.md).
 
 All tables carry `tenant_id`; every repository query is scoped by tenant (§13).
 

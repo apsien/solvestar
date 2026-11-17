@@ -4,6 +4,9 @@ AI customer support platform: resolves routine support requests end to end, take
 
 - [Project Plan](docs/PROJECT_PLAN.md): goals, deliverables, rollout, customer involvement
 - [System Design](docs/DESIGN.md): architecture and components
+- [Architecture](docs/ARCHITECTURE.md): components, how they talk, build status
+- [Flows](docs/FLOWS.md): sequence diagrams from first message to resolution or escalation
+- [Data Model](docs/DATA_MODEL.md): database schema and table relationships
 - [Implementation Plan](docs/IMPLEMENTATION_PLAN.md): build items, status, and how to test each
 - [Architecture Decision Records](docs/adr/)
 

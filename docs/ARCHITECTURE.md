@@ -63,7 +63,7 @@ flowchart TB
 | Helpdesk | System of record for support cases (DESIGN.md §3.1). Reached only through the `HelpdeskService` port. Simulated in item 1.5 |
 | Identity provider | Staff sign-in by OIDC. Keycloak locally |
 | Anthropic API, Bedrock | Claude models. Only the gateway calls them |
-| Embeddings provider | Vectors for retrieval. Only the gateway calls it (provider is an open decision) |
+| Embeddings provider | Vectors for retrieval. Only the gateway calls it (Voyage AI, DESIGN.md §7.4) |
 | Email (SES) | Inbound and outbound email channel. Mailpit locally |
 
 ---

@@ -399,6 +399,20 @@ kb_chunks(id, tenant_id, document_id, kb_version, ordinal, heading_path, text, c
 
 Pluggable behind the gateway (`/v1/embed`): a hosted provider by default, with an open-source model option (self-hosted container) for customers whose data must stay in their environment. Changing the embedding model triggers a full re-embed into a new KB version.
 
+**Decision (2026-11-17): Voyage AI** as the default provider. The vector dimension is chosen in the 1.4 plan.
+
+| Option | Pros | Cons |
+|---|---|---|
+| **Voyage AI** (chosen) | Strong retrieval quality, including domain-tuned models; low price, with a free token allowance that covers this project; selectable dimension; separate query and document input types | Another vendor and API key; not on Amazon Bedrock, so an external service on AWS |
+| OpenAI `text-embedding-3-small` / `-large` | Very cheap (small); widely used; shortenable vectors | Another vendor; not on Bedrock; quality good but no longer leading; no query/document modes |
+| Cohere Embed (v4) | Strong retrieval and multilingual quality; query/document modes; available on Amazon Bedrock, so it can run inside a customer's AWS account; pairs with Cohere's reranker | Bedrock setup is more work than an API key; somewhat higher price |
+| Google Gemini embeddings | Good benchmark results; free tier | Another cloud; no natural fit with an AWS deployment |
+| Self-hosted open source (e.g. BGE, Qwen3-Embedding, nomic) | No key or per-call cost; data never leaves the environment; offline and reproducible for evals | Hosting is ours: slow on CPU for bulk embedding, a GPU or sized container in production; quality depends on the model; heavy dependency or extra service |
+
+Reasons: the knowledge base is small (hundreds of chunks), so price hardly differs between hosted options, and quality and setup decide. Retrieval quality is measured by the 1.7 evals rather than by benchmarks. Switching later means a full re-embed and a new vector column size, but no code outside the gateway changes. If customer data must stay in the customer's AWS account (Phase 4), Cohere on Bedrock is the likely path; the self-hosted option remains for customers who need it.
+
+Prices and model names were checked from general knowledge, not the providers' current pages; confirm them when the 1.4 plan is written.
+
 ---
 
 ## 8. Policy Engine
@@ -799,7 +813,7 @@ Every effective config value is inspectable via an admin endpoint, and every cha
 ## 25. Open Questions
 
 1. Reranker choice: hosted reranking API vs open-source cross-encoder container (cost, latency, data residency).
-2. Embedding provider default and dimension; confirm current models and pricing.
+2. ~~Embedding provider default and dimension; confirm current models and pricing.~~ Resolved: Voyage AI, see §7.4; dimension chosen in the 1.4 plan.
 3. ~~Whether the agent console should also integrate with an external helpdesk (e.g. Zendesk) in the demo, or only via the adapter interface.~~ Resolved: see §3.1.
 4. Langfuse self-hosted footprint in the production profile vs managed option.
 5. Exact SLO targets after first load tests.

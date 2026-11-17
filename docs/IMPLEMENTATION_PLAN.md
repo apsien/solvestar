@@ -226,7 +226,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 
 **Scope:** the `gateway` service through which every LLM call passes (DESIGN.md §6, ADR-002, ADR-011): routes, resilience, refusal and truncation handling, metering.
 
-**Delivered** (`feat/llm-gateway`, merged 2026-11-17):
+**Delivered** (`feat/llm-gateway`, merged 2026-11-17, `eaed74c`):
 - Endpoints `POST /v1/generate` and `POST /v1/generate/stream` (Server-Sent Events: the model's events, then `gateway.done` or `gateway.error`). Callers send a route name, tenant id, optional conversation and trace ids, and a Messages API payload; the route sets the model, effort, and default `max_tokens`. Responses include outcome (`ok`, `refused`, `max_tokens`), model, platform, attempts, fallback used, tokens, cost, latency, time to first token, and a `call_id` matching the metering row.
 - Routes `triage`, `resolution`, `handoff_summary`, `judge`, `contextualize` in `config/gateway/routes.yaml`; model prices in `config/gateway/pricing.yaml`. Both validated at startup (unknown fields, unknown platforms, and models without prices stop the gateway).
 - Anthropic platform behind a `Platform` interface (Bedrock plugs in at item 4.4); SDK retries disabled so the gateway sees every attempt.
@@ -334,7 +334,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - Searches never return another tenant's content (tested).
 - A retrieval test set reaches agreed recall@5 and MRR targets.
 
-**Prerequisites:** embedding provider decision (see Open decisions) and its API key in `.env`.
+**Prerequisites:** a Voyage AI API key in `.env` (provider chosen 2026-11-17; alternatives and reasons in DESIGN.md §7.4).
 
 ### 1.5 Agent: triage, resolution loop, read-only tools, escalation: Planned
 
@@ -440,7 +440,6 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 
 | Decision | Needed by | Notes |
 |---|---|---|
-| Embedding provider and dimension | 1.4 | Recommended: Voyage AI (hosted, one API key) behind the gateway; Bedrock embeddings in 4.4 for customers whose data must stay in their AWS account; self-hosted open-source model as an option |
 | Reranker | 1.4 | Hosted reranking API vs open-source cross-encoder (DESIGN.md §25) |
 | Public dataset licenses (ABCD, Bitext, Twitter) | 1.7 | Required before use in evals shared with reviewers |
 | Bedrock access | 4.4 | AWS account with Bedrock model access for the fallback platform |

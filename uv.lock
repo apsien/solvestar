@@ -14,6 +14,7 @@ members = [
     "solvestar-api",
     "solvestar-db",
     "solvestar-domain",
+    "solvestar-evals",
     "solvestar-gateway",
 ]
 
@@ -1222,6 +1223,7 @@ dependencies = [
     { name = "solvestar-api" },
     { name = "solvestar-db" },
     { name = "solvestar-domain" },
+    { name = "solvestar-evals" },
     { name = "solvestar-gateway" },
 ]
 
@@ -1241,6 +1243,7 @@ requires-dist = [
     { name = "solvestar-api", editable = "apps/api" },
     { name = "solvestar-db", editable = "libs/db" },
     { name = "solvestar-domain", editable = "libs/domain" },
+    { name = "solvestar-evals", editable = "evals" },
     { name = "solvestar-gateway", editable = "apps/gateway" },
 ]
 
@@ -1330,6 +1333,37 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic" }]
+
+[[package]]
+name = "solvestar-evals"
+version = "0.1.0"
+source = { editable = "evals" }
+dependencies = [
+    { name = "alembic" },
+    { name = "eastwind-mock" },
+    { name = "httpx2" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "solvestar-api" },
+    { name = "solvestar-db" },
+    { name = "solvestar-domain" },
+    { name = "solvestar-gateway" },
+    { name = "sqlalchemy", extra = ["asyncio"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "alembic" },
+    { name = "eastwind-mock", editable = "apps/eastwind-mock" },
+    { name = "httpx2" },
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "solvestar-api", editable = "apps/api" },
+    { name = "solvestar-db", editable = "libs/db" },
+    { name = "solvestar-domain", editable = "libs/domain" },
+    { name = "solvestar-gateway", editable = "apps/gateway" },
+    { name = "sqlalchemy", extras = ["asyncio"] },
+]
 
 [[package]]
 name = "solvestar-gateway"

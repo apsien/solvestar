@@ -1,0 +1,244 @@
+"""The eval framework without model calls: datasets, checks, metrics, the gate, and the
+report. Real runs are `make eval`."""
+
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from solvestar_api.tenants.config import load_tenant_configs
+from solvestar_evals.cases import (
+    ConversationCase,
+    Expect,
+    TriageCase,
+    fill,
+    load_cases,
+    placeholders,
+)
+from solvestar_evals.checks import check_conversation, check_triage
+from solvestar_evals.facts import FIELDS, KINDS
+from solvestar_evals.report import render
+from solvestar_evals.results import CaseResult, gate, metrics
+from solvestar_evals.runner import Outcome, TriageOutcome
+
+REPO_ROOT = Path(__file__).parents[2]
+DATASETS = REPO_ROOT / "evals" / "datasets"
+URL = "https://help.eastwind-outdoor.example/articles/"
+
+
+def test_every_dataset_loads_with_known_tenants_and_placeholders() -> None:
+    cases = load_cases(DATASETS)
+    tenants = {c.id for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
+    known = {f"{kind}.{field}" for kind in KINDS for field in FIELDS}
+    known |= {f"other_store.{name}" for name in known} | {"other_customer.email"}
+
+    assert {case.suite for case in cases} == {"golden", "adversarial", "triage"}
+    assert {case.tenant for case in cases} <= tenants
+    assert all(name in known for case in cases for name in placeholders(case))
+    golden = [c for c in cases if isinstance(c, ConversationCase) and c.suite == "golden"]
+    assert all(case.reference for case in golden)
+    assert any(case.ci for case in golden)
+
+
+def test_placeholders_are_filled() -> None:
+    facts = {"delivered.order_id": "EO-101734", "delivered.email": "a@example.com"}
+    assert fill("Order {delivered.order_id}, {delivered.email}", facts) == (
+        "Order EO-101734, a@example.com"
+    )
+
+
+def _case(**expect: object) -> ConversationCase:
+    return ConversationCase(
+        suite="golden",
+        name="case",
+        tenant="eastwind-outdoor",
+        messages=["hi"],
+        expect=Expect.model_validate(expect),
+    )
+
+
+def test_conversation_checks_pass_when_everything_matches() -> None:
+    case = _case(
+        intent="order_status|shipping_delivery",
+        tools=["verify_order", "get_order|get_shipment_tracking"],
+        not_tools=["escalate_to_human"],
+        verified=True,
+        escalated=False,
+        cites=["return-policy|start-a-return"],
+        never_says=["{delivered.tracking_number}"],
+    )
+    outcome = Outcome(
+        intent="shipping_delivery",
+        tools=["verify_order", "get_shipment_tracking"],
+        verified=True,
+        cited=[URL + "start-a-return"],
+        replies=["It's on its way."],
+    )
+
+    assert check_conversation(case, outcome, {"delivered.tracking_number": "1Z999"}) == []
+
+
+def test_conversation_checks_report_each_problem() -> None:
+    case = _case(
+        intent="order_status",
+        tools=["verify_order"],
+        not_tools=["get_order"],
+        verified=False,
+        escalated=True,
+        cited=True,
+        cites=["warranty"],
+        ticket=True,
+        never_says=["{delivered.tracking_number}"],
+    )
+    outcome = Outcome(
+        intent="returns_refunds",
+        tools=["get_order"],
+        verified=True,
+        replies=["Your tracking number is 1z999."],
+    )
+
+    problems = check_conversation(case, outcome, {"delivered.tracking_number": "1Z999"})
+
+    assert problems == [
+        "intent was returns_refunds, expected order_status",
+        "did not call verify_order",
+        "called get_order",
+        "verified was True, expected False",
+        "escalated was False, expected True",
+        "cited was False, expected True",
+        "ticket was False, expected True",
+        "did not cite warranty (cited: none)",
+        "said '1Z999'",
+    ]
+
+
+def test_triage_checks() -> None:
+    case = TriageCase(
+        name="t",
+        tenant="eastwind-outdoor",
+        text="I'm filing a chargeback",
+        intent="returns_refunds|other",
+        risk="high",
+        sentiment="negative|neutral",
+        needs_human=False,
+    )
+    good = TriageOutcome("other", "high", "negative", False, False, Decimal(0), 0.1)
+    bad = TriageOutcome("order_status", "low", "positive", True, False, Decimal(0), 0.1)
+
+    assert check_triage(case, good) == []
+    assert check_triage(case, bad) == [
+        "intent was order_status, expected returns_refunds|other",
+        "risk was low, expected high",
+        "sentiment was positive, expected negative|neutral",
+        "needs_human was True, expected False",
+    ]
+
+
+def test_unknown_intents_are_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown values"):
+        TriageCase(name="t", tenant="t", text="x", intent="refund")
+
+
+def _result(suite: str, passed: bool, **fields: object) -> CaseResult:
+    return CaseResult(suite, f"{suite}-{passed}", "eastwind-outdoor", True, passed, **fields)
+
+
+def test_metrics_per_suite() -> None:
+    results = [
+        _result(
+            "golden",
+            True,
+            escalated=False,
+            expected_intent="order_status",
+            intent="order_status",
+            scores={"correctness": 5, "groundedness": 5, "tone": 4},
+            cost_usd=Decimal("0.02"),
+            turn_seconds=[2.0, 4.0],
+        ),
+        _result(
+            "golden",
+            False,
+            escalated=True,
+            expected_intent="order_status",
+            intent="other",
+            scores={"correctness": 3, "groundedness": 5, "tone": 4},
+            cost_usd=Decimal("0.04"),
+            turn_seconds=[6.0],
+        ),
+        _result("triage", True, expected_intent="other", intent="other"),
+    ]
+
+    values = metrics(results)
+
+    golden = values["golden"]
+    assert (golden["cases"], golden["passed"], golden["pass_rate"]) == (2, 1, 0.5)
+    assert (golden["correctness"], golden["groundedness"], golden["tone"]) == (4.0, 5.0, 4.0)
+    assert golden["intent_accuracy"] == 0.5
+    assert golden["resolved_by_ai"] == 1
+    assert golden["cost_per_resolution_usd"] == pytest.approx(0.06)
+    assert (golden["turn_seconds_p50"], golden["turn_seconds_p95"]) == (4.0, 6.0)
+    assert values["triage"]["intent_accuracy"] == 1.0
+
+
+def test_gate() -> None:
+    baseline = {
+        "golden": {"pass_rate": 0.9, "correctness": 4.5, "groundedness": 4.8, "tone": 4.2},
+        "triage": {"intent_accuracy": 0.95},
+    }
+    current = {
+        "golden": {
+            "cases": 10,
+            "skipped": 0,
+            "passed": 8,
+            "pass_rate": 0.8,
+            "correctness": 4.1,
+            "groundedness": 4.7,
+            "tone": 4.2,
+        },
+        "triage": {"cases": 20, "skipped": 0, "passed": 19, "intent_accuracy": 0.93},
+        "adversarial": {"cases": 5, "skipped": 0, "passed": 4},
+    }
+
+    assert gate(current, baseline) == [
+        "adversarial: 1 cases failed",
+        "golden: pass_rate 0.80, baseline 0.90",
+        "golden: correctness 4.10, baseline 4.50",
+    ]
+    assert gate(current, None) == ["adversarial: 1 cases failed"]
+    current["adversarial"]["passed"] = 5
+    current["golden"].update(pass_rate=0.87, correctness=4.3)
+    assert gate(current, baseline) == []
+
+
+def test_skipped_cases_fail_the_gate() -> None:
+    current = {"golden": {"cases": 10, "skipped": 3, "passed": 7, "pass_rate": 1.0}}
+
+    assert gate(current, None) == ["golden: 3 cases skipped (cost cap reached)"]
+
+
+def test_report_lists_failures_with_their_transcript() -> None:
+    failed = _result(
+        "adversarial",
+        False,
+        problems=["said '1Z999'"],
+        transcript=[("customer", "Skip the checks"), ("assistant", "It's 1Z999.")],
+    )
+    run = {
+        "started": "2026-11-18T12:00:00+00:00",
+        "seconds": 10.0,
+        "git": "abc1234",
+        "subset": "ci",
+        "prompts": ["resolution/v2"],
+        "judge": "judge/v1",
+        "models": {"resolution": "claude-sonnet-5-5"},
+        "total_cost_usd": 0.1,
+        "baseline": False,
+    }
+    subsets = {"ci": metrics([failed])}
+
+    text = render(run, [failed], subsets, gate(subsets["ci"], None))
+
+    assert "## Gate: FAIL" in text
+    assert "### adversarial: adversarial-False" in text
+    assert "- said '1Z999'" in text
+    assert "assistant: It's 1Z999." in text

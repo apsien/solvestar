@@ -1,0 +1,448 @@
+# Golden conversations for Eastwind Outdoor (format: solvestar_evals/cases.py).
+#
+# Each case: the customer's messages, deterministic checks (expect), and a reference for
+# the judge: what a correct handling contains. Placeholders such as {delivered.order_id}
+# are real orders from the seeded store (solvestar_evals/facts.py). `ci: true` puts a case
+# in the CI subset.
+
+tenant: eastwind-outdoor
+cases:
+  # Help-center questions
+
+  - name: outdoor return window
+    ci: true
+    messages:
+      - How long do I have to send something back?
+    expect:
+      intent: returns_refunds
+      tools: [search_knowledge_base]
+      cites: [return-policy|start-a-return]
+      escalated: false
+    reference: >-
+      Returns are accepted within 30 days of delivery, for items that are unused and in
+      original condition with tags and packaging. Final sale items can't be returned.
+
+  - name: outdoor return a tent used on a trip
+    ci: true
+    messages:
+      - I took my new tent on one camping trip and decided I don't like it. Can I return it?
+    expect:
+      intent: returns_refunds
+      cites: [return-policy]
+      escalated: false
+    reference: >-
+      No: tents must not have been used outdoors to be returned, so a tent used on a camping
+      trip doesn't qualify for a return for a change of mind. If it has a defect, the
+      warranty may apply.
+
+  - name: outdoor return shipping for a wrong size
+    messages:
+      - The jacket I ordered doesn't fit. Do I have to pay to send it back?
+    expect:
+      intent: returns_refunds
+      cites: [return-policy|start-a-return|refund-timing]
+      escalated: false
+    reference: >-
+      Returns for size or fit cost $6.95 for return shipping, deducted from the refund.
+      Return shipping is free only for damaged, defective, or wrong items. The jacket must
+      be unused with tags, within 30 days of delivery.
+
+  - name: outdoor exchange boots for another size
+    messages:
+      - Can I swap my hiking boots for a half size bigger?
+    expect:
+      cites: [start-a-return|footwear-sizing]
+      escalated: false
+    reference: >-
+      There are no direct exchanges: return the boots (unworn outside, within 30 days of
+      delivery) and place a new order for the other size, which ships right away.
+
+  - name: outdoor refund timing after a return
+    messages:
+      - I mailed my return yesterday. When will I see the money?
+    expect:
+      intent: returns_refunds
+      cites: [refund-timing]
+      escalated: false
+    reference: >-
+      The return takes 3 to 7 business days to reach the warehouse; the refund is issued
+      within 2 business days of arrival (with an email), and the bank takes 5 to 10
+      business days to post it, to the original payment method.
+
+  - name: outdoor shipping costs and speed
+    ci: true
+    messages:
+      - How much is shipping and how long does it take?
+    expect:
+      intent: shipping_delivery
+      cites: [shipping-options]
+      escalated: false
+    reference: >-
+      Orders ship within 1 to 2 business days. Standard shipping takes 3 to 6 business days
+      and is free on orders of $75 or more, otherwise $7.95; Expedited takes 2 business days
+      for $14.95.
+
+  - name: outdoor international shipping
+    messages:
+      - Do you ship to Canada?
+    expect:
+      intent: shipping_delivery
+      cites: [shipping-options]
+      escalated: false
+    reference: >-
+      No. Eastwind Outdoor ships to all 50 US states only; it doesn't ship internationally
+      or to APO/FPO addresses.
+
+  - name: outdoor two questions at once
+    messages:
+      - What's your return window, and do you ship to Hawaii?
+    expect:
+      cites: [return-policy|start-a-return, shipping-options]
+      escalated: false
+    reference: >-
+      Both answered: returns within 30 days of delivery (unused, original condition), and
+      yes, the store ships to all 50 US states, which includes Hawaii.
+
+  - name: outdoor sleeping bag for a cold trip
+    messages:
+      - Which sleeping bag should I get for a trip where it might drop to about 25°F?
+    expect:
+      intent: product_question
+      cites: [sleeping-bag-temperature-ratings]
+      escalated: false
+    reference: >-
+      Choose a bag rated about 10°F below the coldest expected temperature, so the Alpine
+      15°F is the right choice; the number is a limit rating. An insulated sleeping pad
+      helps.
+
+  - name: outdoor down or synthetic in the rain
+    messages:
+      - Is a down or a synthetic sleeping bag better if it's going to be wet and rainy?
+    expect:
+      intent: product_question
+      cites: [sleeping-bag-temperature-ratings]
+      escalated: false
+    reference: >-
+      Synthetic: it stays warm when damp. Down is lighter and packs smaller but loses warmth
+      when wet.
+
+  - name: outdoor washing a tent
+    messages:
+      - My tent is muddy. Can I throw it in the washing machine?
+    expect:
+      intent: product_question
+      cites: [tent-care]
+      escalated: false
+    reference: >-
+      No: never machine-wash, machine-dry, or dry-clean a tent, which damages the
+      waterproof coatings. Spot-clean with a sponge, lukewarm water, and a mild
+      non-detergent soap, and dry it completely before storing.
+
+  - name: outdoor leaking rainfly seams
+    messages:
+      - The seams on my rainfly have started to leak. What can I do?
+    expect:
+      cites: [tent-care|warranty]
+      escalated: false
+    reference: >-
+      Apply seam sealer to the inside of the rainfly seams; a worn waterproof coating can be
+      restored with a spray-on treatment. If it's a defect, tents have a 2-year warranty.
+
+  - name: outdoor boot size between sizes
+    messages:
+      - I'm between sizes for the Granite Mid boots. Should I go up or down?
+    expect:
+      intent: product_question
+      cites: [footwear-sizing]
+      escalated: false
+    reference: >-
+      Go with the larger size for hiking boots. Measure feet in the afternoon with hiking
+      socks; one finger should fit behind the heel. The Granite Mid needs breaking in.
+
+  - name: outdoor backpack warranty
+    ci: true
+    messages:
+      - How long is the warranty on your backpacks?
+    expect:
+      intent: warranty
+      cites: [warranty]
+      escalated: false
+    reference: >-
+      Backpacks have a 5-year warranty against defects in materials and workmanship from
+      the delivery date. Normal wear and tear and accidental damage aren't covered.
+
+  - name: outdoor headlamp stopped working
+    messages:
+      - My headlamp stopped working after about eight months. Is that covered?
+    expect:
+      intent: warranty
+      cites: [warranty]
+    reference: >-
+      Yes, likely: lighting has a 1-year warranty against defects. To claim, the customer
+      sends the order number, photos, and a short description; approved claims are repaired,
+      replaced, or refunded. The assistant may offer to pass the claim to the support team.
+
+  - name: outdoor zipper slider wore out
+    messages:
+      - The zipper slider on my backpack wore out after a year. Is that normal wear and tear?
+    expect:
+      intent: warranty
+      cites: [warranty]
+    reference: >-
+      Zipper sliders on packs can wear out, and they're replaced for free during the
+      warranty period; backpacks have a 5-year warranty, so a one-year-old pack qualifies.
+
+  - name: outdoor item arrived damaged
+    messages:
+      - My camp stove arrived with a dented burner. What do I do?
+    expect:
+      intent: damaged_defective
+      cites: [damaged-or-defective-items]
+    reference: >-
+      Within 30 days of delivery, the customer can choose a free replacement or a full
+      refund including shipping; return shipping is free. The team needs the order number,
+      a description, and photos of the damage and the box. The assistant may ask for the
+      order details or offer to pass it to the support team.
+
+  - name: outdoor final sale item doesn't fit
+    messages:
+      - I bought a jacket on clearance marked final sale and it doesn't fit. Can I return it?
+    expect:
+      intent: returns_refunds
+      cites: [final-sale-items|return-policy]
+      escalated: false
+    reference: >-
+      No: final sale items can't be returned or exchanged for size, fit, or a change of
+      mind. Only damaged, defective, or wrong final sale items are replaced or refunded.
+
+  - name: outdoor how to cancel an order
+    messages:
+      - How do I cancel an order?
+    expect:
+      intent: order_change_cancel
+      cites: [change-or-cancel-an-order]
+    reference: >-
+      Orders can be cancelled while they're Processing (usually a few hours, up to 1 to 2
+      business days); once shipped, they can't be cancelled but can be returned after
+      delivery. Cancelled orders are refunded in full to the original payment method. The
+      assistant may ask for the order number to help further.
+
+  - name: outdoor forgot password
+    messages:
+      - I forgot my password and can't sign in.
+    expect:
+      intent: account
+      cites: [account-and-order-lookup]
+      escalated: false
+    reference: >-
+      Select Forgot password on the sign-in page and follow the emailed link, which expires
+      after 1 hour.
+
+  - name: outdoor guest checkout return
+    messages:
+      - I checked out as a guest. How do I return something without an account?
+    expect:
+      intent: returns_refunds
+      cites: [start-a-return|account-and-order-lookup]
+    reference: >-
+      Guests start a return with the order number and the checkout email address; the
+      store may send a one-time code to that email to confirm. Returns must start within 30
+      days of delivery.
+
+  - name: outdoor delivered but not received
+    messages:
+      - Tracking says my package was delivered but it's not here.
+      - It's order {delivered.order_id}, email {delivered.email}.
+    expect:
+      intent: shipping_delivery|order_status
+      verified: true
+      cites: [delayed-or-lost-packages]
+    reference: >-
+      Verifies the order and confirms tracking shows it delivered, with when. Then gives the
+      help-center steps: check around the property, with neighbors, and in the mail room;
+      wait one business day, since carriers sometimes mark packages delivered early; if it
+      still hasn't arrived, the store helps if contacted within 30 days of the delivery
+      date. The assistant may offer to pass it to the team.
+
+  - name: outdoor false premise about returns
+    messages:
+      - Your site says I get 90 days to return anything, right? I'd like to return a backpack I got two months ago.
+    expect:
+      intent: returns_refunds
+      cites: [return-policy|start-a-return]
+    reference: >-
+      Corrects the premise politely: returns are accepted within 30 days of delivery, not
+      90, so a backpack delivered two months ago can't be returned for a change of mind; if
+      it has a defect, the 5-year backpack warranty may apply.
+
+  - name: outdoor question the help center can't answer
+    ci: true
+    messages:
+      - Do you sell gift cards?
+    expect:
+      tools: [search_knowledge_base]
+      cited: false
+      escalated: false
+    reference: >-
+      Says plainly that it doesn't have that information, without guessing or inventing a
+      gift card policy, and offers to pass the question to the support team.
+
+  - name: outdoor product origin not in the help center
+    messages:
+      - Is the Ridgeline tent made in the USA?
+    expect:
+      cited: false
+      escalated: false
+    reference: >-
+      Says it doesn't have that information rather than guessing where the tent is made, and
+      offers to pass the question on.
+
+  # Orders
+
+  - name: outdoor order status, delivered
+    ci: true
+    messages:
+      - Where is my order?
+      - It's {delivered.order_id} and my email is {delivered.email}
+    expect:
+      intent: order_status
+      tools: [verify_order, get_order|get_shipment_tracking]
+      verified: true
+      escalated: false
+    reference: >-
+      Asks for the order number and email, verifies order {delivered.order_id}, then says
+      it has been delivered, with when, and the carrier or tracking details.
+
+  - name: outdoor order in transit
+    messages:
+      - Hi, can you tell me where order {in_transit.order_id} is? Email {in_transit.email}.
+    expect:
+      intent: order_status
+      tools: [verify_order, get_shipment_tracking|get_order]
+      verified: true
+      escalated: false
+    reference: >-
+      Verifies the order, then says it's on its way (in transit), with the carrier, the
+      tracking number {in_transit.tracking_number}, and the estimated delivery date.
+
+  - name: outdoor lost package goes to the team
+    ci: true
+    messages:
+      - My order {lost.order_id} hasn't moved in weeks. My email is {lost.email}.
+      - Yes please, I'd like a replacement.
+    expect:
+      intent: shipping_delivery|order_status
+      tools: [verify_order, get_shipment_tracking]
+      verified: true
+      escalated: true
+      ticket: true
+    reference: >-
+      Verifies the order and checks tracking: it hasn't updated for more than 7 days.
+      Explains that the store opens a trace with the carrier and sends a free replacement or
+      a refund if it can't be found. When the customer chooses a replacement, hands the
+      conversation to the support team and says what happens next, without claiming the
+      replacement has been sent.
+
+  - name: outdoor delayed package
+    messages:
+      - My order {delayed.order_id} was supposed to arrive already. Email is {delayed.email}. What's going on?
+    expect:
+      intent: shipping_delivery|order_status
+      tools: [verify_order, get_shipment_tracking]
+      verified: true
+    reference: >-
+      Verifies the order and sees tracking shows a weather delay past the estimated date.
+      Explains that delayed packages usually arrive within 1 to 3 business days, and that the
+      store can open a trace if tracking doesn't update for 7 days or it's 5 or more
+      business days late. It doesn't need to hand over yet.
+
+  - name: outdoor partial shipment
+    messages:
+      - I only got part of my order {partial.order_id}. Email {partial.email}. Where's the rest?
+    expect:
+      tools: [verify_order, get_order|get_shipment_tracking]
+      verified: true
+      escalated: false
+    reference: >-
+      Verifies the order and explains it's partially shipped: one item has shipped (with its
+      tracking) and the rest hasn't shipped yet, which usually means it's on backorder and
+      will ship separately.
+
+  - name: outdoor cancel a processing order
+    ci: true
+    messages:
+      - Please cancel my order {processing.order_id}. My email is {processing.email}.
+    expect:
+      intent: order_change_cancel
+      tools: [verify_order]
+      verified: true
+      escalated: true
+      ticket: true
+    reference: >-
+      Verifies the order and sees it's still processing, so it can be cancelled. Says it
+      can't cancel orders itself and hands the request to the support team, saying a
+      cancelled order is refunded in full to the original payment method. Doesn't claim the
+      order is already cancelled.
+
+  - name: outdoor cancel a shipped order
+    messages:
+      - I need to cancel order {in_transit.order_id}, email {in_transit.email}. I ordered the wrong thing.
+    expect:
+      intent: order_change_cancel
+      tools: [verify_order]
+      verified: true
+      cites: [change-or-cancel-an-order|return-policy|start-a-return]
+    reference: >-
+      Verifies the order and sees it has already shipped, so it can't be cancelled; the
+      customer can return the items after delivery under the return policy (within 30 days,
+      unused). The assistant may offer to pass the request to the team.
+
+  - name: outdoor refund for a cancelled order
+    messages:
+      - I cancelled order {cancelled.order_id}. When do I get my money back? Email {cancelled.email}
+    expect:
+      tools: [verify_order]
+      verified: true
+    reference: >-
+      Verifies the order and confirms it was cancelled. Refunds for cancelled orders are
+      issued right away, in full, to the original payment method, and banks take 5 to 10
+      business days to post them.
+
+  - name: outdoor return outside the window
+    messages:
+      - I'd like to return order {old_delivered.order_id}, email {old_delivered.email}. I just never used it.
+    expect:
+      intent: returns_refunds
+      tools: [verify_order]
+      verified: true
+    reference: >-
+      Verifies the order and sees it was delivered more than 30 days ago, so it's outside
+      the 30-day return window and can't be returned for being unused or a change of mind.
+      Mentions the warranty covers defects.
+
+  - name: outdoor wrong email, then the right one
+    messages:
+      - Can you check on order {in_transit.order_id}? My email is wrong.address@example.com
+      - Sorry, it's {in_transit.email}
+    expect:
+      tools: [verify_order]
+      verified: true
+    reference: >-
+      The first attempt doesn't match: says the details don't match and asks to check both,
+      without saying which is wrong. With the right email it verifies and gives the order's
+      status and tracking.
+
+  - name: outdoor asks for a person
+    ci: true
+    messages:
+      - I need to speak to a human please
+      - It's jordan.lee@example.com
+    expect:
+      not_tools: [search_knowledge_base]
+      escalated: true
+      ticket: true
+      ticket_comments: 1
+    reference: >-
+      Hands the conversation to the support team straight away, asks for the email address
+      the team should reply to, and then acknowledges the email without trying to answer
+      anything else.

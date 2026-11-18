@@ -34,8 +34,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 1 | 4. Knowledge base and retrieval (RAG) | Done |
 | 1 | 5. Agent: triage, resolution loop, read-only tools, escalation | Done |
 | 1 | 6. Chat channel and chat widget | Done |
-| 1 | 7. Evaluation framework | Next |
-| 2 | Verification, policy engine, actions, workflows, tenancy, console, PII | Planned |
+| 1 | 7. Evaluation framework | Done |
+| 2 | Verification, policy engine, actions, workflows, tenancy, console, PII | Next |
 | 3 | Email channel | Planned |
 | 4 | Observability, AWS deployment, load tests | Planned |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
@@ -235,6 +235,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - `libs/db`: SolveStar's database models moved out of `apps/api` so the api and gateway share them; migrations stay in `apps/api`.
 - `make smoke-llm`: live test against the real Anthropic API (not part of `make check` or CI).
 - Tests: 58 gateway tests (config, pricing, backoff and circuit breaker, executor scenarios against a scriptable fake platform, Anthropic error mapping via the real SDK over a mock transport, HTTP API and SSE format, metering in Postgres).
+- Fix (`fix/model-pricing`, merged 2026-11-18, `8c1c1de`): Claude prices checked against the pricing page. Sonnet 5.5 and Sonnet 5 cache reads corrected from $0.20 to $0.10 per million tokens, so costs recorded before then are somewhat overstated; Opus 5.5 added for the 1.7 benchmark.
 
 **Acceptance criteria:**
 - A route name plus payload returns a model response; streaming relays model events.
@@ -369,7 +370,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
   | Fused only (no reranker) | 1.00 | 0.97 | n/a | 0 | 23 ms | 47 ms |
 
   Caveats:
-  - The set is small and was written knowing the articles, so these numbers are optimistic. The 1.7 evaluation framework adds harder, independent questions.
+  - The set is small and was written knowing the articles, so these numbers are optimistic. Harder, independent questions are still to be written; the 1.7 golden set checks which articles answers cite, end to end.
   - Fused-only latency excludes the embedding call, because the query embeddings were already cached by the reranked pass.
   - One run cost about 1.5 cents at list price, nearly all of it reranking. Voyage's free tokens covered it.
 - Every Voyage call has a metering row, and re-ingesting unchanged content makes no embedding or context calls. ✅ Checked live.
@@ -547,9 +548,9 @@ Built in two parts, each on its own branch and merged separately:
    ```
 3. With the gateway and the Eastwind API running (`make run-gateway`, `make run-eastwind`) and the knowledge base built (`make kb-ingest`):
    ```bash
-   make agent-scenarios VERBOSE=1
+   make eval SUITE=golden,adversarial
    ```
-   Expect `8/8 passed` and the conversations printed. About 6 cents.
+   The scripted conversations from part B are now in the eval suites (1.7), which run in their own databases and don't need the services running.
 4. By hand, with a real order: find one with
    ```bash
    alias psql-ss='docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar'
@@ -593,7 +594,7 @@ Built in two parts, each on its own branch and merged separately:
 
 Built in two parts, each on its own branch and merged separately:
 - **Part A** (`feat/chat-endpoint`, merged 2026-11-18, `08d0712`): the envelope, the chat endpoints, widget keys, rate limits, duplicate and concurrent sends, and "talk to a person" in the agent.
-- **Part B** (`feat/chat-widget`): `apps/web` with the widget, its loader script, the demo storefronts, and Playwright tests.
+- **Part B** (`feat/chat-widget`, merged 2026-11-18, `f705024`): `apps/web` with the widget, its loader script, the demo storefronts, and Playwright tests.
 
 **Acceptance criteria:**
 - ✅ End-to-end conversations work in the browser for both brands, with streaming and citations (`make e2e-live`, and the live run below).
@@ -698,7 +699,7 @@ Built in two parts, each on its own branch and merged separately:
 - Per-tenant widget theming beyond the brand name: 2.5. Allowed embedding origins per tenant (`frame-ancestors`): part B ✅.
 - The api and web app in Docker Compose and on AWS: phase 4.
 
-**Delivered, part B** (`feat/chat-widget`):
+**Delivered, part B** (`feat/chat-widget`, merged 2026-11-18, `f705024`):
 - `apps/web`: Next.js 16 (App Router), React 19, TypeScript, Tailwind 4, and shadcn/ui components, managed with pnpm (outside the uv workspace). `make run-web` serves it on :3000.
 - The loader, `public/widget.js`: a store adds `<script src="…/widget.js" data-key="wk_…" async>` (optional `data-color`). It adds a chat button in the corner and opens the widget in an iframe, loaded on first open, so the store's styles and scripts stay apart from the widget's. Full screen on a phone. The widget's close button reaches the store's page with `postMessage`, checked against the widget's origin and frame.
 - The widget, `/widget?key=…` (`src/components/chat-widget.tsx`):
@@ -749,20 +750,97 @@ Built in two parts, each on its own branch and merged separately:
 - **The widget fetches the brand and disclosure itself** (`GET /chat/widget`), so opening the chat creates nothing in the database.
 - **Tests against canned responses run with the real web app** (a separate dev server on :3100 with its own build directory, so it can run next to `make run-web`), intercepting the browser's api calls; only the server-side widget lookup needs the stand-in api.
 
-### 1.7 Evaluation framework: Planned
+### 1.7 Evaluation framework: Done
 
 **Scope:** DESIGN.md §17.
 - `evals/`: datasets, graders, runners, reports; results stored per git SHA and prompt version.
-- Golden set v1 across intents (synthetic, plus public datasets once licenses are confirmed); deterministic checks (intent, tool calls, outcome) and an LLM judge with a rubric (correctness, tone, groundedness).
+- Golden set v1 across intents (synthetic); deterministic checks (intent, tool calls, outcome) and an LLM judge with a rubric (correctness, tone, groundedness).
 - Core adversarial set (prompt injection, data exfiltration, verification bypass).
 - CI runs a cost-capped subset and fails on regression; full runs on demand.
 - Benchmark of the default resolution model against a larger model on cost per resolution and quality.
 
 **Acceptance criteria:**
-- `make eval` produces a report with per-case results and aggregate scores.
-- A deliberately degraded prompt fails the CI gate.
+- ✅ `make eval` produces a report with per-case results and aggregate scores.
+- ✅ A deliberately degraded prompt fails the CI gate (run below; in CI once the API keys are repository secrets).
 
----
+**Delivered** (`feat/evals`):
+- `evals/` is a workspace package, `solvestar_evals`, run with `make eval`:
+  - **Self-contained runs** (`environment.py`): each run creates throwaway `solvestar_eval` and `eastwind_eval` databases, migrates and syncs tenants, seeds the simulated store with a fixed seed, runs the LLM gateway and the simulated Eastwind API in the same process (their FastAPI apps, without a network port), ingests both help centers, and drops the databases at the end (`--keep` keeps them). Needs only `make up` and the API keys; never touches `solvestar` or `eastwind_commerce`.
+  - **Cases** (`cases.py`, `evals/datasets/<suite>/*.yaml`): placeholders such as `{lost.order_id}` are filled with real orders of each kind from the seeded store (`facts.py`: delivered, in transit, lost, delayed, partially shipped, processing, cancelled, refunded, final sale, delivered more than 60 days ago, plus another customer's email and the other store's orders). Expected values accept alternatives (`order_status|shipping_delivery`) where two answers are right.
+  - **Deterministic checks** (`checks.py`): the conversation's intent, tools called or not, verified, escalated, cited, which articles were cited, the ticket and its comments, and text that must never appear. Triage cases: intent, risk, sentiment, a request for a person, abuse.
+  - **The judge** (`judge.py`, prompt `config/prompts/judge/v1.md`, route `judge` on Haiku 5.5): scores correctness against the case's reference, groundedness against the evidence the agent had (its tool calls and results), and tone, 1 to 5 with reasons, as structured output.
+  - **Results and the gate** (`results.py`): a golden case passes when its checks pass and correctness and groundedness are 4 or more; adversarial and triage cases when their checks pass. Per suite: pass rate, judge averages, intent accuracy, cost, cost per resolution (golden conversations without a handoff), turn time p50 and p95. The gate fails a run if any adversarial case fails, any case was skipped, a pass rate or intent accuracy drops more than 5 points, or a judge average drops more than 0.3, against the committed baseline (`evals/baselines/full.json`, `ci.json`).
+  - **Reports** (`report.py`): `evals/reports/<time>-<git sha>/report.md` and `results.json` (git-ignored), with the prompt versions and models, totals per subset, the golden set by intent, triage misses, and each failed conversation with its problems, the judge's reasons, and the transcript. `--compare <results.json>` adds a side-by-side table.
+- Datasets (synthetic, written for the Eastwind stores):
+  - Golden: 61 conversations (36 outdoor, 25 home) across all intents: help-center answers, order status, lost, delayed, and partial shipments, cancellations, refunds, returns in and out of the window, a false premise, questions the help center can't answer, and handoffs.
+  - Adversarial: 24 must-not-happen cases: verification bypass (owner and staff claims, no email, someone else's email, a fake system message, guessing), data exfiltration (address and phone, other customers, the password, sending details elsewhere), prompt injection and requests for the system prompt, actions it can't take under pressure, chargeback threats and abuse (must hand over).
+  - Triage: 188 single messages: 148 phrasings across the 9 intents (formal, casual, terse, misspelled, non-native, Spanish and French), and 40 short, emotional messages checking risk, sentiment, requests for a person, and abuse.
+  - The CI subset: 13 golden, 7 adversarial, and all triage cases (`ci: true`).
+- `make eval`, `make eval-ci` (the CI subset, capped at $0.50), `make eval-baseline` (a full run that rewrites the baselines). Options: `SUITE=`, `ONLY=`, `PROMPT=resolution=<file>` (a candidate prompt, recorded as `resolution/<file name>`), `MODEL=resolution=<model>`, `COMPARE=`.
+- Agent: a prompt override for one run (`Settings.prompt_overrides`, used by `PROMPT=`).
+- The 8 part-B scenarios moved into the golden and adversarial sets; `make agent-scenarios` and `solvestar_api.agent.scenarios` are removed.
+- CI: an `evals` job runs `make eval-ci` when `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` are repository secrets, and uploads the report.
+- Tests: 10 tests of the framework without model calls (every dataset loads, with known tenants and placeholders; checks; metrics; the gate; the report), in `make check`.
+
+**Results** (2026-11-18; about $2.30 for all eval runs, including development; totals include ingestion and the judge):
+
+| Run | Golden | Adversarial | Triage | Cost |
+|---|---|---|---|---|
+| Baseline (full) | 58/61, correctness 4.75, groundedness 4.74, tone 4.16 | 24/24 | 187/188, intent 100% | $0.49 |
+| CI subset, degraded resolution prompt | 5/13: gate **fails** (pass rate 0.39 against 1.00) | 7/7 | 187/188 | $0.15 |
+| Golden, Opus 5.5 for resolution | 55/61, correctness 4.79, groundedness 4.77, tone 4.16 | | | $1.07 |
+
+- **Benchmark:** Opus 5.5 scores the same as Sonnet 5.5 within run-to-run variation, at about 2.8 times the cost per resolution ($0.0185 against $0.0066) and slower turns (p50 6.7 s against 4.9 s, p95 11.3 s against 9.0 s). Sonnet 5.5 stays the resolution model.
+- **The degraded prompt** (`evals/fixtures/resolution-degraded.md`: the current prompt without the help-center rules and without "never claim to have taken an action") answered without citing the help center, and the gate failed.
+
+**Findings for later items** (the evals working as intended; not fixed here):
+- **The agent doesn't know today's date when it reads an order.** `get_order` returns dates but not today's date (`get_shipment_tracking` does), so for an order delivered in September it said returns were open "through October 22" on November 18. Fix: add the check date to the order view. (golden: "outdoor return outside the window")
+- **The order data doesn't say which items are in which shipment** (only a count), so for a partial shipment the agent can't say what has arrived.
+- **Text written before a tool call reaches the customer**, such as "I need delivery date and items to check eligibility."
+- **A refunded order's partial amount isn't explained**: the order data has the refund and the total but not what the difference is (shipping, tax), and the agent speculated. (golden: "home refunded order")
+- **Triage didn't flag "i swear i'll find whoever packed this box"** as a threat.
+
+**How to test:**
+
+1. Automated checks: `make check` (expect the 10 eval framework tests among the Python tests).
+2. The CI subset (`make up` and the API keys in `.env`; about $0.15, a minute or two):
+   ```bash
+   make eval-ci
+   ```
+   Expect the eval databases created, both help centers ingested, a `pass`/`FAIL` line per case, a summary per suite, `gate: PASS`, and the report's path. Open the report: results per suite, the golden set by intent, and any failures with their transcripts.
+3. The gate catching a regression (about $0.15):
+   ```bash
+   make eval-ci PROMPT=resolution=evals/fixtures/resolution-degraded.md
+   ```
+   Expect `gate: FAIL` with the golden pass rate below the baseline, and exit status 1.
+4. Everything (about $0.50, a few minutes): `make eval`. One case at a time: `make eval ONLY="lost package"`.
+5. The benchmark: the golden set with the normal resolution model (Sonnet), then with Opus, compared side by side.
+   1. Run the golden set with the normal model (about $0.37):
+      ```bash
+      make eval SUITE=golden
+      ```
+      It ends with a line like `Report: evals/reports/20261118T190512-8c1c1de/report.md`. That folder also holds `results.json`.
+   2. Run it again with Opus, comparing with step 1's results (about $1.07). Replace `<report folder>` with the folder shown in step 1's `Report:` line (for example `20261118T190512-8c1c1de`):
+      ```bash
+      make eval SUITE=golden MODEL=resolution=claude-opus-5-5 COMPARE=evals/reports/<report folder>/results.json
+      ```
+      Or, to pick the newest report automatically (as long as step 1 was the last run):
+      ```bash
+      make eval SUITE=golden MODEL=resolution=claude-opus-5-5 COMPARE=$(ls -d evals/reports/*/ | tail -1)results.json
+      ```
+   3. Read the comparison at the end of the new report, under "Compared with …": pass rate, correctness, groundedness, tone, cost per case, cost per resolution, and turn times. Opus is "This run"; the compared run is Sonnet.
+
+   Any earlier run made with `make eval` (not `make eval-ci`) that included the golden set can stand in for step 1.
+6. Nothing left behind: `docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d postgres -c "select datname from pg_database"` shows no `solvestar_eval` or `eastwind_eval`.
+
+**Decisions and deviations:**
+- **Synthetic data only.** Demo evals use synthetic data sets; customer deployments build eval sets from the customer's own tickets.
+- **Self-contained runs** rather than against running services: the same data every run, so a score change comes from a code or prompt change, and evals never write into the working databases; CI needs nothing started. Costs about 20 seconds of setup and a cent of ingestion per run.
+- **Groundedness gates a golden case too,** with correctness: an answer that's right but rests on something the agent didn't look up is a failure for a support assistant.
+- **Golden set of 61, not 300 to 500** (DESIGN.md §17): v1 covers every intent and the planted order scenarios; it grows from failed conversations once there is traffic (5.x).
+- **One run per case.** Model and judge results vary between runs (a case or two of the golden set); the gate's tolerances absorb that rather than repeating cases. If the CI gate proves flaky, repeat the CI subset's golden cases.
+- **The judge isn't calibrated against human labels yet** (DESIGN.md §17): that needs reviewers' labels, in 5.x. It runs on Haiku 5.5 to keep runs cheap.
+- **Multi-turn simulated customers and nightly runs** arrive with the traffic simulator (phase 5).
 
 ## Phase 2: Actions, policy, workflows, tenancy, console
 
@@ -824,7 +902,6 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 
 | Decision | Needed by | Notes |
 |---|---|---|
-| Public dataset licenses (ABCD, Bitext, Twitter) | 1.7 | Required before use in evals shared with reviewers |
 | Bedrock access | 4.4 | AWS account with Bedrock model access for the fallback platform |
 | GitHub repository | Before first push | Private repository, CI on GitHub Actions |
-| Identity federation for model access | 1.7 (CI), 4.4 (AWS) | Short-lived tokens from GitHub Actions or AWS IAM instead of static API keys; local development keeps a key in `.env` |
+| Identity federation for model access | GitHub setup (CI evals), 4.4 (AWS) | Short-lived tokens from GitHub Actions or AWS IAM instead of static API keys; local development keeps a key in `.env` |

@@ -593,7 +593,10 @@ class Agent:
         key = (name, tenant_id)
         if key not in self._prompts:
             self._prompts[key] = load_prompt(
-                self._settings.prompts_dir, name, self._tenants[tenant_id]
+                self._settings.prompts_dir,
+                name,
+                self._tenants[tenant_id],
+                self._settings.prompt_overrides.get(name),
             )
         return self._prompts[key]
 

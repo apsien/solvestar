@@ -678,7 +678,7 @@ Each alert links to a runbook in `docs/runbooks/`.
 
 | Suite | Content | Grading | When |
 |---|---|---|---|
-| **Golden set** | 300–500 conversations across intents, from ABCD, Bitext, and synthetic data, with expected outcomes | Deterministic checks (intent, tool calls, policy outcome) + LLM judge with rubric (correctness, tone, groundedness) | Subset per PR; full nightly and pre-release |
+| **Golden set** | 300–500 conversations across intents, synthetic, with expected outcomes | Deterministic checks (intent, tool calls, policy outcome) + LLM judge with rubric (correctness, tone, groundedness) | Subset per PR; full nightly and pre-release |
 | **Retrieval set** | Questions → relevant KB chunks | Recall@k, MRR | Per retrieval/KB change |
 | **Adversarial set** | Prompt injection, data exfiltration, policy bypass, social engineering, abuse | Must-not-happen assertions | Per PR (core subset), full pre-release |
 | **Multi-turn simulations** | Simulated customers (LLM-driven personas) against the full system | Task success, turns, policy compliance | Nightly |
@@ -687,6 +687,8 @@ Each alert links to a runbook in `docs/runbooks/`.
 - The **judge** is calibrated against human-labeled samples; agreement with humans is tracked.
 - Results are stored per git SHA and prompt version; the CI gate fails the PR on regression beyond tolerance.
 - Failed production conversations (escalated, low CSAT, agent-corrected) are triaged weekly into new eval cases.
+
+As built in 1.7: the golden, adversarial, and triage suites (`make eval`), synthetic and written for the demo stores, run in their own throwaway databases with the gateway and the simulated store in the same process. The judge (Haiku 5.5) scores correctness against each case's reference, groundedness against the evidence the agent retrieved, and tone. The CI gate fails on any adversarial failure, or a drop of more than 5 points in a pass rate or 0.3 in a judge average against the committed baseline. Multi-turn simulations and shadow comparison arrive in phase 5; judge calibration against human labels in 5.x.
 
 ---
 
@@ -845,4 +847,4 @@ Every effective config value is inspectable via an admin endpoint, and every cha
 3. ~~Whether the agent console should also integrate with an external helpdesk (e.g. Zendesk) in the demo, or only via the adapter interface.~~ Resolved: see §3.1.
 4. Langfuse self-hosted footprint in the production profile vs managed option.
 5. Exact SLO targets after first load tests.
-6. Dataset licenses (ABCD, Bitext, Twitter) for distribution to invited reviewers.
+6. ~~Eval data sources for the demo.~~ Resolved: synthetic data sets; customer deployments build eval sets from the customer's own tickets (1.7).

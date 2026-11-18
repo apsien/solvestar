@@ -548,7 +548,7 @@ Measured costs: a full ingest of both stores costs well under a cent (context se
 
 | What | When |
 |---|---|
-| Retrieval quality as part of the full eval suite and CI gate | 1.7 |
+| The retrieval test set (`make eval-retrieval`) in the CI gate. The 1.7 golden set already checks which articles answers cite, end to end | 5.x (release safety) |
 | Ingestion as a Temporal workflow, scheduled or triggered by help-center changes | Phase 2 |
 | Policy documents, internal documents (with visibility), resolved tickets as sources | Later phases |
 | Retrieval-results cache and semantic answer cache (DESIGN §6.5) | When there is real traffic |

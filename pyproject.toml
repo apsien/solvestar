@@ -9,6 +9,7 @@ dependencies = [
     "solvestar-api",
     "solvestar-db",
     "solvestar-domain",
+    "solvestar-evals",
     "solvestar-gateway",
 ]
 
@@ -16,7 +17,7 @@ dependencies = [
 package = false
 
 [tool.uv.workspace]
-members = ["apps/*", "libs/*"]
+members = ["apps/*", "libs/*", "evals"]
 exclude = ["apps/web"]  # the Next.js app (pnpm)
 
 [tool.uv.sources]
@@ -25,6 +26,7 @@ solvestar-adapters = { workspace = true }
 solvestar-api = { workspace = true }
 solvestar-db = { workspace = true }
 solvestar-domain = { workspace = true }
+solvestar-evals = { workspace = true }
 solvestar-gateway = { workspace = true }
 
 [dependency-groups]
@@ -51,6 +53,7 @@ known-first-party = [
     "solvestar_api",
     "solvestar_db",
     "solvestar_domain",
+    "solvestar_evals",
     "solvestar_gateway",
 ]
 
@@ -64,11 +67,12 @@ packages = [
     "solvestar_api",
     "solvestar_db",
     "solvestar_domain",
+    "solvestar_evals",
     "solvestar_gateway",
 ]
 
 [tool.pytest.ini_options]
-testpaths = ["apps", "libs"]
+testpaths = ["apps", "libs", "evals"]
 addopts = "--import-mode=importlib"
 # Shared test helpers that test modules import directly.
 pythonpath = ["apps/api/tests", "apps/gateway/tests"]

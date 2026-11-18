@@ -5,6 +5,7 @@ crashed turn leaves a consistent record of the steps it completed.
 Messages and transcripts are stored as written until PII masking arrives (item 2.7).
 """
 
+import hashlib
 import uuid
 from decimal import Decimal
 from typing import Any
@@ -17,9 +18,11 @@ from solvestar_db.models import (
     AIDecision,
     AuditEvent,
     Conversation,
+    CustomerRef,
     KBDocument,
     KBVersion,
     Message,
+    OrderVerification,
 )
 
 # Phase 1 runs every conversation in production mode; rollout stages arrive in item 5.1.
@@ -49,6 +52,12 @@ class AgentStore:
                     stage=STAGE,
                 )
                 session.add(conversation)
+        return conversation
+
+    async def get(self, conversation_id: uuid.UUID) -> Conversation:
+        async with self._sessions() as session:
+            conversation = await session.get(Conversation, conversation_id)
+        assert conversation is not None
         return conversation
 
     async def add_message(self, conversation: Conversation, role: str, body: str) -> None:
@@ -159,12 +168,11 @@ class AgentStore:
                 .values(status="escalated")
             )
             session.add(
-                AuditEvent(
-                    tenant_id=conversation.tenant_id,
-                    actor=actor,
-                    event="conversation.escalated",
-                    subject=str(conversation.id),
-                    details={"reason": reason, "summary": summary},
+                _audit(
+                    conversation,
+                    actor,
+                    "conversation.escalated",
+                    {"reason": reason, "summary": summary},
                 )
             )
             session.add(
@@ -176,6 +184,107 @@ class AgentStore:
                 )
             )
 
+    async def audit(
+        self, conversation: Conversation, actor: str, event: str, details: dict[str, Any]
+    ) -> None:
+        async with self._sessions.begin() as session:
+            session.add(_audit(conversation, actor, event, details))
+
+    async def is_verified(self, conversation_id: uuid.UUID, order_id: str) -> bool:
+        query = select(OrderVerification.id).where(
+            OrderVerification.conversation_id == conversation_id,
+            OrderVerification.order_id == order_id,
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query) is not None
+
+    async def verification_failures(self, conversation_id: uuid.UUID) -> int:
+        query = select(func.count()).where(
+            AuditEvent.event == "verification.failed", AuditEvent.subject == str(conversation_id)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query) or 0
+
+    async def record_verification(
+        self, conversation: Conversation, order_id: str, customer_id: str, email: str
+    ) -> None:
+        """Order-level proof for this conversation; also identifies the customer."""
+        email_hash = hashlib.sha256(email.encode()).hexdigest()
+        async with self._sessions.begin() as session:
+            if not await session.scalar(
+                select(OrderVerification.id).where(
+                    OrderVerification.conversation_id == conversation.id,
+                    OrderVerification.order_id == order_id,
+                )
+            ):
+                session.add(
+                    OrderVerification(
+                        conversation_id=conversation.id,
+                        tenant_id=conversation.tenant_id,
+                        order_id=order_id,
+                    )
+                )
+            customer = await session.scalar(
+                select(CustomerRef)
+                .where(
+                    CustomerRef.tenant_id == conversation.tenant_id,
+                    CustomerRef.external_customer_id == customer_id,
+                )
+                .with_for_update()
+            )
+            if customer is None:
+                customer = CustomerRef(
+                    id=uuid.uuid4(),
+                    tenant_id=conversation.tenant_id,
+                    external_customer_id=customer_id,
+                )
+                session.add(customer)
+            customer.email_hash = email_hash
+            if customer.verification_state in (None, "none"):
+                customer.verification_state = "order"
+            await session.flush()
+            await session.execute(
+                update(Conversation)
+                .where(Conversation.id == conversation.id)
+                .values(customer_ref_id=customer.id)
+            )
+            session.add(
+                _audit(conversation, "system", "verification.succeeded", {"order_id": order_id})
+            )
+
+    async def escalation(self, conversation_id: uuid.UUID) -> dict[str, Any]:
+        """Details (reason, summary) of the conversation's latest escalation."""
+        query = (
+            select(AuditEvent.details)
+            .where(
+                AuditEvent.event == "conversation.escalated",
+                AuditEvent.subject == str(conversation_id),
+            )
+            .order_by(AuditEvent.id.desc())
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query) or {}
+
+    async def customer_id(self, conversation_id: uuid.UUID) -> str | None:
+        """The customer's id in the tenant's systems, once identified in this conversation."""
+        query = (
+            select(CustomerRef.external_customer_id)
+            .join(Conversation, Conversation.customer_ref_id == CustomerRef.id)
+            .where(Conversation.id == conversation_id)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
+    async def set_ticket(self, conversation: Conversation, ticket_id: str) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Conversation)
+                .where(Conversation.id == conversation.id)
+                .values(helpdesk_ticket_id=ticket_id)
+            )
+            session.add(_audit(conversation, "system", "ticket.created", {"ticket_id": ticket_id}))
+
     async def help_center_urls(self, tenant_id: str) -> set[str]:
         """URLs of the articles in the tenant's active knowledge base."""
         query = (
@@ -185,3 +294,15 @@ class AgentStore:
         )
         async with self._sessions() as session:
             return set(await session.scalars(query))
+
+
+def _audit(
+    conversation: Conversation, actor: str, event: str, details: dict[str, Any]
+) -> AuditEvent:
+    return AuditEvent(
+        tenant_id=conversation.tenant_id,
+        actor=actor,
+        event=event,
+        subject=str(conversation.id),
+        details=details,
+    )

@@ -64,7 +64,7 @@ Local credentials are for development only.
 
 ## Simulated customer systems
 
-SolveStar reaches a customer's systems (orders, customers, products) only through adapters. For development and demos, `apps/eastwind-mock` stands in for Eastwind Commerce's systems: an HTTP API over its own `eastwind_commerce` database, filled with deterministic synthetic data for the two stores. It also holds each brand's help-center articles. At a real customer, the Eastwind adapter is replaced by one for their systems; nothing else changes.
+SolveStar reaches a customer's systems (orders, customers, products, helpdesk) only through adapters. For development and demos, `apps/eastwind-mock` stands in for Eastwind Commerce's systems: an HTTP API over its own `eastwind_commerce` database, filled with deterministic synthetic data for the two stores. It also holds each brand's help-center articles and a simple helpdesk, where escalated conversations become tickets. At a real customer, the Eastwind adapter is replaced by one for their systems; nothing else changes.
 
 The data generator plants scenarios that the agent, policies, and evals rely on: lost and delayed shipments, partial shipments, orders inside and outside the 30-day return window, final-sale items, and customers with frequent refunds. Fault injection (`EASTWIND_FAULT_LATENCY_MS`, `EASTWIND_FAULT_ERROR_RATE`) simulates an unreliable customer system.
 
@@ -84,7 +84,7 @@ config/
   gateway/        LLM routes and model prices
   prompts/        versioned prompt files
 evals/
-  datasets/       evaluation data (retrieval test questions)
+  datasets/       evaluation data (retrieval test questions, agent scenarios)
 infra/
   compose/        local infrastructure
 docs/             plan, design, ADRs
@@ -106,3 +106,4 @@ docs/             plan, design, ADRs
 | `make eval-retrieval` | Measure retrieval quality on the test questions (calls Voyage; about a cent per run) |
 | `make clear-embedding-cache` | Delete cached embeddings; the next ingest embeds every chunk again |
 | `make chat [TENANT=…] [CONVERSATION=…]` | Chat with the agent in the terminal (calls Claude and Voyage; about a cent per message) |
+| `make agent-scenarios [ONLY=…] [VERBOSE=1]` | Run scripted conversations against the real models and check what the agent did (about 6 cents) |

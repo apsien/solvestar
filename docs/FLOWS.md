@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Living document; flows are refined as each item is planned |
-| **Last updated** | 2026-11-17 |
+| **Last updated** | 2026-11-18 |
 | **Related** | [Architecture](ARCHITECTURE.md), [Data Model](DATA_MODEL.md), [System Design](DESIGN.md) §4 (request flows), §5 (agent), §9 (action executor), §19 (reliability) |
 
 This document shows what happens, step by step, from the moment a customer starts a conversation until the AI resolves it, escalates it to a human, or waits for a human approval. Each flow notes the implementation item that delivers it. Points the design does not yet settle are marked **(open point N)** and listed in §5 with a proposed resolution.
@@ -305,10 +305,11 @@ sequenceDiagram
 
 Notes:
 - **Handoff summary** (DESIGN.md §5.5): intent, what was tried, verification state, relevant orders, suggested next steps. The human never has to re-ask what the customer already said.
-- **If the helpdesk is down**, the escalation is still recorded in SolveStar and the customer is told; ticket creation is retried (durably from item 2.4). The idempotency key prevents duplicate tickets.
+- **If the helpdesk is down**, the escalation is still recorded in SolveStar and the customer is told; ticket creation is retried on the customer's next message (durably, in the background, from item 2.4). The idempotency key prevents duplicate tickets.
+- **Reply address:** if the customer verified an order, the ticket's requester is the email on file; otherwise the handoff message asks for an email address, and the reply reaches the ticket as a comment.
 - **How the human replies (open point 3):** in Phase 1, by email from the helpdesk. From item 2.6, a human can also take over the live chat from the console; replies are stored with role `agent` and delivered to the widget.
 - **Ticket status back to SolveStar (open point 4):** webhook where the helpdesk supports it, polling otherwise.
-- **AI-resolved conversations** also produce a ticket, logged as solved with tags such as `ai_resolved` and `intent:order_status`, so every case appears in the helpdesk (DESIGN.md §3.1).
+- **AI-resolved conversations** also produce a ticket, logged as solved with tags such as `ai_resolved` and `intent:order_status`, so every case appears in the helpdesk (DESIGN.md §3.1). From item 2.4, which decides when a chat counts as resolved.
 
 ### F5. Refund that needs approval
 

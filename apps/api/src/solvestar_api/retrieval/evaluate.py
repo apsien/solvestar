@@ -27,7 +27,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict
 
 from solvestar_api.retrieval.search import Retriever, SearchResult
-from solvestar_api.retrieval.services import kb_services
+from solvestar_api.services import build_services
 
 DEFAULT_DATASET = Path("evals/datasets/retrieval/eastwind.yaml")
 TOP_K = 5
@@ -169,7 +169,7 @@ async def main() -> int:
     args = parser.parse_args()
     dataset = Dataset.model_validate(yaml.safe_load(args.dataset.read_text()))
 
-    async with kb_services() as services:
+    async with build_services() as services:
         print(f"Minimum relevance: {services.settings.kb_min_relevance}\n")
         results = await evaluate(services.retriever, dataset)
     passed = report(results, dataset.targets)

@@ -1,4 +1,4 @@
-"""Tables of the simulated commerce system. Amounts are integer cents.
+"""Tables of the simulated commerce system and its helpdesk. Amounts are integer cents.
 
 This is a stand-in for Eastwind's own systems, so it is created directly from metadata
 rather than through migrations; reseeding rebuilds it.
@@ -11,6 +11,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Identity,
     Integer,
     MetaData,
     String,
@@ -103,5 +104,31 @@ refunds = Table(
     Column("order_id", String, ForeignKey("orders.id"), nullable=False, index=True),
     Column("amount_cents", Integer, nullable=False),
     Column("reason", String, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+# Eastwind's helpdesk, where support staff work escalated cases (DESIGN.md §3.1). Empty
+# after seeding; SolveStar creates tickets when it hands a conversation to a person.
+tickets = Table(
+    "tickets",
+    metadata,
+    Column("id", Integer, Identity(start=5001), primary_key=True),
+    Column("store", String, nullable=False, index=True),
+    Column("subject", String, nullable=False),
+    Column("body", String, nullable=False),
+    Column("status", String, nullable=False),
+    Column("requester_email", String),
+    Column("tags", ARRAY(String), nullable=False),
+    Column("idempotency_key", String, unique=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+ticket_comments = Table(
+    "ticket_comments",
+    metadata,
+    Column("id", Integer, Identity(), primary_key=True),
+    Column("ticket_id", Integer, ForeignKey("tickets.id"), nullable=False, index=True),
+    Column("author", String, nullable=False),
+    Column("body", String, nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
 )

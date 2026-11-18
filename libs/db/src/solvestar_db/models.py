@@ -99,6 +99,7 @@ class Conversation(Base):
     intent: Mapped[str | None]
     stage: Mapped[str]
     assigned_to: Mapped[str | None]
+    helpdesk_ticket_id: Mapped[str | None]  # the ticket created at escalation
     started_at: Mapped[datetime] = _created_at()
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -114,6 +115,23 @@ class Message(Base):
     pii_tokens: Mapped[bytes | None] = mapped_column(LargeBinary)  # encrypted placeholder map
     created_at: Mapped[datetime] = _created_at()
     trace_id: Mapped[str | None]
+
+
+class OrderVerification(Base):
+    """Proof, in one conversation, that the customer placed an order (order number and the
+    order's email matched; DESIGN.md §14.2). Order tools check it in code. It never carries
+    over to another conversation. Account-level verification (`verifications`) arrives in
+    item 2.1.
+    """
+
+    __tablename__ = "order_verifications"
+    __table_args__ = (UniqueConstraint("conversation_id", "order_id"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"))
+    tenant_id: Mapped[str] = _tenant_fk()
+    order_id: Mapped[str]
+    verified_at: Mapped[datetime] = _created_at()
 
 
 class AgentMessage(Base):

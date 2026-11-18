@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -101,3 +102,53 @@ def test_injected_faults(engine: Engine) -> None:
 
     assert client.get("/stores/outdoor/orders/EO-100001").status_code == 503
     assert client.get("/healthz").status_code == 200
+
+
+def test_ticket_with_comments(client: TestClient) -> None:
+    created = client.post(
+        "/stores/outdoor/helpdesk/tickets",
+        json={"subject": "Lost order", "body": "Summary", "tags": ["ai_escalated"]},
+        headers={"Idempotency-Key": "conv-1"},
+    )
+    ticket_id = created.json()["id"]
+    client.post(
+        f"/stores/outdoor/helpdesk/tickets/{ticket_id}/comments",
+        json={"author": "customer", "body": "Any news?"},
+    )
+
+    ticket = client.get(f"/stores/outdoor/helpdesk/tickets/{ticket_id}").json()
+
+    assert created.status_code == 201
+    assert (ticket["status"], ticket["tags"], ticket["requester_email"]) == (
+        "open",
+        ["ai_escalated"],
+        None,
+    )
+    assert [c["body"] for c in ticket["comments"]] == ["Any news?"]
+
+
+def test_repeated_ticket_request_returns_the_same_ticket(client: TestClient) -> None:
+    def create() -> Any:
+        return client.post(
+            "/stores/outdoor/helpdesk/tickets",
+            json={"subject": "Help", "body": "Summary"},
+            headers={"Idempotency-Key": "conv-2"},
+        )
+
+    first, second = create(), create()
+
+    assert (first.status_code, second.status_code) == (201, 200)
+    assert first.json()["id"] == second.json()["id"]
+
+
+def test_tickets_belong_to_their_store(client: TestClient) -> None:
+    ticket_id = client.post(
+        "/stores/outdoor/helpdesk/tickets", json={"subject": "Help", "body": "Summary"}
+    ).json()["id"]
+
+    assert client.get(f"/stores/home/helpdesk/tickets/{ticket_id}").status_code == 404
+    comment = {"author": "customer", "body": "Hi"}
+    assert (
+        client.post(f"/stores/home/helpdesk/tickets/{ticket_id}/comments", json=comment).status_code
+        == 404
+    )

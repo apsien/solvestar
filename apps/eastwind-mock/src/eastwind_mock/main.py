@@ -9,12 +9,14 @@ import asyncio
 import random
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import yaml
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import Engine, create_engine, func, select
 
 from eastwind_mock import schema
@@ -23,6 +25,18 @@ from eastwind_mock.settings import Settings
 Json = dict[str, Any]
 
 HELP_CENTER_DIR = Path(__file__).parents[2] / "content" / "help-center"
+
+
+class NewTicket(BaseModel):
+    subject: str = Field(min_length=1)
+    body: str = Field(min_length=1)
+    requester_email: str | None = None
+    tags: list[str] = []
+
+
+class NewComment(BaseModel):
+    author: str = Field(min_length=1)
+    body: str = Field(min_length=1)
 
 
 def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
@@ -113,7 +127,76 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         paths = sorted(HELP_CENTER_DIR.glob(f"{store}/*.md")) if store.isalnum() else []
         return {"articles": [_article(store, path) for path in paths]}
 
+    # Helpdesk
+
+    @app.post("/stores/{store}/helpdesk/tickets")
+    def create_ticket(
+        store: str,
+        ticket: NewTicket,
+        response: Response,
+        idempotency_key: str | None = Header(default=None),
+    ) -> Json:
+        """201 with the new ticket; 200 with the existing one if the key was used before."""
+        t = schema.tickets
+        with engine.begin() as conn:
+            if idempotency_key:
+                existing = conn.execute(
+                    select(t.c.id).where(t.c.store == store, t.c.idempotency_key == idempotency_key)
+                ).scalar()
+                if existing is not None:
+                    return _ticket(conn, store, existing)
+            ticket_id = conn.execute(
+                t.insert()
+                .values(
+                    store=store,
+                    status="open",
+                    idempotency_key=idempotency_key,
+                    created_at=datetime.now(UTC),
+                    **ticket.model_dump(),
+                )
+                .returning(t.c.id)
+            ).scalar_one()
+            response.status_code = 201
+            return _ticket(conn, store, ticket_id)
+
+    @app.post("/stores/{store}/helpdesk/tickets/{ticket_id}/comments", status_code=201)
+    def add_comment(store: str, ticket_id: int, comment: NewComment) -> Json:
+        with engine.begin() as conn:
+            _ticket(conn, store, ticket_id)  # 404 if it is not this store's ticket
+            conn.execute(
+                schema.ticket_comments.insert().values(
+                    ticket_id=ticket_id, created_at=datetime.now(UTC), **comment.model_dump()
+                )
+            )
+            return _ticket(conn, store, ticket_id)
+
+    @app.get("/stores/{store}/helpdesk/tickets/{ticket_id}")
+    def get_ticket(store: str, ticket_id: int) -> Json:
+        with engine.connect() as conn:
+            return _ticket(conn, store, ticket_id)
+
     return app
+
+
+def _ticket(conn: Any, store: str, ticket_id: int) -> Json:
+    t, c = schema.tickets, schema.ticket_comments
+    row = conn.execute(select(t).where(t.c.store == store, t.c.id == ticket_id)).mappings().first()
+    if row is None:
+        raise HTTPException(404, "ticket not found")
+    comments = conn.execute(select(c).where(c.c.ticket_id == ticket_id).order_by(c.c.id)).mappings()
+    return {
+        "id": row["id"],
+        "subject": row["subject"],
+        "body": row["body"],
+        "status": row["status"],
+        "requester_email": row["requester_email"],
+        "tags": row["tags"],
+        "created_at": row["created_at"].isoformat(),
+        "comments": [
+            {"author": r["author"], "body": r["body"], "created_at": r["created_at"].isoformat()}
+            for r in comments
+        ],
+    }
 
 
 def _article(store: str, path: Path) -> Json:

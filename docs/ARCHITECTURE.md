@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Living document, updated as components are built |
-| **Last updated** | 2026-11-17 |
+| **Last updated** | 2026-11-18 |
 | **Related** | [System Design](DESIGN.md) (detailed design), [Data Model](DATA_MODEL.md), [Flows](FLOWS.md), [ADRs](adr/), [Implementation Plan](IMPLEMENTATION_PLAN.md) |
 
 This document shows every component of SolveStar, the systems around it, and how they talk to each other, at three levels of zoom: the system in its environment, the deployable services and data stores, and the modules inside the API service. Each component is marked with its build status. Design details live in DESIGN.md; this document is the map.
@@ -60,7 +60,7 @@ flowchart TB
 | Support staff | Handle escalations and approvals. Work in the customer's helpdesk (system of record) and SolveStar's console (approvals, live conversations) |
 | Customer admins | Configure tenants, policies, and rollout stages; watch dashboards |
 | Commerce API | Source of truth for orders, shipments, refunds, customers, products. Reached only through an adapter (ADR-008). Simulated by `apps/eastwind-mock` |
-| Helpdesk | System of record for support cases (DESIGN.md §3.1). Reached only through the `HelpdeskService` port. Simulated in item 1.5 |
+| Helpdesk | System of record for support cases (DESIGN.md §3.1). Reached only through the `HelpdeskService` port. Simulated by the Eastwind mock since item 1.5 |
 | Identity provider | Staff sign-in by OIDC. Keycloak locally |
 | Anthropic API, Bedrock | Claude models. Only the gateway calls them |
 | Embeddings provider | Vectors and reranking for retrieval. Only the gateway calls it (Voyage AI, DESIGN.md §7.4) |
@@ -82,8 +82,8 @@ flowchart LR
     end
 
     subgraph SolveStar["SolveStar (customer's AWS account)"]
-        WEB[web<br/>Next.js<br/>⏳ 1.6]
-        API[api<br/>FastAPI<br/>✅ agent core 1.5]
+        WEB[web<br/>Next.js<br/>🔜 1.6]
+        API[api<br/>FastAPI<br/>✅ agent 1.5]
         GW[gateway<br/>FastAPI<br/>✅ 1.3]
         WK[worker<br/>Temporal workers<br/>⏳ 2.4]
         PG[(Postgres + pgvector<br/>solvestar DB<br/>✅)]
@@ -93,7 +93,7 @@ flowchart LR
 
     subgraph Customer["Customer systems"]
         COM[Commerce API<br/>✅ simulated]
-        HD[Helpdesk<br/>🔜 1.5 part B simulated]
+        HD[Helpdesk<br/>✅ simulated 1.5]
         IDP[IdP<br/>✅ Keycloak running]
     end
 
@@ -133,7 +133,7 @@ flowchart LR
 
 | Service | Responsibility | Status |
 |---|---|---|
-| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent core with a terminal chat (1.5 part A); order tools and helpdesk 1.5 part B, chat endpoint 1.6 |
+| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoint 1.6 |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); budgets 2.5 |
 | `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ⏳ 2.4 |
 | `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ⏳ 1.6 (widget), 2.6 (console) |
@@ -177,11 +177,11 @@ flowchart TB
     subgraph api
         CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>⏳ 1.6 / 3.1]
         PR[privacy<br/>PII detection, masking<br/>⏳ 2.7]
-        CV[conversations<br/>state machine, persistence<br/>✅ 1.5 part A, inside agent]
+        CV[conversations<br/>state machine, persistence<br/>✅ 1.5, inside agent]
         RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
-        AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>✅ 1.5 part A; order tools 🔜]
+        AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>✅ 1.5]
         RT[retrieval<br/>ingestion, hybrid search, rerank<br/>✅ 1.4]
-        ID[identity<br/>verification, staff auth<br/>🔜 1.5 part B; ⏳ 2.1 / 2.6]
+        ID[identity<br/>verification, staff auth<br/>✅ order level 1.5, inside agent;<br/>⏳ 2.1 / 2.6]
         AX[actions<br/>action executor<br/>⏳ 2.3]
         PO[policy<br/>libs/policy, pure<br/>⏳ 2.2]
         TN[tenants<br/>config load, sync<br/>✅]
@@ -190,7 +190,7 @@ flowchart TB
 
     subgraph libs
         DOM[libs/domain<br/>models, ports<br/>✅]
-        ADP[libs/adapters<br/>Eastwind adapter ✅<br/>helpdesk 🔜 1.5 part B]
+        ADP[libs/adapters<br/>Eastwind adapter ✅<br/>helpdesk ✅ 1.5]
     end
 
     GW[gateway]
@@ -252,7 +252,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ⏳ 4.4 |
 | 7 | gateway → Voyage AI (embeddings, rerank) | HTTPS REST | Sync | API key (`.env` locally) | Per-attempt timeout; backoff on 429/5xx honouring `retry-after`; circuit breaker; embedding cache in front | Search degrades: keyword-only without embeddings, fused order without the reranker | ✅ 1.4 |
 | 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4); writes ⏳ 2.3 |
-| 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ⏳ 1.5 (simulated), 2.4 (durable retry) |
+| 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ✅ 1.5 (simulated; retried on the next message); durable retry ⏳ 2.4 |
 | 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
 | 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); conservative in-process rate limits | ✅ gateway embedding cache (1.4) |
 | 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries | Chat unaffected; approvals and email queue and resume | ⏳ 2.4 |
@@ -277,8 +277,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | SolveStar schema (6 tables), tenant config and sync | ✅ | 1.2 |
 | LLM gateway: routes, resilience, metering | ✅ | 1.3 |
 | Knowledge base and retrieval, embeddings | ✅ | 1.4 |
-| Agent, read tools, order-level verification, escalation, simulated helpdesk | 🔜 | 1.5 |
-| Chat channel and widget | ⏳ | 1.6 |
+| Agent, read tools, order-level verification, escalation, simulated helpdesk | ✅ | 1.5 |
+| Chat channel and widget | 🔜 | 1.6 |
 | Eval framework | ⏳ | 1.7 |
 | Account verification, policy, actions, worker, console, PII | ⏳ | Phase 2 |
 | Email channel | ⏳ | Phase 3 |

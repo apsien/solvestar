@@ -1,7 +1,8 @@
-"""Adapter for Eastwind Commerce's order, customer, product, and help-center API.
+"""Adapter for Eastwind Commerce's order, customer, product, help-center, and helpdesk API.
 
-Implements the CustomerService, OrderService, ProductService, and HelpCenter ports for one
-Eastwind store (one tenant), mapping Eastwind's API shapes onto SolveStar's domain models.
+Implements the CustomerService, OrderService, ProductService, HelpCenter, and
+HelpdeskService ports for one Eastwind store (one tenant), mapping Eastwind's API shapes
+onto SolveStar's domain models.
 """
 
 from collections.abc import Callable
@@ -63,6 +64,42 @@ class EastwindAdapter:
         if data is None:
             return []
         return [_parse(_article, item) for item in data.get("articles", [])]
+
+    async def create_ticket(
+        self,
+        subject: str,
+        body: str,
+        tags: list[str],
+        requester_email: str | None,
+        idempotency_key: str,
+    ) -> str:
+        data = await self._post(
+            "/helpdesk/tickets",
+            {"subject": subject, "body": body, "tags": tags, "requester_email": requester_email},
+            headers={"Idempotency-Key": idempotency_key},
+        )
+        return str(data["id"])
+
+    async def add_comment(self, ticket_id: str, body: str, author: str) -> None:
+        await self._post(
+            f"/helpdesk/tickets/{ticket_id}/comments", {"body": body, "author": author}
+        )
+
+    async def _post(self, path: str, body: Json, headers: dict[str, str] | None = None) -> Json:
+        """POST to a store-scoped resource."""
+        try:
+            response = await self._client.post(
+                f"/stores/{self._store}{path}", json=body, headers=headers
+            )
+        except httpx2.HTTPError as exc:
+            raise UpstreamError(f"Eastwind API request failed: {exc!r}") from exc
+        if response.status_code not in (200, 201):
+            raise UpstreamError(f"Eastwind API returned {response.status_code} for {path}")
+        try:
+            data: Json = response.json()
+        except ValueError as exc:
+            raise UpstreamError(f"Eastwind API returned invalid JSON for {path}") from exc
+        return data
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> Json | None:
         """GET a store-scoped resource. Returns None on 404."""

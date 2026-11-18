@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Draft v0.1 |
-| **Last updated** | 2026-11-17 |
+| **Last updated** | 2026-11-18 |
 | **Related** | [Project Plan](PROJECT_PLAN.md), [ADRs](adr/) |
 
 This document describes **how** SolveStar is built. The [Project Plan](PROJECT_PLAN.md) describes **what** is delivered and **why**. Significant decisions are recorded as ADRs (§24).
@@ -606,6 +606,8 @@ Tenant-ready, not full multi-tenant SaaS (ADR-007):
 | `order` | Order number + email match | Order status, tracking |
 | `account` | `order` + one-time code to the email on file (6 digits, 10-minute expiry, 5 attempts) | Account actions |
 | `account` (embedded) | Signed identity token (JWT) from the brand's site, verified with the tenant's key | Account actions without OTP |
+
+Order-level proof is per conversation and order (`order_verifications`, item 1.5): the `verify_order` tool checks it in code, "no such order" and "wrong email" get the same answer, and three failures in a conversation hand it to a person.
 
 Email channel: sender must match the account email and pass SPF/DKIM checks for `order` level; OTP still required for account actions. All attempts are rate-limited and audited.
 

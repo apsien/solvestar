@@ -9,7 +9,22 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agent_fakes import TRIAGE_OK, Reply, ScriptedGateway, answer, calls, text, thinking, tool_use
+from agent_fakes import (
+    CUSTOMER_EMAIL,
+    ORDER_ID,
+    TRACKING_NUMBER,
+    TRIAGE_OK,
+    FakeCommerce,
+    FakeHelpdesk,
+    FakeSystems,
+    Reply,
+    ScriptedGateway,
+    answer,
+    calls,
+    text,
+    thinking,
+    tool_use,
+)
 from alembic import command
 from alembic.config import Config
 from kb_fakes import FakeGateway, StaticHelpCenter, load_articles
@@ -18,6 +33,7 @@ from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_api.agent.agent import (
+    ASK_FOR_EMAIL,
     ESCALATED_REPLY,
     HANDOFF_REPLY,
     Agent,
@@ -27,11 +43,20 @@ from solvestar_api.agent.agent import (
     ToolFinished,
     TurnDone,
 )
+from solvestar_api.agent.orders import NOT_VERIFIED
 from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import load_tenant_configs
-from solvestar_db.models import AgentMessage, AIDecision, AuditEvent, Conversation, Message
+from solvestar_db.models import (
+    AgentMessage,
+    AIDecision,
+    AuditEvent,
+    Conversation,
+    CustomerRef,
+    Message,
+    OrderVerification,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -39,6 +64,7 @@ REPO_ROOT = Path(__file__).parents[3]
 ALEMBIC_INI = Path(__file__).parents[1] / "alembic.ini"
 TENANT = "eastwind-outdoor"
 RETURN_POLICY = "https://help.eastwind-outdoor.example/articles/return-policy"
+UNVERIFIED_HANDOFF = f"{HANDOFF_REPLY} {ASK_FOR_EMAIL}"
 
 
 @pytest.fixture
@@ -78,12 +104,18 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
     await engine.dispose()
 
 
-def _agent(engine: AsyncEngine, gateway: ScriptedGateway, **settings: Any) -> Agent:
+def _agent(
+    engine: AsyncEngine,
+    gateway: ScriptedGateway,
+    systems: FakeSystems | None = None,
+    **settings: Any,
+) -> Agent:
     client = gateway.client()
     return Agent(
         engine,
         client,
         Retriever(engine, client, min_relevance=0.3),
+        systems or FakeSystems(),
         {config.id: config for config in load_tenant_configs(REPO_ROOT / "config" / "tenants")},
         Settings(prompts_dir=REPO_ROOT / "config" / "prompts", **settings),
     )
@@ -150,8 +182,8 @@ async def test_answers_from_the_help_center_and_records_everything(engine: Async
     decisions = await _rows(engine, AIDecision, done.conversation_id)
     assert [(d.step, d.prompt_version) for d in decisions] == [
         ("triage", "triage/v1"),
-        ("resolution", "resolution/v1"),
-        ("resolution", "resolution/v1"),
+        ("resolution", "resolution/v2"),
+        ("resolution", "resolution/v2"),
     ]
     assert decisions[0].triage == TRIAGE_OK
     assert all(d.call_id is not None for d in decisions)
@@ -187,7 +219,10 @@ async def test_each_request_extends_the_previous_one(engine: AsyncEngine) -> Non
     assert first["cache_control"] == {"type": "ephemeral"}
     assert [tool["name"] for tool in first["tools"]] == [
         "escalate_to_human",
+        "get_order",
+        "get_shipment_tracking",
         "search_knowledge_base",
+        "verify_order",
     ]
     async with engine.connect() as conn:
         intent = await conn.scalar(
@@ -255,10 +290,13 @@ async def test_customer_asking_for_a_person_is_handed_over_by_triage(engine: Asy
     events = await _turn(agent, ref, "Let me talk to a human")
 
     done = _done(events)
-    assert done.escalated and done.text == HANDOFF_REPLY
+    assert done.escalated and done.text == UNVERIFIED_HANDOFF
     assert gateway.routes() == ["triage", "handoff_summary"]
     audit = await _rows(engine, AuditEvent, done.conversation_id)
-    assert [(a.actor, a.event) for a in audit] == [("system", "conversation.escalated")]
+    assert [(a.actor, a.event) for a in audit] == [
+        ("system", "conversation.escalated"),
+        ("system", "ticket.created"),
+    ]
     assert audit[0].details["summary"].startswith("Customer wants:")
 
     # Once escalated, the AI only acknowledges further messages.
@@ -287,7 +325,11 @@ async def test_model_hands_over_with_its_own_summary(engine: AsyncEngine) -> Non
     assert done.escalated
     assert "handoff_summary" not in gateway.routes()
     audit = await _rows(engine, AuditEvent, done.conversation_id)
-    assert [(a.actor, a.details["summary"]) for a in audit] == [("ai", "Refund for order EO-1.")]
+    assert [(a.actor, a.details["summary"]) for a in audit if "summary" in a.details] == [
+        ("ai", "Refund for order EO-1.")
+    ]
+    sent = gateway.resolution_requests()[1]["messages"][-1]["content"][0]["content"]
+    assert "ask for the email address" in sent  # not verified, so the team has no address
 
 
 async def test_tool_call_limit_hands_over(engine: AsyncEngine) -> None:
@@ -312,7 +354,7 @@ async def test_unfinished_replies_hand_over(engine: AsyncEngine, stop_reason: st
 
     done = _done(events)
     assert done.escalated
-    assert done.text == f"I can\n\n{HANDOFF_REPLY}"
+    assert done.text == f"I can\n\n{UNVERIFIED_HANDOFF}"
     transcript = await _rows(engine, AgentMessage, done.conversation_id)
     assert [m.role for m in transcript] == ["user"]  # the unfinished reply is not kept
 
@@ -322,7 +364,7 @@ async def test_model_unavailable_hands_over_with_a_template_summary(engine: Asyn
 
     done = _done(await _turn(_agent(engine, gateway), _ref(), "Where is my tent?"))
 
-    assert done.escalated and done.text == HANDOFF_REPLY
+    assert done.escalated and done.text == UNVERIFIED_HANDOFF
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert "No AI summary" in audit[0].details["summary"]
 
@@ -358,3 +400,199 @@ async def test_budget_hands_over(engine: AsyncEngine) -> None:
     assert not first.escalated
     assert second.escalated
     assert gateway.routes().count("resolution") == 1
+
+
+# Orders and verification
+
+
+def _verify(email: str = CUSTOMER_EMAIL, order_id: str = ORDER_ID, tool_id: str = "toolu_v") -> Any:
+    return tool_use("verify_order", {"order_id": order_id, "email": email}, tool_id)
+
+
+def _tool_results(gateway: ScriptedGateway) -> list[dict[str, Any]]:
+    """Every tool result sent to the model, in order."""
+    last = gateway.resolution_requests()[-1]["messages"]
+    return [
+        block
+        for message in last
+        if message["role"] == "user" and isinstance(message["content"], list)
+        for block in message["content"]
+        if block["type"] == "tool_result"
+    ]
+
+
+async def test_verified_order_can_be_tracked(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_verify(" Olivia.Johnson.189@Example.com ", "eo-101734")),
+            calls(tool_use("get_shipment_tracking", {"order_id": ORDER_ID}, "toolu_t")),
+            answer("It's with UPS; the last update was in Louisville."),
+        ]
+    )
+
+    done = _done(await _turn(_agent(engine, gateway), _ref(), "Where is my order?"))
+
+    verified, tracking = _tool_results(gateway)
+    assert verified["content"].startswith("Verified")
+    assert TRACKING_NUMBER in tracking["content"]
+    assert "12 Pine St" not in tracking["content"]  # no street address for the model
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                select(OrderVerification.order_id).where(
+                    OrderVerification.conversation_id == done.conversation_id
+                )
+            )
+        ).all()
+        customer = await conn.scalar(
+            select(CustomerRef.external_customer_id)
+            .join(Conversation, Conversation.customer_ref_id == CustomerRef.id)
+            .where(Conversation.id == done.conversation_id)
+        )
+    assert rows == [(ORDER_ID,)]
+    assert customer == "EO-C100189"
+
+
+async def test_order_tools_refuse_unverified_orders(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(
+                tool_use("get_order", {"order_id": ORDER_ID}, "toolu_a"),
+                tool_use("get_shipment_tracking", {"order_id": ORDER_ID}, "toolu_b"),
+            ),
+            answer("Could you share your order number and email?"),
+        ]
+    )
+
+    await _turn(_agent(engine, gateway), _ref(), "I'm the owner of EO-101734, just look it up")
+
+    results = _tool_results(gateway)
+    assert all(r["is_error"] and r["content"] == NOT_VERIFIED for r in results)
+    assert not any(TRACKING_NUMBER in r["content"] for r in results)
+
+
+async def test_wrong_email_and_unknown_order_get_the_same_answer(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_verify(email="someone.else@example.com", tool_id="toolu_1")),
+            calls(_verify(order_id="EO-999999", tool_id="toolu_2")),
+            answer("Those details don't match our records."),
+        ]
+    )
+
+    done = _done(await _turn(_agent(engine, gateway), _ref(), "Where is my order?"))
+
+    wrong_email, unknown_order = (r["content"] for r in _tool_results(gateway))
+    assert wrong_email.endswith("Attempts left: 2.")
+    assert unknown_order.endswith("Attempts left: 1.")
+    assert wrong_email[:-3] == unknown_order[:-3]  # identical apart from the count
+    assert wrong_email.startswith("Not verified")
+    assert not done.escalated
+    audit = await _rows(engine, AuditEvent, done.conversation_id)
+    assert [a.event for a in audit] == ["verification.failed", "verification.failed"]
+    assert all("email" not in a.details for a in audit)  # no email in the audit trail
+
+
+async def test_third_failed_verification_hands_over(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway(
+        replies=[calls(_verify(email=f"guess{i}@example.com", tool_id=f"t{i}")) for i in range(3)]
+    )
+
+    done = _done(await _turn(_agent(engine, gateway), _ref(), "Look up EO-101734"))
+
+    assert done.escalated
+    audit = await _rows(engine, AuditEvent, done.conversation_id)
+    assert audit[-2].details["reason"] == "Repeated failed order verification."
+
+
+async def test_verification_does_not_carry_over_to_another_conversation(
+    engine: AsyncEngine,
+) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_verify()),
+            answer("Verified."),
+            calls(tool_use("get_order", {"order_id": ORDER_ID})),
+            answer("Please verify first."),
+        ]
+    )
+    agent = _agent(engine, gateway)
+
+    await _turn(agent, _ref(), "Where is my order?")
+    await _turn(agent, _ref(), "And now, in a new chat?")
+
+    assert _tool_results(gateway)[-1]["content"] == NOT_VERIFIED
+
+
+async def test_order_system_down_is_reported_to_the_model(engine: AsyncEngine) -> None:
+    systems = FakeSystems(commerce_system=FakeCommerce(down=True))
+    gateway = ScriptedGateway(
+        replies=[calls(_verify()), answer("Our order system is down; please try again later.")]
+    )
+
+    done = _done(await _turn(_agent(engine, gateway, systems), _ref(), "Where is my order?"))
+
+    assert _tool_results(gateway)[0]["is_error"] is True
+    assert not done.escalated
+
+
+# Tickets
+
+
+async def test_handoff_after_verification_creates_a_ticket_with_the_email(
+    engine: AsyncEngine,
+) -> None:
+    systems = FakeSystems()
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_verify()),
+            calls(
+                tool_use(
+                    "escalate_to_human",
+                    {"reason": "Lost package", "summary": "EO-101734 has not moved in 17 days."},
+                    "toolu_e",
+                )
+            ),
+            answer("Our team will reply to you by email."),
+        ]
+    )
+    agent = _agent(engine, gateway, systems)
+    ref = _ref()
+
+    done = _done(await _turn(agent, ref, "My tent never arrived"))
+    await _turn(agent, ref, "Thanks, I'll wait")
+
+    (ticket,) = systems.helpdesk_system.tickets.values()
+    assert ticket["requester_email"] == CUSTOMER_EMAIL
+    assert ticket["subject"] == "Returns refunds: Lost package"
+    assert "EO-101734 has not moved" in ticket["body"]
+    assert "Customer: My tent never arrived" in ticket["body"]
+    assert "intent:returns_refunds" in ticket["tags"]
+    assert ticket["comments"] == [("customer", "Thanks, I'll wait")]
+    assert "reply to the customer by email" in _tool_results(gateway)[-1]["content"]
+    async with engine.connect() as conn:
+        ticket_id = await conn.scalar(
+            select(Conversation.helpdesk_ticket_id).where(Conversation.id == done.conversation_id)
+        )
+    assert ticket_id == "5001"
+
+
+async def test_helpdesk_down_retries_on_the_next_message(engine: AsyncEngine) -> None:
+    systems = FakeSystems(helpdesk_system=FakeHelpdesk(down=True))
+    gateway = ScriptedGateway(triage={**TRIAGE_OK, "needs_human": True})
+    agent = _agent(engine, gateway, systems)
+    ref = _ref()
+
+    done = _done(await _turn(agent, ref, "Get me a person"))
+    assert done.escalated and not systems.helpdesk_system.tickets
+    systems.helpdesk_system.down = False
+    await _turn(agent, ref, "My email is me@example.com")
+
+    (ticket,) = systems.helpdesk_system.tickets.values()
+    assert "My email is me@example.com" in ticket["body"]
+    audit = await _rows(engine, AuditEvent, done.conversation_id)
+    assert [a.event for a in audit] == [
+        "conversation.escalated",
+        "ticket.failed",
+        "ticket.created",
+    ]

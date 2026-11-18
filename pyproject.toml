@@ -70,4 +70,4 @@ packages = [
 testpaths = ["apps", "libs"]
 addopts = "--import-mode=importlib"
 # Shared test helpers that test modules import directly.
-pythonpath = ["apps/gateway/tests"]
+pythonpath = ["apps/api/tests", "apps/gateway/tests"]

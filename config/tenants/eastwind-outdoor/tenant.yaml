@@ -4,3 +4,6 @@ config_version: 1
 commerce:
   adapter: eastwind
   store: outdoor
+help_center:
+  adapter: eastwind
+  store: outdoor

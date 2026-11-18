@@ -1,4 +1,4 @@
-"""Domain models for customer systems of record (orders, customers, products).
+"""Domain models for customer systems of record (orders, customers, products, help center).
 
 These are SolveStar's own shapes. Adapters map each customer's systems onto them,
 so the core never depends on a specific customer's schema (ADR-008).
@@ -112,3 +112,14 @@ class Order(_Model):
     shipments: list[Shipment]
     refunds: list[Refund]
     cancelled_at: datetime | None = None
+
+
+class Article(_Model):
+    """A help-center article. `body` is markdown."""
+
+    id: str
+    title: str
+    url: str
+    category: str | None
+    updated: date | None
+    body: str

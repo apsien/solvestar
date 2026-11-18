@@ -50,3 +50,33 @@ def test_unpriced_model_is_rejected(tmp_path: Path) -> None:
 def test_invalid_route_is_rejected(tmp_path: Path, change: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         load_config(_write_routes(tmp_path, {**ROUTE, **change}), CONFIG_DIR / "pricing.yaml")
+
+
+EMBED_ROUTE = {
+    "kind": "embed",
+    "primary": {"platform": "voyage", "model": "voyage-4"},
+    "dimensions": 1024,
+    "timeout_s": 5,
+}
+
+
+def test_repository_config_has_embed_and_rerank_routes() -> None:
+    config = load_config(CONFIG_DIR / "routes.yaml", CONFIG_DIR / "pricing.yaml")
+
+    assert (config.routes["embed"].kind, config.routes["embed"].dimensions) == ("embed", 1024)
+    assert config.routes["rerank"].kind == "rerank"
+
+
+@pytest.mark.parametrize(
+    ("route", "error"),
+    [
+        ({**ROUTE, "max_tokens": None}, "generate routes need max_tokens"),
+        ({**EMBED_ROUTE, "dimensions": None}, "embed routes need dimensions"),
+        ({**EMBED_ROUTE, "fallbacks": [EMBED_ROUTE["primary"]]}, "cannot have fallbacks"),
+        ({**ROUTE, "kind": "embed", "dimensions": 8}, "do not serve embed routes"),
+        ({**EMBED_ROUTE, "kind": "generate", "max_tokens": 10}, "do not serve generate routes"),
+    ],
+)
+def test_route_must_fit_its_kind(tmp_path: Path, route: dict[str, object], error: str) -> None:
+    with pytest.raises(ValidationError, match=error):
+        load_config(_write_routes(tmp_path, route), CONFIG_DIR / "pricing.yaml")

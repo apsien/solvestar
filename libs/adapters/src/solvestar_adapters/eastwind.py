@@ -1,7 +1,7 @@
-"""Adapter for Eastwind Commerce's order, customer, and product API.
+"""Adapter for Eastwind Commerce's order, customer, product, and help-center API.
 
-Implements the CustomerService, OrderService, and ProductService ports for one Eastwind
-store (one tenant), mapping Eastwind's API shapes onto SolveStar's domain models.
+Implements the CustomerService, OrderService, ProductService, and HelpCenter ports for one
+Eastwind store (one tenant), mapping Eastwind's API shapes onto SolveStar's domain models.
 """
 
 from collections.abc import Callable
@@ -13,6 +13,7 @@ import httpx2
 from solvestar_domain.errors import UpstreamError
 from solvestar_domain.models import (
     Address,
+    Article,
     Customer,
     Money,
     Order,
@@ -56,6 +57,12 @@ class EastwindAdapter:
     async def get_product(self, sku: str) -> Product | None:
         data = await self._get(f"/products/{sku}")
         return _parse(_product, data) if data is not None else None
+
+    async def list_articles(self) -> list[Article]:
+        data = await self._get("/help-center/articles")
+        if data is None:
+            return []
+        return [_parse(_article, item) for item in data.get("articles", [])]
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> Json | None:
         """GET a store-scoped resource. Returns None on 404."""
@@ -110,6 +117,17 @@ def _product(data: Json) -> Product:
         price=_money(data["price_cents"], data["currency"]),
         final_sale=data["final_sale"],
         warranty_months=data["warranty_months"],
+    )
+
+
+def _article(data: Json) -> Article:
+    return Article(
+        id=data["id"],
+        title=data["title"],
+        url=data["html_url"],
+        category=data.get("category"),
+        updated=data.get("updated_at"),
+        body=data["body_markdown"],
     )
 
 

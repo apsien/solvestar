@@ -34,7 +34,7 @@ flowchart TB
     subgraph EXT["External services"]
         ANT[Anthropic API<br/>Claude models]
         BR[Amazon Bedrock<br/>Claude models, fallback]
-        EMB[Embeddings provider]
+        EMB[Embeddings provider<br/>Voyage AI]
         SES[Email<br/>Amazon SES]
     end
 
@@ -63,7 +63,7 @@ flowchart TB
 | Helpdesk | System of record for support cases (DESIGN.md §3.1). Reached only through the `HelpdeskService` port. Simulated in item 1.5 |
 | Identity provider | Staff sign-in by OIDC. Keycloak locally |
 | Anthropic API, Bedrock | Claude models. Only the gateway calls them |
-| Embeddings provider | Vectors for retrieval. Only the gateway calls it (Voyage AI, DESIGN.md §7.4) |
+| Embeddings provider | Vectors and reranking for retrieval. Only the gateway calls it (Voyage AI, DESIGN.md §7.4) |
 | Email (SES) | Inbound and outbound email channel. Mailpit locally |
 
 ---
@@ -87,7 +87,7 @@ flowchart LR
         GW[gateway<br/>FastAPI<br/>✅ 1.3]
         WK[worker<br/>Temporal workers<br/>⏳ 2.4]
         PG[(Postgres + pgvector<br/>solvestar DB<br/>✅)]
-        RD[(Redis<br/>✅ running, unused)]
+        RD[(Redis<br/>✅ embedding cache)]
         TP[Temporal server<br/>✅ running, unused]
     end
 
@@ -100,7 +100,7 @@ flowchart LR
     subgraph External
         ANT[Anthropic API]
         BR[Bedrock<br/>⏳ 4.4]
-        EMB[Embeddings]
+        EMB[Voyage AI<br/>embeddings, rerank<br/>✅ 1.4]
         SES[SES / Mailpit<br/>⏳ 3.1]
     end
 
@@ -134,7 +134,7 @@ flowchart LR
 | Service | Responsibility | Status |
 |---|---|---|
 | `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ skeleton with `/healthz`, schema, tenant sync; agent in 1.5, chat in 1.6 |
-| `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embeddings 1.4; budgets 2.5 |
+| `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); budgets 2.5 |
 | `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ⏳ 2.4 |
 | `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ⏳ 1.6 (widget), 2.6 (console) |
 | `simulator` | Synthetic customer traffic with human-baseline labels, for shadow mode and demos | ⏳ 5.3 |
@@ -146,9 +146,9 @@ flowchart LR
 
 | Store | Holds | Used by | Status |
 |---|---|---|---|
-| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, and later KB vectors, actions, approvals, rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0002 |
+| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, knowledge base (versions, chunks, vectors), and later actions, approvals, rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0003 |
 | Postgres (Temporal's DBs) | Workflow state | Temporal server | ✅ running |
-| Redis | Caches (embeddings, retrieval, rollout state), rate-limit buckets. Never the only copy of anything | api, gateway | ✅ running, first used in 1.4 (embedding cache) |
+| Redis | Caches (embeddings, retrieval, rollout state), rate-limit buckets. Never the only copy of anything | api, gateway | ✅ gateway embedding cache (1.4) |
 | Temporal server | Durable workflow execution | api (starts and signals), worker (executes) | ✅ running, first used in 2.4 |
 
 ### 2.4 Local development
@@ -180,7 +180,7 @@ flowchart TB
         CV[conversations<br/>state machine, persistence<br/>⏳ 1.5]
         RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
         AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>⏳ 1.5]
-        RT[retrieval<br/>hybrid search, rerank<br/>🔜 1.4]
+        RT[retrieval<br/>ingestion, hybrid search, rerank<br/>✅ 1.4]
         ID[identity<br/>verification, staff auth<br/>⏳ 1.5 / 2.1 / 2.6]
         AX[actions<br/>action executor<br/>⏳ 2.3]
         PO[policy<br/>libs/policy, pure<br/>⏳ 2.2]
@@ -250,11 +250,11 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 4 | api, worker → gateway | HTTPS JSON; SSE for streaming | Sync | None yet (localhost only); service credential in 2.5 / 4.4 | Per-attempt and time-to-first-token timeouts, set per route | `unavailable` (503) → escalate; `refused` and `max_tokens` outcomes handled by the caller | ✅ 1.3 |
 | 5 | gateway → Anthropic API | HTTPS (Anthropic SDK), streaming | Sync | API key (`.env` locally; Secrets Manager or identity federation in AWS) | Backoff with jitter on 429/5xx, honour `retry-after`; circuit breaker | Fall back per route (another model now, Bedrock from 4.4), then `unavailable` | ✅ 1.3 |
 | 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ⏳ 4.4 |
-| 7 | gateway → embeddings provider | HTTPS | Sync | API key or IAM | Retries; embedding cache | Retrieval unavailable → KB questions escalate | 🔜 1.4 |
-| 8 | api, worker → commerce API (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context | ✅ reads (1.2); writes ⏳ 2.3 |
+| 7 | gateway → Voyage AI (embeddings, rerank) | HTTPS REST | Sync | API key (`.env` locally) | Per-attempt timeout; backoff on 429/5xx honouring `retry-after`; circuit breaker; embedding cache in front | Search degrades: keyword-only without embeddings, fused order without the reranker | ✅ 1.4 |
+| 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4); writes ⏳ 2.3 |
 | 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ⏳ 1.5 (simulated), 2.4 (durable retry) |
 | 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
-| 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed; conservative in-process rate limits | ⏳ 1.4 |
+| 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); conservative in-process rate limits | ✅ gateway embedding cache (1.4) |
 | 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries | Chat unaffected; approvals and email queue and resume | ⏳ 2.4 |
 | 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ⏳ 2.4 |
 | 14 | worker → SES | HTTPS (AWS SDK) / SMTP to Mailpit locally | Async | IAM role | Workflow retries delivery | Alert after threshold | ⏳ 3.2 |
@@ -276,8 +276,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Domain models and ports, Eastwind adapter (reads), simulated commerce API and data | ✅ | 1.2 |
 | SolveStar schema (6 tables), tenant config and sync | ✅ | 1.2 |
 | LLM gateway: routes, resilience, metering | ✅ | 1.3 |
-| Knowledge base and retrieval, embeddings | 🔜 | 1.4 |
-| Agent, read tools, order-level verification, escalation, simulated helpdesk | ⏳ | 1.5 |
+| Knowledge base and retrieval, embeddings | ✅ | 1.4 |
+| Agent, read tools, order-level verification, escalation, simulated helpdesk | 🔜 | 1.5 |
 | Chat channel and widget | ⏳ | 1.6 |
 | Eval framework | ⏳ | 1.7 |
 | Account verification, policy, actions, worker, console, PII | ⏳ | Phase 2 |

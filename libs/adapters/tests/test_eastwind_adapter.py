@@ -1,7 +1,7 @@
 """Eastwind adapter against the mock Eastwind API, called in-process over real HTTP semantics."""
 
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 import httpx2
@@ -94,6 +94,19 @@ async def test_get_product(adapter: EastwindAdapter, outdoor: Dataset) -> None:
 
     assert product is not None
     assert product.price.amount == Decimal(row["price_cents"]) / 100
+
+
+@pytest.mark.anyio
+async def test_list_articles(adapter: EastwindAdapter) -> None:
+    articles = await adapter.list_articles()
+
+    by_id = {article.id: article for article in articles}
+    assert len(articles) == 14
+    policy = by_id["return-policy"]
+    assert policy.title == "Return policy"
+    assert policy.url == "https://help.eastwind-outdoor.example/articles/return-policy"
+    assert policy.updated == date(2026, 10, 1)
+    assert policy.body.startswith("# Return policy")
 
 
 @pytest.mark.anyio

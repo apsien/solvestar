@@ -1,8 +1,10 @@
-"""The interface every model platform implements (Anthropic API now, Bedrock in item 4.4).
+"""The interfaces model platforms implement.
 
-Requests and responses use the Messages API shape on every platform, since all of them
-serve Claude. Platforms do not retry; the executor owns retries, fallbacks, and circuit
-breaking so it sees every attempt.
+Platform: Claude, using the Messages API shape on every platform (Anthropic API now,
+Bedrock in item 4.4). RetrievalPlatform: embeddings and reranking (Voyage AI).
+
+Platforms do not retry; the executor owns retries, fallbacks, and circuit breaking so it
+sees every attempt.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -68,3 +70,40 @@ class Platform(Protocol):
     async def create(self, model: str, params: dict[str, Any]) -> Completion: ...
 
     async def stream(self, model: str, params: dict[str, Any]) -> OpenStream: ...
+
+
+InputType = Literal["query", "document"]
+
+
+@dataclass(frozen=True)
+class Embeddings:
+    vectors: list[list[float]]  # in the order of the input texts
+    total_tokens: int
+    request_id: str | None
+
+
+@dataclass(frozen=True)
+class Ranking:
+    results: list[tuple[int, float]]  # (document index, relevance score), best first
+    total_tokens: int
+    request_id: str | None
+
+
+class RetrievalPlatform(Protocol):
+    name: str
+
+    async def embed(
+        self, model: str, texts: list[str], *, input_type: InputType, dimensions: int
+    ) -> Embeddings: ...
+
+    async def rerank(
+        self, model: str, query: str, documents: list[str], *, top_k: int | None
+    ) -> Ranking: ...
+
+
+def retry_after_seconds(value: str | None) -> float | None:
+    """Seconds from a retry-after header; HTTP-date values are ignored (backoff applies)."""
+    try:
+        return max(float(value), 0.0) if value is not None else None
+    except ValueError:
+        return None

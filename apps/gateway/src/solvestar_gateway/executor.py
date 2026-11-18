@@ -1,6 +1,6 @@
 """Runs a call on a route: each target in turn, with timeouts, retries, and circuit breaking.
 
-Request payloads are passed to the platform unchanged apart from the route's model, effort,
+Generate requests are passed to the platform unchanged apart from the route's model, effort,
 and default max_tokens. In particular, message history is never edited: models check that
 earlier turns are unchanged when thinking blocks are replayed.
 """
@@ -13,8 +13,17 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
-from solvestar_gateway.config import GatewayConfig, Route, Target
-from solvestar_gateway.platforms.base import Completion, OpenStream, Platform, PlatformError
+from solvestar_gateway.config import GatewayConfig, Route, RouteKind, Target
+from solvestar_gateway.platforms.base import (
+    Completion,
+    Embeddings,
+    InputType,
+    OpenStream,
+    Platform,
+    PlatformError,
+    Ranking,
+    RetrievalPlatform,
+)
 from solvestar_gateway.pricing import Usage, cost_usd
 from solvestar_gateway.resilience import CircuitBreakers, RetryPolicy
 
@@ -64,6 +73,18 @@ class GatewayError(Exception):
 @dataclass(frozen=True)
 class Generated:
     message: dict[str, Any]
+    record: CallRecord
+
+
+@dataclass(frozen=True)
+class Embedded:
+    vectors: list[list[float]]
+    record: CallRecord
+
+
+@dataclass(frozen=True)
+class Reranked:
+    results: list[tuple[int, float]]  # (document index, relevance score), best first
     record: CallRecord
 
 
@@ -122,6 +143,7 @@ class Executor:
         platforms: Mapping[str, Platform],
         meter: Meter,
         *,
+        retrieval_platforms: Mapping[str, RetrievalPlatform] | None = None,
         breakers: CircuitBreakers | None = None,
         retry: RetryPolicy | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -129,26 +151,30 @@ class Executor:
     ):
         self._config = config
         self._platforms = platforms
+        self._retrieval_platforms = retrieval_platforms or {}
         self._meter = meter
         self._breakers = breakers or CircuitBreakers()
         self._retry = retry or RetryPolicy()
         self._sleep = sleep
         self._clock = clock
 
+    def route(self, route_name: str, kind: RouteKind) -> Route:
+        """The named route, which must serve `kind` calls; raises GatewayError otherwise."""
+        route = self._config.routes.get(route_name)
+        if route is None or route.kind != kind:
+            raise GatewayError(f"Unknown {kind} route {route_name!r}", "unknown_route")
+        return route
+
     async def generate(
         self, route_name: str, request: dict[str, Any], context: CallContext
     ) -> Generated:
-        call = self._start(route_name, context)
+        call = self._start(route_name, "generate", context)
 
         async def attempt(target: Target) -> Completion:
             platform = self._platforms[target.platform]
             return await platform.create(target.model, self._params(call.route, target, request))
 
-        try:
-            completion = await self._run(call, attempt, call.route.timeout_s)
-        except GatewayError as exc:
-            await self._meter(self._failure_record(call, exc))
-            raise
+        completion = await self._run_metered(call, attempt)
 
         message = completion.message
         record = self._record(
@@ -171,7 +197,7 @@ class Executor:
         `interrupted`) rather than splicing in a second answer.
         """
         try:
-            call = self._start(route_name, context)
+            call = self._start(route_name, "generate", context)
         except GatewayError as exc:
             yield StreamFailed(error=exc, record=None)
             return
@@ -239,11 +265,66 @@ class Executor:
         else:
             yield StreamDone(record=record)
 
-    def _start(self, route_name: str, context: CallContext) -> _Call:
-        route = self._config.routes.get(route_name)
-        if route is None:
-            raise GatewayError(f"Unknown route {route_name!r}", "unknown_route")
+    async def embed(
+        self, route_name: str, texts: list[str], input_type: InputType, context: CallContext
+    ) -> Embedded:
+        call = self._start(route_name, "embed", context)
+        dimensions = call.route.dimensions
+        assert dimensions is not None  # validated in config
+
+        async def attempt(target: Target) -> Embeddings:
+            platform = self._retrieval_platforms[target.platform]
+            return await platform.embed(
+                target.model, texts, input_type=input_type, dimensions=dimensions
+            )
+
+        result = await self._run_metered(call, attempt)
+        record = self._record(
+            call,
+            outcome="ok",
+            usage=Usage(input_tokens=result.total_tokens),
+            ttft_ms=None,
+            request_id=result.request_id,
+        )
+        await self._meter(record)
+        return Embedded(vectors=result.vectors, record=record)
+
+    async def rerank(
+        self,
+        route_name: str,
+        query: str,
+        documents: list[str],
+        top_k: int | None,
+        context: CallContext,
+    ) -> Reranked:
+        call = self._start(route_name, "rerank", context)
+
+        async def attempt(target: Target) -> Ranking:
+            platform = self._retrieval_platforms[target.platform]
+            return await platform.rerank(target.model, query, documents, top_k=top_k)
+
+        result = await self._run_metered(call, attempt)
+        record = self._record(
+            call,
+            outcome="ok",
+            usage=Usage(input_tokens=result.total_tokens),
+            ttft_ms=None,
+            request_id=result.request_id,
+        )
+        await self._meter(record)
+        return Reranked(results=result.results, record=record)
+
+    def _start(self, route_name: str, kind: RouteKind, context: CallContext) -> _Call:
+        route = self.route(route_name, kind)
         return _Call(route_name=route_name, route=route, context=context, started=self._clock())
+
+    async def _run_metered[T](self, call: _Call, attempt: Callable[[Target], Awaitable[T]]) -> T:
+        """`_run`, metering the call if every target fails."""
+        try:
+            return await self._run(call, attempt, call.route.timeout_s)
+        except GatewayError as exc:
+            await self._meter(self._failure_record(call, exc))
+            raise
 
     async def _run[T](
         self, call: _Call, attempt: Callable[[Target], Awaitable[T]], timeout_s: float

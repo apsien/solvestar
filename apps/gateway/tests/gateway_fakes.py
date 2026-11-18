@@ -1,6 +1,6 @@
-"""Test helpers for the gateway: a scriptable fake platform and a small route config.
+"""Test helpers for the gateway: scriptable fake platforms and a small route config.
 
-The fake platform plays back scripted results per model, so retries, timeouts, fallbacks,
+The fake platforms play back scripted results per model, so retries, timeouts, fallbacks,
 and stream failures can be tested without calling a real model.
 """
 
@@ -12,7 +12,14 @@ from typing import Any
 
 from solvestar_gateway.config import GatewayConfig, ModelPrice, Pricing, Route, Target
 from solvestar_gateway.executor import CallRecord, Executor
-from solvestar_gateway.platforms.base import Completion, OpenStream, PlatformError
+from solvestar_gateway.platforms.base import (
+    Completion,
+    Embeddings,
+    InputType,
+    OpenStream,
+    PlatformError,
+    Ranking,
+)
 
 HANG = "hang"  # script item: never respond (exercises timeouts)
 
@@ -103,6 +110,53 @@ class FakePlatform:
         return OpenStream(events=events(), close=close, request_id=f"req_{model}")
 
 
+def vector(text: str, dimensions: int = 4) -> list[float]:
+    """A made-up embedding that differs per text."""
+    return [float(len(text) + i) for i in range(dimensions)]
+
+
+@dataclass
+class FakeRetrievalPlatform:
+    """Embeds with `vector()` and ranks documents by length, longest first, unless the next
+    scripted item for the model is a PlatformError or HANG."""
+
+    script: dict[str, list[Any]] = field(default_factory=dict)
+    name: str = "voyage"
+    calls: list[tuple[str, list[str]]] = field(default_factory=list)
+
+    async def _scripted(self, model: str) -> None:
+        if self.script.get(model):
+            item = self.script[model].pop(0)
+            if isinstance(item, PlatformError):
+                raise item
+            if item == HANG:
+                await asyncio.sleep(3600)
+
+    async def embed(
+        self, model: str, texts: list[str], *, input_type: InputType, dimensions: int
+    ) -> Embeddings:
+        self.calls.append((model, texts))
+        await self._scripted(model)
+        return Embeddings(
+            vectors=[vector(text, dimensions) for text in texts],
+            total_tokens=sum(len(text.split()) for text in texts),
+            request_id=f"req_{model}",
+        )
+
+    async def rerank(
+        self, model: str, query: str, documents: list[str], *, top_k: int | None
+    ) -> Ranking:
+        self.calls.append((model, documents))
+        await self._scripted(model)
+        order = sorted(range(len(documents)), key=lambda i: -len(documents[i]))
+        results = [(i, round(1 - rank / len(documents), 3)) for rank, i in enumerate(order)]
+        return Ranking(
+            results=results[:top_k] if top_k else results,
+            total_tokens=len(query.split()) + sum(len(d.split()) for d in documents),
+            request_id=f"req_{model}",
+        )
+
+
 def make_config(**route_overrides: Any) -> GatewayConfig:
     route = {
         "primary": Target(platform="anthropic", model="model-a", effort="low"),
@@ -114,10 +168,26 @@ def make_config(**route_overrides: Any) -> GatewayConfig:
     } | route_overrides
     price = ModelPrice(input=Decimal(1), output=Decimal(2), cache_read=Decimal("0.1"))
     return GatewayConfig(
-        routes={"test": Route(**route)},
+        routes={
+            "test": Route(**route),
+            "embed": Route(
+                kind="embed",
+                primary=Target(platform="voyage", model="embed-a"),
+                dimensions=4,
+                timeout_s=1.0,
+            ),
+            "rerank": Route(
+                kind="rerank", primary=Target(platform="voyage", model="rerank-a"), timeout_s=1.0
+            ),
+        },
         pricing=Pricing(
             cache_write_multipliers={"5m": Decimal("1.25"), "1h": Decimal(2)},
-            models={"model-a": price, "model-b": price},
+            models={
+                "model-a": price,
+                "model-b": price,
+                "embed-a": ModelPrice(input=Decimal(1)),
+                "rerank-a": ModelPrice(input=Decimal(1)),
+            },
         ),
     )
 
@@ -125,13 +195,16 @@ def make_config(**route_overrides: Any) -> GatewayConfig:
 @dataclass
 class Harness:
     platform: FakePlatform
+    retrieval: FakeRetrievalPlatform
     executor: Executor
     metered: list[CallRecord]
     sleeps: list[float]
 
 
 def make_harness(script: dict[str, list[Any]], **route_overrides: Any) -> Harness:
+    """`script` covers both platforms, keyed by model."""
     platform = FakePlatform(script=script)
+    retrieval = FakeRetrievalPlatform(script=script)
     metered: list[CallRecord] = []
     sleeps: list[float] = []
 
@@ -141,5 +214,11 @@ def make_harness(script: dict[str, list[Any]], **route_overrides: Any) -> Harnes
     async def sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
-    executor = Executor(make_config(**route_overrides), {"anthropic": platform}, meter, sleep=sleep)
-    return Harness(platform, executor, metered, sleeps)
+    executor = Executor(
+        make_config(**route_overrides),
+        {"anthropic": platform},
+        meter,
+        retrieval_platforms={"voyage": retrieval},
+        sleep=sleep,
+    )
+    return Harness(platform, retrieval, executor, metered, sleeps)

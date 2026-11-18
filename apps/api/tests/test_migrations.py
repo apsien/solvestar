@@ -30,9 +30,15 @@ def test_upgrade_downgrade_upgrade(database_url: str) -> None:
     engine = create_engine(database_url)
 
     command.upgrade(config, "head")
-    assert {"tenants", "conversations", "messages", "audit_events", "metering"} <= set(
-        inspect(engine).get_table_names()
-    )
+    assert {
+        "tenants",
+        "conversations",
+        "messages",
+        "audit_events",
+        "metering",
+        "kb_chunks",
+        "content_gaps",
+    } <= set(inspect(engine).get_table_names())
 
     command.downgrade(config, "base")
     assert set(inspect(engine).get_table_names()) == {"alembic_version"}

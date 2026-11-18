@@ -3,21 +3,31 @@
 POST /v1/generate         one response
 POST /v1/generate/stream  Server-Sent Events: the model's events, then gateway.done or
                           gateway.error
+POST /v1/embed            vectors for texts, served from the embedding cache where possible
+POST /v1/rerank           documents ordered by relevance to a query
 """
 
 import json
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Annotated, Any
 
 import anthropic
+import httpx2
+import redis.asyncio as redis
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from solvestar_gateway.config import load_config
+from solvestar_gateway.embeddings import (
+    CachedEmbedder,
+    EmbeddingCache,
+    NoCache,
+    RedisEmbeddingCache,
+)
 from solvestar_gateway.executor import (
     CallContext,
     CallRecord,
@@ -29,7 +39,9 @@ from solvestar_gateway.executor import (
     StreamItem,
 )
 from solvestar_gateway.metering import MeteringWriter
+from solvestar_gateway.platforms import voyage
 from solvestar_gateway.platforms.anthropic import AnthropicPlatform
+from solvestar_gateway.platforms.base import InputType
 from solvestar_gateway.settings import Settings
 
 ERROR_STATUS = {
@@ -40,13 +52,24 @@ ERROR_STATUS = {
 }
 
 
-class GenerateRequest(BaseModel):
+NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
+
+
+class CallRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     route: str
     tenant_id: str
     conversation_id: uuid.UUID | None = None
     trace_id: str | None = None
+
+    def context(self) -> CallContext:
+        return CallContext(
+            tenant_id=self.tenant_id, conversation_id=self.conversation_id, trace_id=self.trace_id
+        )
+
+
+class GenerateRequest(CallRequest):
     request: dict[str, Any]  # Messages API parameters, without model or stream
 
     @field_validator("request")
@@ -59,34 +82,63 @@ class GenerateRequest(BaseModel):
             raise ValueError("messages is required")
         return value
 
-    def context(self) -> CallContext:
-        return CallContext(
-            tenant_id=self.tenant_id, conversation_id=self.conversation_id, trace_id=self.trace_id
-        )
+
+class EmbedRequest(CallRequest):
+    input_type: InputType
+    # Small enough to stay under the provider's per-request token limit with large chunks.
+    texts: list[NonEmptyStr] = Field(min_length=1, max_length=128)
 
 
-def create_app(settings: Settings | None = None, executor: Executor | None = None) -> FastAPI:
-    """Pass `executor` to use a ready-made one (tests); otherwise it is built at startup."""
+class RerankRequest(CallRequest):
+    query: NonEmptyStr
+    documents: list[NonEmptyStr] = Field(min_length=1, max_length=1000)
+    top_k: int | None = Field(default=None, ge=1)
+
+
+def create_app(
+    settings: Settings | None = None,
+    executor: Executor | None = None,
+    embedding_cache: EmbeddingCache | None = None,
+) -> FastAPI:
+    """Pass `executor` (and optionally `embedding_cache`) to use ready-made ones (tests);
+    otherwise they are built at startup."""
     settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if executor is not None:
             app.state.executor = executor
+            app.state.embedder = CachedEmbedder(executor, embedding_cache or NoCache())
             yield
             return
         config = load_config(settings.routes_file, settings.pricing_file)
         engine = create_async_engine(settings.database_url, pool_pre_ping=True)
-        api_key = settings.anthropic_api_key
-        client = anthropic.AsyncAnthropic(
-            api_key=api_key.get_secret_value() if api_key else None, max_retries=0
+        anthropic_key = settings.anthropic_api_key
+        anthropic_client = anthropic.AsyncAnthropic(
+            api_key=anthropic_key.get_secret_value() if anthropic_key else None, max_retries=0
         )
-        platforms = {"anthropic": AnthropicPlatform(client)}
-        app.state.executor = Executor(config, platforms, MeteringWriter(engine))
+        voyage_key = settings.voyage_api_key
+        voyage_client = httpx2.AsyncClient(
+            base_url=voyage.BASE_URL,
+            headers={"Authorization": f"Bearer {voyage_key.get_secret_value()}"}
+            if voyage_key
+            else {},
+            timeout=None,  # the executor applies each route's timeout
+        )
+        redis_client = redis.Redis.from_url(settings.redis_url)
+        app.state.executor = Executor(
+            config,
+            {"anthropic": AnthropicPlatform(anthropic_client)},
+            MeteringWriter(engine),
+            retrieval_platforms={"voyage": voyage.VoyagePlatform(voyage_client)},
+        )
+        app.state.embedder = CachedEmbedder(app.state.executor, RedisEmbeddingCache(redis_client))
         try:
             yield
         finally:
-            await client.close()
+            await anthropic_client.close()
+            await voyage_client.aclose()
+            await redis_client.aclose()
             await engine.dispose()
 
     app = FastAPI(title="SolveStar LLM Gateway", lifespan=lifespan)
@@ -118,6 +170,36 @@ def create_app(settings: Settings | None = None, executor: Executor | None = Non
             await items.aclose()
             return _error_response(first.error)
         return StreamingResponse(_sse(first, items), media_type="text/event-stream")
+
+    @app.post("/v1/embed", response_model=None)
+    async def embed(body: EmbedRequest, request: Request) -> dict[str, Any] | JSONResponse:
+        embedder: CachedEmbedder = request.app.state.embedder
+        try:
+            result = await embedder.embed(body.route, body.texts, body.input_type, body.context())
+        except GatewayError as exc:
+            return _error_response(exc)
+        return {
+            "embeddings": result.vectors,
+            "model": result.model,
+            "cache_hits": result.cache_hits,
+            "call": _summary(result.record) if result.record else None,
+        }
+
+    @app.post("/v1/rerank", response_model=None)
+    async def rerank(body: RerankRequest, request: Request) -> dict[str, Any] | JSONResponse:
+        executor: Executor = request.app.state.executor
+        try:
+            result = await executor.rerank(
+                body.route, body.query, body.documents, body.top_k, body.context()
+            )
+        except GatewayError as exc:
+            return _error_response(exc)
+        return {
+            "results": [
+                {"index": index, "relevance_score": score} for index, score in result.results
+            ],
+            **_summary(result.record),
+        }
 
     return app
 

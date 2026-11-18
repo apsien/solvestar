@@ -6,9 +6,11 @@ requires-python = ">=3.12"
 dependencies = [
     "anthropic",
     "fastapi",
+    "httpx2",
     "psycopg[binary]",
     "pydantic-settings",
     "pyyaml",
+    "redis",
     "solvestar-db",
     "sqlalchemy[asyncio]",
     "uvicorn[standard]",

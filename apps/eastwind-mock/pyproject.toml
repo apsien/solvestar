@@ -8,6 +8,7 @@ dependencies = [
     "fastapi",
     "psycopg[binary]",
     "pydantic-settings",
+    "pyyaml",
     "sqlalchemy",
     "uvicorn[standard]",
 ]

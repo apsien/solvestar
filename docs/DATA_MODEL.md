@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2) and `0002_metering` (item 1.3). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), and `0003_knowledge_base` (item 1.4). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -286,6 +286,115 @@ Index: `ix_audit_events_tenant_id_created_at`, for "events for this tenant in th
 
 **Append-only enforcement:** the migration installs the trigger `audit_events_append_only` (function of the same name), which raises `audit_events is append-only` on any `UPDATE` or `DELETE`. This holds even for code with full table privileges. Retention of audit events (deleting old rows) will need a separate, audited mechanism (for example partition drops) when retention is built.
 
+### 2.3 Knowledge base
+
+Help-center content, chunked and embedded for search (DESIGN.md §7). Each ingestion builds a new **KB version**; searches read only the tenant's active version, so a build in progress or a failed build is never served. Deleting a version deletes its documents and chunks (cascading foreign keys).
+
+```mermaid
+erDiagram
+    tenants ||--o{ kb_versions : "builds"
+    kb_versions ||--o{ kb_documents : "contains"
+    kb_versions ||--o{ kb_chunks : "contains"
+    kb_documents ||--o{ kb_chunks : "split into"
+    tenants ||--o{ content_gaps : "has"
+    kb_versions |o--o{ content_gaps : "searched"
+
+    kb_versions {
+        uuid id PK
+        string tenant_id FK
+        int version "UK with tenant_id"
+        string status "building, active, retired, failed"
+        string embedding_model "nullable until built"
+        int document_count
+        int chunk_count
+        string error "nullable"
+        timestamptz created_at
+        timestamptz activated_at "nullable"
+    }
+    kb_documents {
+        uuid id PK
+        string tenant_id FK
+        uuid kb_version_id FK
+        string external_ref "UK with kb_version_id"
+        string title
+        string url
+        string category "nullable"
+        date source_updated "nullable"
+        string content_hash
+        timestamptz created_at
+    }
+    kb_chunks {
+        uuid id PK
+        string tenant_id FK
+        uuid kb_version_id FK
+        uuid document_id FK
+        int ordinal
+        string heading_path
+        string text
+        string context
+        int token_count
+        vector embedding "1024, HNSW cosine"
+        tsvector tsv "generated, GIN"
+    }
+    content_gaps {
+        uuid id PK
+        string tenant_id FK
+        string query
+        uuid kb_version_id FK "nullable"
+        float best_score "nullable"
+        uuid conversation_id "no FK, nullable"
+        timestamptz created_at
+    }
+```
+
+#### `kb_versions`
+One build of a tenant's knowledge base. Created as `building`; on success it becomes `active` and the previous active version `retired`, in one transaction. A build that fails is marked `failed` with its `error`. After each successful build, the two most recent retired versions are kept and older retired and failed versions are deleted.
+
+Constraints: `uq_kb_versions_tenant_id_version`; `uq_kb_versions_tenant_id_active`, a partial unique index on `tenant_id` where `status = 'active'`, so a tenant can never have two active versions.
+
+Example: `(tenant_id='eastwind-home', version=2, status='active', embedding_model='voyage-4', document_count=14, chunk_count=27)`.
+
+#### `kb_documents`
+An article as ingested into one version.
+
+| Column | Type | Notes |
+|---|---|---|
+| `kb_version_id` | uuid, FK → `kb_versions.id`, cascade delete | |
+| `external_ref` | text | The article's id in the source system, e.g. `return-policy`. Unique per version |
+| `title`, `url` | text | Shown with search results and used for citations |
+| `category` | text, nullable | e.g. `Returns and refunds` |
+| `source_updated` | date, nullable | When the source says the article was last updated |
+| `content_hash` | text | SHA-256 of title, URL, and body; unchanged articles reuse their chunks' context on re-ingestion |
+
+#### `kb_chunks`
+A heading section of an article, ready for search.
+
+| Column | Type | Notes |
+|---|---|---|
+| `kb_version_id` | uuid, FK, cascade delete | Repeated from the document so searches filter without a join |
+| `document_id` | uuid, FK → `kb_documents.id`, cascade delete, indexed | |
+| `ordinal` | integer | Position within the document |
+| `heading_path` | text | e.g. `Return policy > Return shipping` |
+| `text` | text | The section's markdown |
+| `context` | text | One sentence placing the section within its article, written by the `contextualize` route |
+| `token_count` | integer | Estimated (about four characters per token) |
+| `embedding` | vector(1024) | Of heading path, context, and text; HNSW index with cosine distance |
+| `tsv` | tsvector, generated | Keyword index: heading path weighted highest, then context, then text; GIN index |
+
+Index: `ix_kb_chunks_tenant_id_kb_version_id`.
+
+#### `content_gaps`
+A search that found nothing relevant, for the content-gaps report.
+
+| Column | Type | Notes |
+|---|---|---|
+| `query` | text | As the customer asked it. PII masking arrives with item 2.7 |
+| `kb_version_id` | uuid, FK, nullable, `SET NULL` on delete | Version searched |
+| `best_score` | float, nullable | Highest reranker score among the candidates, to tell "nothing close" from "nearly" |
+| `conversation_id` | uuid, nullable | No foreign key, as for `metering` |
+
+Index: `ix_content_gaps_tenant_id_created_at`.
+
 ---
 
 ## 3. `solvestar` database: planned tables
@@ -300,29 +409,11 @@ erDiagram
     conversations ||--o{ feedback : "receives"
     conversations ||--o{ shadow_messages : "shadow of messages"
     conversations ||--o{ shadow_actions : "shadow of actions"
-    kb_documents ||--o{ kb_chunks : "split into"
     eval_runs ||--o{ eval_results : "contains"
 
     conversations {
         uuid id PK
         string helpdesk_ticket_id "added in 1.5"
-    }
-    kb_documents {
-        uuid id PK
-        string tenant_id
-        string title
-        string url
-        int version
-        string content_hash
-    }
-    kb_chunks {
-        uuid id PK
-        uuid document_id FK
-        int kb_version
-        string heading_path
-        string text
-        vector embedding "HNSW index"
-        tsvector tsv "GIN index"
     }
     actions {
         uuid id PK
@@ -353,7 +444,6 @@ erDiagram
 
 | Table(s) | Purpose | Item |
 |---|---|---|
-| `kb_documents`, `kb_chunks` | Help-center content, chunked and embedded, with KB versions switched atomically | 1.4 |
 | `conversations.helpdesk_ticket_id` (column) | Link to the ticket in the customer's helpdesk | 1.5 |
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version (may start as files) | 1.7 |
 | `verifications` | Verification attempts: method, status, attempts, expiry | 2.1 |

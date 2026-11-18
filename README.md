@@ -7,6 +7,7 @@ AI customer support platform: resolves routine support requests end to end, take
 - [Architecture](docs/ARCHITECTURE.md): components, how they talk, build status
 - [Flows](docs/FLOWS.md): sequence diagrams from first message to resolution or escalation
 - [Data Model](docs/DATA_MODEL.md): database schema and table relationships
+- [Retrieval-Augmented Generation](docs/RAG.md): how help-center knowledge is ingested, searched, reranked, and used by the agent
 - [Implementation Plan](docs/IMPLEMENTATION_PLAN.md): build items, status, and how to test each
 - [Architecture Decision Records](docs/adr/)
 
@@ -31,6 +32,13 @@ Run a service locally (each in its own terminal):
 make run-api              # SolveStar API on :8000
 make run-gateway          # LLM gateway on :8001
 make run-eastwind         # simulated Eastwind Commerce API on :8002
+```
+
+Build the knowledge base from the help-center articles (needs the gateway and the Eastwind API running) and search it:
+
+```bash
+make kb-ingest
+make kb-search Q="Can I return a tent I used once?"
 ```
 
 ## Local services
@@ -58,8 +66,8 @@ The data generator plants scenarios that the agent, policies, and evals rely on:
 
 ```
 apps/
-  api/            API service (SolveStar database migrations)
-  gateway/        LLM gateway: routes, retries, fallbacks, metering
+  api/            API service: knowledge-base ingestion and search (SolveStar database migrations)
+  gateway/        LLM gateway: routes, retries, fallbacks, metering, embeddings and reranking
   eastwind-mock/  simulated Eastwind Commerce systems and help-center content
 libs/
   domain/         domain models and ports (interfaces to customer systems)
@@ -68,6 +76,8 @@ libs/
 config/
   tenants/        per-tenant configuration
   gateway/        LLM routes and model prices
+evals/
+  datasets/       evaluation data (retrieval test questions)
 infra/
   compose/        local infrastructure
 docs/             plan, design, ADRs
@@ -83,4 +93,7 @@ docs/             plan, design, ADRs
 | `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |
 | `make fmt` | Auto-fix lint and formatting |
 | `make check` | Lint, type-check, and test (database tests need `make up`) |
-| `make smoke-llm` | Call the real Anthropic API through the gateway's routes (needs `ANTHROPIC_API_KEY` in `.env`; costs well under a cent) |
+| `make smoke-llm` | Call the real Anthropic and Voyage APIs through the gateway's routes (needs `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` in `.env`; costs well under a cent) |
+| `make kb-ingest [TENANT=…]` | Build and activate a new knowledge-base version from the help-center articles |
+| `make kb-search Q="…" [TENANT=…]` | Search a tenant's knowledge base (default `eastwind-outdoor`) |
+| `make eval-retrieval` | Measure retrieval quality on the test questions (calls Voyage; about a cent per run) |

@@ -1,0 +1,81 @@
+"""Smaller parts of the agent: link filtering, prompts, triage, and stream assembly."""
+
+from pathlib import Path
+
+import pytest
+from agent_fakes import TRIAGE_OK, Reply, stream_events, text, thinking, tool_use
+
+from solvestar_api.agent.citations import filter_links
+from solvestar_api.agent.prompts import PROMPT_VERSIONS, load_prompt
+from solvestar_api.agent.streaming import MessageBuilder
+from solvestar_api.agent.triage import Triage, escalation_reason
+from solvestar_api.tenants.config import load_tenant_configs
+
+REPO_ROOT = Path(__file__).parents[3]
+ARTICLE = "https://help.example/articles/returns"
+
+
+def test_links_to_help_center_articles_are_kept() -> None:
+    result = filter_links(f"See [Returns]({ARTICLE}) or {ARTICLE}.", {ARTICLE})
+
+    assert result.text == f"See [Returns]({ARTICLE}) or {ARTICLE}."
+    assert (result.cited, result.removed) == ([ARTICLE], [])
+
+
+def test_other_links_are_removed() -> None:
+    result = filter_links(
+        "Try [this](https://evil.example/a), https://evil.example/b, and [Returns]("
+        + ARTICLE
+        + ").",
+        {ARTICLE},
+    )
+
+    assert result.text == f"Try this, , and [Returns]({ARTICLE})."
+    assert result.removed == ["https://evil.example/a", "https://evil.example/b"]
+    assert result.cited == [ARTICLE]
+
+
+@pytest.mark.parametrize("name", sorted(PROMPT_VERSIONS))
+def test_prompts_render_for_every_tenant(name: str) -> None:
+    for tenant in load_tenant_configs(REPO_ROOT / "config" / "tenants"):
+        prompt = load_prompt(REPO_ROOT / "config" / "prompts", name, tenant)
+
+        assert prompt.version == f"{name}/{PROMPT_VERSIONS[name]}"
+        assert tenant.name in prompt.text
+        assert "$" not in prompt.text
+
+
+@pytest.mark.parametrize(
+    ("changes", "escalates"),
+    [
+        ({}, False),
+        ({"confidence": 0.1}, False),  # low confidence asks, it does not escalate
+        ({"needs_human": True}, True),
+        ({"abusive": True}, True),
+        ({"risk": "high", "sentiment": "negative"}, True),
+        ({"risk": "high", "sentiment": "neutral"}, False),
+    ],
+)
+def test_triage_escalation_rules(changes: dict[str, object], escalates: bool) -> None:
+    triage = Triage.model_validate({**TRIAGE_OK, **changes})
+
+    assert (escalation_reason(triage) is not None) == escalates
+
+
+def test_stream_events_rebuild_the_message() -> None:
+    content = [
+        thinking(),
+        text("Let me check."),
+        tool_use("search_knowledge_base", {"query": "returns"}),
+    ]
+    builder = MessageBuilder()
+
+    deltas = [
+        builder.add(data)
+        for name, data in stream_events(Reply(content, "tool_use"))
+        if name != "gateway.done"
+    ]
+
+    assert builder.content == content
+    assert builder.stop_reason == "tool_use"
+    assert "".join(d for d in deltas if d) == "Let me check."

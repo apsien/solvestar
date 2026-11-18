@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), and `0003_knowledge_base` (item 1.4). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), and `0004_agent_messages` (item 1.5). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -54,11 +54,14 @@ erDiagram
     tenants ||--o{ conversations : "has"
     tenants ||--o{ messages : "scopes"
     tenants ||--o{ ai_decisions : "scopes"
+    tenants ||--o{ agent_messages : "scopes"
     tenants ||--o{ audit_events : "has"
     tenants ||--o{ metering : "billed to"
     customers_ref |o--o{ conversations : "identified in"
     conversations ||--o{ messages : "contains"
     conversations ||--o{ ai_decisions : "records"
+    conversations ||--o{ agent_messages : "model transcript"
+    ai_decisions |o--o| metering : "call_id"
 
     tenants {
         string id PK "eastwind-outdoor"
@@ -98,6 +101,15 @@ erDiagram
         timestamptz created_at
         string trace_id
     }
+    agent_messages {
+        uuid id PK
+        uuid conversation_id FK "UK with seq"
+        string tenant_id FK
+        int seq
+        string role "user, assistant"
+        jsonb content "content blocks, as sent"
+        timestamptz created_at
+    }
     ai_decisions {
         uuid id PK
         uuid conversation_id FK
@@ -105,6 +117,7 @@ erDiagram
         string step
         string route
         string model
+        uuid call_id "metering.id, no FK"
         jsonb triage "nullable"
         string prompt_version
         int input_tokens
@@ -149,11 +162,12 @@ erDiagram
 
 **Cardinality:**
 - A tenant has many customer references, conversations, audit events, and metering records. Every tenant-owned row carries `tenant_id`.
-- A conversation belongs to one tenant and has many messages and AI decisions.
+- A conversation belongs to one tenant and has many messages, AI decisions, and transcript entries (`agent_messages`).
+- An AI decision matches at most one metering record, through `call_id`.
 - A conversation is linked to **zero or one** customer reference: zero while the customer is anonymous, set once they are identified (for example by order number and email).
 - A customer reference can appear in many conversations over time.
 
-`messages` and `ai_decisions` carry `tenant_id` as well as `conversation_id`, even though the tenant could be found through the conversation. This keeps every query tenant-scoped without a join (DESIGN.md §13) and makes per-tenant retention and deletion simple.
+`messages`, `agent_messages`, and `ai_decisions` carry `tenant_id` as well as `conversation_id`, even though the tenant could be found through the conversation. This keeps every query tenant-scoped without a join (DESIGN.md §13) and makes per-tenant retention and deletion simple.
 
 ### 2.2 Tables
 
@@ -194,8 +208,8 @@ One row per support conversation on any channel. SolveStar's working record; the
 | `channel` | text | `chat` or `email` (later `sms`, `whatsapp`, `voice`) |
 | `external_ref` | text, nullable | Channel thread id: chat session id or email thread id |
 | `customer_ref_id` | uuid, FK → `customers_ref.id`, nullable, indexed | Set once the customer is identified |
-| `status` | text | Lifecycle state; values in [FLOWS.md §2](FLOWS.md#2-conversation-lifecycle) |
-| `intent` | text, nullable | Latest triage intent, e.g. `order_status` |
+| `status` | text | Lifecycle state ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)): `active` and `escalated` from item 1.5; `pending_approval`, `resolved`, `closed` from Phase 2 |
+| `intent` | text, nullable | Latest specific triage intent, e.g. `order_status`; `other` (greetings, thanks) does not replace an earlier one |
 | `stage` | text | Rollout stage applied to this conversation (`shadow`, `assist`, `canary`, `production`), fixed at start so behaviour is consistent within a conversation |
 | `assigned_to` | text, nullable | Human agent or queue after escalation |
 | `started_at` | timestamptz | |
@@ -213,11 +227,28 @@ Every message in a conversation, from any party.
 | `id` | uuid, PK | |
 | `conversation_id` | uuid, FK, indexed | |
 | `tenant_id` | text, FK, indexed | |
-| `role` | text | Who wrote it; values in [FLOWS.md §2](FLOWS.md#2-conversation-lifecycle) |
+| `role` | text | Who wrote it: `customer`, `assistant` (AI), `agent` (human staff, from item 2.6), `system` (notices such as a handoff) ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)) |
 | `body` | text | Message text, PII-masked once masking is enabled (item 2.7), e.g. `My order [ORDER_1] hasn't arrived` |
 | `pii_tokens` | bytea, nullable | Encrypted map from placeholders to original values, so authorized users can see the original |
 | `created_at` | timestamptz | |
 | `trace_id` | text, nullable | Links to the distributed trace for the turn (Phase 4) |
+
+#### `agent_messages`
+The resolution model's transcript (item 1.5): one row per model turn, as the Messages API `messages` list. `messages` holds what the customer saw; this holds what the model saw, including tool calls, tool results, and thinking blocks.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `conversation_id` | uuid, FK | |
+| `tenant_id` | text, FK, indexed | |
+| `seq` | integer | Order within the conversation, from 1 |
+| `role` | text | `user` (customer text or tool results) or `assistant` (the model's reply) |
+| `content` | jsonb | Content blocks exactly as sent or received, e.g. `[{"type": "tool_use", "id": "toolu_…", "name": "search_knowledge_base", "input": {"query": "return window for used tents"}}]` |
+| `created_at` | timestamptz | |
+
+Constraint: `uq_agent_messages_conversation_id_seq`.
+
+Rows are only appended, never edited: thinking blocks carry a signature that is valid only in the unchanged conversation that produced them, and an edited history also loses the prompt cache. A reply that stopped unfinished (refusal, `max_tokens`) is not stored, and every tool use is followed by its result, so the transcript can always be sent back to the model. Stored unmasked until PII masking (item 2.7).
 
 #### `ai_decisions`
 One row per model call made for a conversation: the evidence for what the AI did, why, and what it cost.
@@ -227,12 +258,13 @@ One row per model call made for a conversation: the evidence for what the AI did
 | `id` | uuid, PK | |
 | `conversation_id` | uuid, FK, indexed | |
 | `tenant_id` | text, FK, indexed | |
-| `step` | text | Which step of the turn, e.g. `triage`, `resolution:1`, `handoff_summary` |
+| `step` | text | `triage`, `resolution` (one row per model call in the tool loop), or `handoff_summary` |
 | `route` | text | Gateway route used, e.g. `triage`, `resolution` |
 | `model` | text | Model that answered, e.g. `claude-haiku-5-5` (may differ from the route's primary after a fallback) |
-| `triage` | jsonb, nullable | Structured triage output: intent, confidence, risk, sentiment, language, needs_human |
+| `call_id` | uuid, nullable | The gateway's call id, which is the call's `metering.id`. No foreign key: the gateway writes metering on its own schedule |
+| `triage` | jsonb, nullable | Structured triage output: intent, confidence, risk, sentiment, language, needs_human, abusive |
 | `prompt_version` | text | Version of the prompt file used |
-| `input_tokens`, `output_tokens` | integer | |
+| `input_tokens`, `output_tokens` | integer | Input includes cached tokens; `metering` has the cached and uncached split |
 | `cost_usd` | numeric(12,6) | |
 | `latency_ms` | integer | |
 | `created_at` | timestamptz | |
@@ -245,7 +277,7 @@ One row per call through the LLM gateway, written by the gateway (DESIGN.md §6.
 
 | Column | Type | Notes |
 |---|---|---|
-| `id` | uuid, PK | The `call_id` the gateway returns to the caller, so the agent can link its `ai_decisions` row to this record (item 1.5) |
+| `id` | uuid, PK | The `call_id` the gateway returns to the caller; `ai_decisions.call_id` points here |
 | `tenant_id` | text, FK | |
 | `conversation_id` | uuid, nullable, indexed | No foreign key: the gateway also serves calls outside conversations (evals, KB ingestion) and must not depend on the api's write order |
 | `route` | text | e.g. `triage`, `resolution` |

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Draft v0.1 |
-| **Last updated** | 2026-11-16 |
+| **Last updated** | 2026-11-17 |
 | **Related** | [Project Plan](PROJECT_PLAN.md), [ADRs](adr/) |
 
 This document describes **how** SolveStar is built. The [Project Plan](PROJECT_PLAN.md) describes **what** is delivered and **why**. Significant decisions are recorded as ADRs (§24).
@@ -233,7 +233,7 @@ Identical to live processing up to the action executor, which records the intend
 
 | Stage | Model (default) | Output | Purpose |
 |---|---|---|---|
-| **Triage** | Fast model (`claude-haiku-5-5`), low effort | Structured output: `intent`, `confidence`, `risk`, `sentiment`, `language`, `needs_human` | Routing, rollout-stage lookup, early escalation, analytics |
+| **Triage** | Fast model (`claude-haiku-5-5`), low effort | Structured output: `intent`, `confidence`, `risk`, `sentiment`, `language`, `needs_human`, `abusive` | Routing, rollout-stage lookup, early escalation, analytics |
 | **Resolution** | Stronger model (`claude-sonnet-5-5`), effort tuned per intent | Streaming text + tool calls | Answer questions, gather information, take actions |
 
 Model IDs, effort levels, and routing are tenant configuration resolved by the gateway, not hard-coded. A larger model (`claude-opus-5-5`) is benchmarked against the default in the eval suite; routing changes are driven by eval results and cost per resolution.
@@ -242,19 +242,22 @@ Model IDs, effort levels, and routing are tenant configuration resolved by the g
 
 A plain tool-use loop over the Anthropic SDK (no agent framework; see ADR-001):
 
-- **Step limit** per turn (default 8 tool calls) and a **token budget** per conversation; exceeding either escalates.
+- **Step limit** per turn (default 8 tool calls) and a **cost budget** per conversation (default $0.50; cost rather than tokens, because cached tokens cost a tenth of uncached ones); exceeding either escalates.
 - **Tool choice** is `auto` with `strict: true` tool schemas, so arguments always validate. Behavior is steered by the system prompt rather than forced tool choice.
 - **Parallel tool calls** are executed concurrently and returned together.
 - **Tool inputs** are validated against their schemas again server-side before execution; invalid inputs return an error result to the model.
 - **Stop reasons** are always checked; refusals and truncation are handled explicitly (§6.4).
-- **Conversation state** is persisted after every step so a crashed process can resume or hand off cleanly.
+- **Conversation state** is persisted after every step so a crashed process can resume or hand off cleanly. The model's transcript (`agent_messages`) is stored exactly as sent and received and only appended to: thinking blocks are only valid in the unchanged conversation that produced them, and an edited history also loses the prompt cache.
+- **Links in answers** are checked in code: only links to the tenant's own help-center articles are kept.
 
 ### 5.3 Tools
 
 | Tool | Kind | Verification required |
 |---|---|---|
-| `search_knowledge_base(query, filters)` | Read | None |
-| `get_order(order_id)` / `list_recent_orders()` | Read | Order-level |
+| `search_knowledge_base(query)` | Read | None |
+| `verify_order(order_id, email)` | Identity | n/a (raises the conversation to order-level for that order) |
+| `get_order(order_id)` | Read | Order-level |
+| `list_recent_orders()` | Read | Account-level (item 2.1) |
 | `get_shipment_tracking(order_id)` | Read | Order-level |
 | `start_verification(method)` / `confirm_verification(code)` | Identity | n/a |
 | `create_return(order_id, items, reason)` | Write | Account-level |
@@ -277,16 +280,18 @@ Tools are registered per tenant from configuration; a tenant only sees the tools
 
 - Stable content first so prompt caching applies across conversations of the same tenant.
 - Nothing volatile (timestamps, request ids) in the cached prefix.
-- Per-turn operator context (verification status, rollout stage) is appended as a mid-conversation system message rather than editing the top-level system prompt, which keeps the prefix cached and gives operator instructions a channel separate from user text.
+- Per-turn operator context (verification status, rollout stage) is appended as a mid-conversation system message rather than editing the top-level system prompt, which keeps the prefix cached and gives operator instructions a channel separate from user text. Not used yet: Phase 1 has no per-turn context, and order verification (item 1.5) is reported in tool results, which also works on the fallback model (`claude-sonnet-5` does not accept mid-conversation system messages).
 - Retrieved KB content is returned as tool results, clearly delimited as untrusted data.
+- Prompts are versioned files, `config/prompts/<name>/<version>.md`, filled only from tenant configuration; every `ai_decisions` row records the version used.
 
 ### 5.5 Escalation rules
 
 Escalate to a human when any of the following holds:
 - Customer asks for a human.
-- Triage confidence below threshold, or intent not enabled for the tenant.
+- Triage confidence below threshold, or intent not enabled for the tenant (from item 5.1; in Phase 1 every intent is enabled and low confidence leads to a clarifying question instead).
 - Policy engine returns `deny` for an action the customer needs, or verification fails repeatedly.
-- Step or token budget exceeded; repeated tool errors.
+- Step limit or cost budget exceeded; repeated tool errors.
+- Abusive messages.
 - Negative sentiment combined with a high-risk intent.
 - Any dependency degradation that prevents a correct answer (§19).
 

@@ -1,5 +1,6 @@
 """The api's gateway client: successful calls and how failures are reported."""
 
+import json
 from collections.abc import Callable
 
 import httpx2
@@ -59,3 +60,52 @@ async def test_unreachable_gateway_is_unavailable() -> None:
         await _client(refuse).generate("triage", "t1", {"messages": []})
 
     assert (caught.value.kind, caught.value.status) == ("unavailable", None)
+
+
+def _sse(*events: tuple[str, dict[str, object]]) -> httpx2.Response:
+    body = "".join(f"event: {name}\ndata: {json.dumps(data)}\n\n" for name, data in events)
+    return httpx2.Response(200, content=body.encode())
+
+
+async def _collect(client: GatewayClient) -> list[dict[str, object]]:
+    return [event async for event in client.stream("resolution", "t1", {"messages": []})]
+
+
+async def test_stream_relays_events_then_the_call_summary() -> None:
+    response = _sse(
+        ("message_start", {"type": "message_start", "message": {}}),
+        ("message_stop", {"type": "message_stop"}),
+        ("gateway.done", {"outcome": "ok"}),
+    )
+
+    events = await _collect(_client(lambda request: response))
+
+    assert [e["type"] for e in events] == ["message_start", "message_stop", "gateway.done"]
+    assert events[-1]["call"] == {"outcome": "ok"}
+
+
+async def test_stream_failure_before_output_is_reported() -> None:
+    response = httpx2.Response(503, json={"error": {"type": "unavailable", "message": "down"}})
+
+    with pytest.raises(GatewayCallError) as caught:
+        await _collect(_client(lambda request: response))
+
+    assert (caught.value.kind, caught.value.status) == ("unavailable", 503)
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        [("gateway.error", {"type": "interrupted", "message": "cut off"})],
+        [],  # ended without a result
+    ],
+)
+async def test_stream_failure_after_output_is_interrupted(
+    events: list[tuple[str, dict[str, object]]],
+) -> None:
+    response = _sse(("message_start", {"type": "message_start", "message": {}}), *events)
+
+    with pytest.raises(GatewayCallError) as caught:
+        await _collect(_client(lambda request: response))
+
+    assert caught.value.kind == "interrupted"

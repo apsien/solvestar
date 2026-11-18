@@ -38,6 +38,7 @@ def test_upgrade_downgrade_upgrade(database_url: str) -> None:
         "metering",
         "kb_chunks",
         "content_gaps",
+        "agent_messages",
     } <= set(inspect(engine).get_table_names())
 
     command.downgrade(config, "base")

@@ -116,6 +116,27 @@ class Message(Base):
     trace_id: Mapped[str | None]
 
 
+class AgentMessage(Base):
+    """The resolution model's transcript, one row per model turn (DESIGN.md §5.2).
+
+    Content blocks are stored exactly as sent and received (text, tool use, tool results,
+    thinking with signatures) and only ever appended: the model checks that earlier turns
+    are unchanged when thinking blocks are replayed, and an edited history also loses the
+    prompt cache. `messages` holds what the customer saw; this holds what the model saw.
+    """
+
+    __tablename__ = "agent_messages"
+    __table_args__ = (UniqueConstraint("conversation_id", "seq"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"))
+    tenant_id: Mapped[str] = _tenant_fk()
+    seq: Mapped[int]
+    role: Mapped[str]  # user, assistant
+    content: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()
+
+
 class AIDecision(Base):
     __tablename__ = "ai_decisions"
 
@@ -125,6 +146,9 @@ class AIDecision(Base):
     step: Mapped[str]
     route: Mapped[str]
     model: Mapped[str]
+    # The gateway's call id, which is the call's metering.id. No foreign key: the gateway
+    # writes metering rows on its own schedule.
+    call_id: Mapped[uuid.UUID | None]
     triage: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     prompt_version: Mapped[str]
     input_tokens: Mapped[int]

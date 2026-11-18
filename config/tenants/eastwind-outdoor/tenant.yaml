@@ -7,3 +7,5 @@ commerce:
 help_center:
   adapter: eastwind
   store: outdoor
+brand:
+  description: "outdoor gear: tents, sleeping bags, backpacks, jackets, footwear, camp kitchen, lighting, and accessories"

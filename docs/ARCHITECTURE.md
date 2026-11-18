@@ -83,7 +83,7 @@ flowchart LR
 
     subgraph SolveStar["SolveStar (customer's AWS account)"]
         WEB[web<br/>Next.js<br/>⏳ 1.6]
-        API[api<br/>FastAPI<br/>✅ skeleton]
+        API[api<br/>FastAPI<br/>✅ agent core 1.5]
         GW[gateway<br/>FastAPI<br/>✅ 1.3]
         WK[worker<br/>Temporal workers<br/>⏳ 2.4]
         PG[(Postgres + pgvector<br/>solvestar DB<br/>✅)]
@@ -93,7 +93,7 @@ flowchart LR
 
     subgraph Customer["Customer systems"]
         COM[Commerce API<br/>✅ simulated]
-        HD[Helpdesk<br/>⏳ 1.5 simulated]
+        HD[Helpdesk<br/>🔜 1.5 part B simulated]
         IDP[IdP<br/>✅ Keycloak running]
     end
 
@@ -133,7 +133,7 @@ flowchart LR
 
 | Service | Responsibility | Status |
 |---|---|---|
-| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ skeleton with `/healthz`, schema, tenant sync; agent in 1.5, chat in 1.6 |
+| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent core with a terminal chat (1.5 part A); order tools and helpdesk 1.5 part B, chat endpoint 1.6 |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); budgets 2.5 |
 | `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ⏳ 2.4 |
 | `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ⏳ 1.6 (widget), 2.6 (console) |
@@ -146,7 +146,7 @@ flowchart LR
 
 | Store | Holds | Used by | Status |
 |---|---|---|---|
-| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, knowledge base (versions, chunks, vectors), and later actions, approvals, rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0003 |
+| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, knowledge base (versions, chunks, vectors), and later actions, approvals, rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0004 |
 | Postgres (Temporal's DBs) | Workflow state | Temporal server | ✅ running |
 | Redis | Caches (embeddings, retrieval, rollout state), rate-limit buckets. Never the only copy of anything | api, gateway | ✅ gateway embedding cache (1.4) |
 | Temporal server | Durable workflow execution | api (starts and signals), worker (executes) | ✅ running, first used in 2.4 |
@@ -177,11 +177,11 @@ flowchart TB
     subgraph api
         CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>⏳ 1.6 / 3.1]
         PR[privacy<br/>PII detection, masking<br/>⏳ 2.7]
-        CV[conversations<br/>state machine, persistence<br/>⏳ 1.5]
+        CV[conversations<br/>state machine, persistence<br/>✅ 1.5 part A, inside agent]
         RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
-        AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>⏳ 1.5]
+        AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>✅ 1.5 part A; order tools 🔜]
         RT[retrieval<br/>ingestion, hybrid search, rerank<br/>✅ 1.4]
-        ID[identity<br/>verification, staff auth<br/>⏳ 1.5 / 2.1 / 2.6]
+        ID[identity<br/>verification, staff auth<br/>🔜 1.5 part B; ⏳ 2.1 / 2.6]
         AX[actions<br/>action executor<br/>⏳ 2.3]
         PO[policy<br/>libs/policy, pure<br/>⏳ 2.2]
         TN[tenants<br/>config load, sync<br/>✅]
@@ -190,7 +190,7 @@ flowchart TB
 
     subgraph libs
         DOM[libs/domain<br/>models, ports<br/>✅]
-        ADP[libs/adapters<br/>Eastwind adapter ✅<br/>helpdesk ⏳ 1.5]
+        ADP[libs/adapters<br/>Eastwind adapter ✅<br/>helpdesk 🔜 1.5 part B]
     end
 
     GW[gateway]
@@ -226,7 +226,7 @@ flowchart TB
 | `privacy` | Detect and mask PII before anything is stored or sent to a model | Prohibited data (cards, government ids) is never stored or sent |
 | `conversations` | Conversation and message persistence, lifecycle state machine ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)) | State persisted after every agent step |
 | `rollout` | Stage and canary bucket for tenant × intent | Decides whether replies and actions are live, assisted, or shadowed |
-| `agent` | Triage, resolution tool-use loop, tool registry, prompt assembly, escalation rules, handoff summary | Every LLM call goes through the gateway; step and token limits |
+| `agent` | Triage, resolution tool-use loop, tool registry, prompt assembly, escalation rules, handoff summary | Every LLM call goes through the gateway; step limit and cost budget |
 | `retrieval` | Hybrid vector and keyword search, rank fusion, reranking, citations | Always filtered by tenant and active KB version |
 | `identity` | Customer verification (order, one-time code, signed token); staff OIDC | Order details never revealed before verification |
 | `actions` | The single path for side effects: validation → verification → policy → mode → idempotency → adapter → audit | No side effect bypasses it |

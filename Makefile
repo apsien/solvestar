@@ -1,7 +1,7 @@
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
 
 .PHONY: install up down logs migrate seed run-api run-gateway run-eastwind lint fmt typecheck test check smoke-llm \
-	kb-ingest kb-search eval-retrieval clear-embedding-cache
+	kb-ingest kb-search eval-retrieval clear-embedding-cache chat
 
 install:
 	uv sync
@@ -64,6 +64,12 @@ kb-search:
 # Retrieval quality on evals/datasets/retrieval/eastwind.yaml (calls Voyage; about a cent per run).
 eval-retrieval:
 	uv run python -m solvestar_api.retrieval.evaluate
+
+# Chat with the agent in the terminal. Needs the gateway running and the knowledge base ingested.
+# make chat [TENANT=eastwind-home] [CONVERSATION=cli-1a2b3c4d]
+chat:
+	uv run python -m solvestar_api.agent $(if $(TENANT),--tenant $(TENANT)) \
+		$(if $(CONVERSATION),--conversation $(CONVERSATION))
 
 # Deletes the gateway's cached embeddings (Redis keys emb:v1:*); the next ingest embeds every
 # chunk again.

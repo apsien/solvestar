@@ -20,6 +20,12 @@ class HelpCenterConfig(BaseModel):
     store: str
 
 
+class BrandConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    description: str  # what the store sells, for the agent's prompt
+
+
 class TenantConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -28,6 +34,7 @@ class TenantConfig(BaseModel):
     config_version: int
     commerce: CommerceConfig
     help_center: HelpCenterConfig | None = None  # source of the knowledge base
+    brand: BrandConfig | None = None
 
 
 def load_tenant_configs(tenants_dir: Path) -> list[TenantConfig]:

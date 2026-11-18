@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Living document; flows are refined as each item is planned |
-| **Last updated** | 2026-11-16 |
+| **Last updated** | 2026-11-17 |
 | **Related** | [Architecture](ARCHITECTURE.md), [Data Model](DATA_MODEL.md), [System Design](DESIGN.md) §4 (request flows), §5 (agent), §9 (action executor), §19 (reliability) |
 
 This document shows what happens, step by step, from the moment a customer starts a conversation until the AI resolves it, escalates it to a human, or waits for a human approval. Each flow notes the implementation item that delivers it. Points the design does not yet settle are marked **(open point N)** and listed in §5 with a proposed resolution.
@@ -59,7 +59,7 @@ flowchart TD
 
 ## 2. Conversation lifecycle
 
-**(open point 1)** The design names a `status` column but not its values. Proposed:
+Status values (open point 1, decided in item 1.5). `active` and `escalated` are used from item 1.5; the others arrive in Phase 2.
 
 ```mermaid
 stateDiagram-v2
@@ -84,7 +84,7 @@ stateDiagram-v2
 | `resolved` | Issue resolved by AI or human; can reopen | AI, if reopened |
 | `closed` | Final; a new message starts a new conversation | n/a |
 
-Proposed `messages.role` values: `customer`, `assistant` (AI), `agent` (human staff), `system` (notices such as "connecting you to a person"). Tool calls and results are recorded in `ai_decisions` and (Phase 2) `actions`, not as messages.
+`messages.role` values: `customer`, `assistant` (AI), `agent` (human staff, from item 2.6), `system` (notices such as "handed to the support team"). Tool calls and results are recorded in the model transcript (`agent_messages`) and, from Phase 2, `actions`, not as messages.
 
 ---
 
@@ -516,7 +516,7 @@ Stages after shadow (DESIGN.md §10): **assist** (AI drafts, human approves befo
 | Message received or sent | `messages` (masked) |
 | Every model call | `ai_decisions` (step, route, model, prompt version, tokens, cost, latency); `metering` from 1.3 |
 | Verification attempt | `audit_events`; `verifications` from 2.1 |
-| Tool call reading customer data | `ai_decisions` (step); read results are not stored |
+| Tool call and its result | `agent_messages` (the model transcript); results stored unmasked until 2.7 |
 | Action attempt (any outcome) | `actions` and `audit_events` (Phase 2) |
 | Escalation, resolution | `conversations` (status, ticket id), `audit_events`, helpdesk ticket |
 | Shadow decisions | `shadow_messages`, `shadow_actions` (Phase 5) |
@@ -529,9 +529,9 @@ The design does not yet settle these. Each has a proposed resolution, to be conf
 
 | # | Open point | Proposed resolution | Decide in |
 |---|---|---|---|
-| 1 | Values for `conversations.status` and `messages.role` are not defined | Status: `active`, `pending_approval`, `escalated`, `resolved`, `closed` (§2). Role: `customer`, `assistant`, `agent`, `system` | 1.5 |
-| 2 | How order-level verification is invoked and where it is stored before the `verifications` table (2.1). DESIGN.md §5.3 lists only `start_verification` / `confirm_verification` (one-time codes). `customers_ref.verification_state` is per customer, but proof should not carry over to a new conversation | Add a `verify_order(order_id, email)` identity tool, checked by code. Store verification per conversation (and per order), not per customer; revisit `customers_ref.verification_state` | 1.5 |
-| 3 | How a human reaches a chat customer after escalation in Phase 1, and whether a conversation can return to the AI | Phase 1: human replies by email from the helpdesk; further chat messages are appended to the ticket; the AI does not reply while escalated. Live chat takeover from the console in 2.6. No handback to the AI in Phases 1–2 | 1.5, 2.6 |
-| 4 | How ticket status flows back from the helpdesk | Helpdesk webhook where supported, polling otherwise; the simulated helpdesk offers a webhook | 1.5 |
-| 5 | When a chat counts as resolved by the AI | Customer confirms, or no reply within an idle timeout (proposed 30 minutes) after an answer with no open escalation; reopen window (proposed 24 hours). Both per-tenant config | 1.5 |
+| 1 | Values for `conversations.status` and `messages.role` are not defined | **Decided (1.5):** status `active`, `pending_approval`, `escalated`, `resolved`, `closed` (§2); role `customer`, `assistant`, `agent`, `system` | 1.5 |
+| 2 | How order-level verification is invoked and where it is stored before the `verifications` table (2.1). DESIGN.md §5.3 lists only `start_verification` / `confirm_verification` (one-time codes). `customers_ref.verification_state` is per customer, but proof should not carry over to a new conversation | **Decided (1.5):** a `verify_order(order_id, email)` identity tool, checked by code; verification stored per conversation and order in an `order_verifications` table. Built in 1.5 part B | 1.5 |
+| 3 | How a human reaches a chat customer after escalation in Phase 1, and whether a conversation can return to the AI | **Decided (1.5):** human replies by email from the helpdesk; further chat messages are appended to the ticket (1.5 part B); the AI does not reply while escalated (1.5 part A). Live chat takeover from the console in 2.6. No handback to the AI in Phases 1–2 | 1.5, 2.6 |
+| 4 | How ticket status flows back from the helpdesk | **Moved to 2.6:** nothing in Phase 1 resolves an escalated conversation in SolveStar. Proposed: helpdesk webhook where supported, polling otherwise | 2.6 |
+| 5 | When a chat counts as resolved by the AI | **Moved to 2.4,** which brings durable timers; until then conversations stay `active` or become `escalated`. Proposed: customer confirms, or no reply within an idle timeout (30 minutes) after an answer with no open escalation; reopen window (24 hours). Both per-tenant config | 2.4 |
 | 6 | Duplicate chat sends (network retry, double click) | Widget sends a client message id; the api ignores repeats per conversation | 1.6 |

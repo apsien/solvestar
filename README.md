@@ -41,6 +41,12 @@ make kb-ingest
 make kb-search Q="Can I return a tent I used once?"
 ```
 
+Chat with the agent in the terminal (needs the gateway running and the knowledge base built):
+
+```bash
+make chat                 # Eastwind Outdoor; TENANT=eastwind-home for the other store
+```
+
 ## Local services
 
 | Service | URL / port |
@@ -66,7 +72,7 @@ The data generator plants scenarios that the agent, policies, and evals rely on:
 
 ```
 apps/
-  api/            API service: knowledge-base ingestion and search (SolveStar database migrations)
+  api/            API service: agent, knowledge-base ingestion and search (SolveStar database migrations)
   gateway/        LLM gateway: routes, retries, fallbacks, metering, embeddings and reranking
   eastwind-mock/  simulated Eastwind Commerce systems and help-center content
 libs/
@@ -76,6 +82,7 @@ libs/
 config/
   tenants/        per-tenant configuration
   gateway/        LLM routes and model prices
+  prompts/        versioned prompt files
 evals/
   datasets/       evaluation data (retrieval test questions)
 infra/
@@ -98,3 +105,4 @@ docs/             plan, design, ADRs
 | `make kb-search Q="…" [TENANT=…]` | Search a tenant's knowledge base (default `eastwind-outdoor`) |
 | `make eval-retrieval` | Measure retrieval quality on the test questions (calls Voyage; about a cent per run) |
 | `make clear-embedding-cache` | Delete cached embeddings; the next ingest embeds every chunk again |
+| `make chat [TENANT=…] [CONVERSATION=…]` | Chat with the agent in the terminal (calls Claude and Voyage; about a cent per message) |

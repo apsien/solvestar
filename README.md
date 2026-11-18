@@ -97,3 +97,4 @@ docs/             plan, design, ADRs
 | `make kb-ingest [TENANT=…]` | Build and activate a new knowledge-base version from the help-center articles |
 | `make kb-search Q="…" [TENANT=…]` | Search a tenant's knowledge base (default `eastwind-outdoor`) |
 | `make eval-retrieval` | Measure retrieval quality on the test questions (calls Voyage; about a cent per run) |
+| `make clear-embedding-cache` | Delete cached embeddings; the next ingest embeds every chunk again |

@@ -1,5 +1,6 @@
 # Model prices in USD per million tokens, used to compute the cost of each call.
-# Check against the published pricing page when models or prices change.
+# Check against the published pricing page when models or prices change (Claude prices
+# last checked 2026-11-18).
 
 # Cache writes are billed at a multiple of the input price, by cache duration.
 cache_write_multipliers:
@@ -10,20 +11,24 @@ models:
   claude-haiku-5-5:
     input: 0.10
     output: 0.50
-    cache_read: 0.01  # assumed 0.1x input; not stated in the model notes
+    cache_read: 0.01
     # Higher rates apply to the whole call when the prompt exceeds the threshold.
     long_context:
       threshold_tokens: 100000
       input: 0.50
       output: 2.50
-      cache_read: 0.05  # assumed 0.1x input
+      cache_read: 0.05
   claude-sonnet-5-5:
     input: 2.00
     output: 10.00
-    cache_read: 0.20
+    cache_read: 0.10
   claude-sonnet-5:  # same prices as Sonnet 5.5, per the model notes
     input: 2.00
     output: 10.00
+    cache_read: 0.10
+  claude-opus-5-5:  # benchmarked against the resolution model in the evals (item 1.7)
+    input: 4.00
+    output: 20.00
     cache_read: 0.20
 
   # Voyage AI bills input tokens only. Costs here are list prices: the free token allowance

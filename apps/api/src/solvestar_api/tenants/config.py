@@ -33,6 +33,8 @@ class ChatConfig(BaseModel):
     # Public, like a publishable API key: it is in the store's web pages. It identifies
     # the tenant to the chat endpoint and grants nothing beyond chatting.
     widget_key: str
+    # Sites allowed to embed the widget (the web app sends them as CSP frame-ancestors).
+    allowed_origins: list[str] = []
 
 
 class BrandConfig(BaseModel):

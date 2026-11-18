@@ -175,12 +175,16 @@ async def test_session_and_a_streamed_reply_with_citations(
         ]
     )
     async with _client(_service(engine, gateway, guard)) as client:
-        started = await client.post("/chat/sessions", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY})
-        ref = started.json()["conversation"]
+        widget = await client.get("/chat/widget", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY})
+        ref = await _session(client)
         response = await _send(client, ref, "Can I return a tent I used once?")
 
-    assert started.json()["brand"] == "Eastwind Outdoor"
-    assert "AI assistant" in started.json()["disclosure"]
+    assert widget.json() == {
+        "brand": "Eastwind Outdoor",
+        "disclosure": "You're chatting with Eastwind Outdoor's AI assistant. It can make "
+        "mistakes, and you can ask for a person at any time.",
+        "allowed_origins": ["http://localhost:3000"],
+    }
     assert ref.startswith("chat_") and len(ref) > 20
     assert response.headers["content-type"].startswith("text/event-stream")
     events = _events(response)

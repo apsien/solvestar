@@ -1,5 +1,7 @@
 """The chat channel's HTTP endpoints, used by the chat widget (DESIGN.md §3, §4.1, ADR-012).
 
+GET  /chat/widget                        what the widget shows before a conversation starts,
+                                         and the sites allowed to embed it
 POST /chat/sessions                      start a conversation
 POST /chat/messages                      send a message; the reply streams back as
                                          Server-Sent Events
@@ -109,6 +111,17 @@ router = APIRouter(prefix="/chat")
 WidgetKey = Annotated[str, Header(alias=WIDGET_KEY_HEADER)]
 
 
+@router.get("/widget")
+async def widget(widget_key: WidgetKey, request: Request) -> dict[str, Any]:
+    tenant = _chat(request).tenant(widget_key)
+    assert tenant.chat is not None
+    return {
+        "brand": tenant.name,
+        "disclosure": DISCLOSURE.format(brand=tenant.name),
+        "allowed_origins": tenant.chat.allowed_origins,
+    }
+
+
 @router.post("/sessions")
 async def start_session(widget_key: WidgetKey, request: Request) -> dict[str, str]:
     chat = _chat(request)
@@ -120,11 +133,7 @@ async def start_session(widget_key: WidgetKey, request: Request) -> dict[str, st
         raise HTTPException(429, "Too many new conversations; try again later")
     ref = f"chat_{secrets.token_urlsafe(16)}"
     await chat.store.conversation(tenant.id, CHANNEL, ref)
-    return {
-        "conversation": ref,
-        "brand": tenant.name,
-        "disclosure": DISCLOSURE.format(brand=tenant.name),
-    }
+    return {"conversation": ref}
 
 
 @router.post("/messages")

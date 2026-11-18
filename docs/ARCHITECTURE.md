@@ -82,7 +82,7 @@ flowchart LR
     end
 
     subgraph SolveStar["SolveStar (customer's AWS account)"]
-        WEB[web<br/>Next.js<br/>🔜 1.6]
+        WEB[web<br/>Next.js<br/>✅ widget 1.6 · ⏳ console 2.6]
         API[api<br/>FastAPI<br/>✅ agent 1.5]
         GW[gateway<br/>FastAPI<br/>✅ 1.3]
         WK[worker<br/>Temporal workers<br/>⏳ 2.4]
@@ -136,7 +136,7 @@ flowchart LR
 | `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoints with SSE (1.6 part A) |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); budgets 2.5 |
 | `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ⏳ 2.4 |
-| `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ⏳ 1.6 (widget), 2.6 (console) |
+| `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ✅ chat widget, `widget.js` loader, demo storefronts (1.6); ⏳ console 2.6 |
 | `simulator` | Synthetic customer traffic with human-baseline labels, for shadow mode and demos | ⏳ 5.3 |
 | `eastwind-mock` | **Not part of SolveStar.** Stands in for the customer's commerce system in development and demos | ✅ |
 
@@ -244,7 +244,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 
 | # | From → To | Protocol | Sync / async | Auth | Timeout and retries | On failure | Status |
 |---|---|---|---|---|---|---|---|
-| 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE | Sync, streaming | Widget key identifies tenant; per-IP and per-conversation rate limits (per tenant in 2.5) | Widget reloads the conversation from the history endpoint; a repeated client message id gets 409 ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ✅ api side (1.6 part A); widget 1.6 part B |
+| 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE | Sync, streaming | Widget key identifies tenant; per-IP and per-conversation rate limits (per tenant in 2.5) | Widget reloads the conversation from the history endpoint; a repeated client message id gets 409 ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ✅ 1.6 |
 | 2 | SES → api | SNS-signed webhook; raw mail in S3 | Async | SNS signature check | SNS redelivers; dedup by `Message-ID` | Mail retained in S3; processed when api recovers | ⏳ 3.1 |
 | 3 | web (console) → api | HTTPS JSON | Sync | OIDC token, role checks | Standard | Error shown to staff | ⏳ 2.6 |
 | 4 | api, worker → gateway | HTTPS JSON; SSE for streaming | Sync | None yet (localhost only); service credential in 2.5 / 4.4 | Per-attempt and time-to-first-token timeouts, set per route | `unavailable` (503) → escalate; `refused` and `max_tokens` outcomes handled by the caller | ✅ 1.3 |
@@ -279,8 +279,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Knowledge base and retrieval, embeddings | ✅ | 1.4 |
 | Agent, read tools, order-level verification, escalation, simulated helpdesk | ✅ | 1.5 |
 | Chat channel (api) | ✅ | 1.6 part A |
-| Chat widget and demo storefronts | 🔜 | 1.6 part B |
-| Eval framework | ⏳ | 1.7 |
+| Chat widget and demo storefronts | ✅ | 1.6 part B |
+| Eval framework | 🔜 | 1.7 |
 | Account verification, policy, actions, worker, console, PII | ⏳ | Phase 2 |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |

@@ -588,6 +588,7 @@ Tenant-ready, not full multi-tenant SaaS (ADR-007):
 - `tenant_id` on all tenant-owned rows; a repository layer requires a tenant context for every query.
 - Tenant resolved from: widget key (chat), recipient address (email), user's tenant claim (console).
 - Tenant configuration in versioned files (`config/tenants/<tenant>/`): brand voice, enabled intents and tools, policies, routes, budgets, retention, verification rules. Loaded at startup and on change.
+- Chat widget per tenant (`chat:` in `tenant.yaml`): a public widget key, and the sites allowed to embed the widget, which the web app sends as the widget page's `Content-Security-Policy: frame-ancestors`.
 - **Cross-tenant isolation tests** run in CI (every API and retrieval path, seeded with two tenants).
 - Postgres row-level security is a documented hardening option, not enabled by default.
 - Not included: self-service onboarding, per-tenant billing, per-tenant databases.

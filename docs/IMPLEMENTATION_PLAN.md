@@ -33,8 +33,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 1 | 3. LLM gateway | Done |
 | 1 | 4. Knowledge base and retrieval (RAG) | Done |
 | 1 | 5. Agent: triage, resolution loop, read-only tools, escalation | Done |
-| 1 | 6. Chat channel and chat widget | In progress (part A) |
-| 1 | 7. Evaluation framework | Planned |
+| 1 | 6. Chat channel and chat widget | Done |
+| 1 | 7. Evaluation framework | Next |
 | 2 | Verification, policy engine, actions, workflows, tenancy, console, PII | Planned |
 | 3 | Email channel | Planned |
 | 4 | Observability, AWS deployment, load tests | Planned |
@@ -584,7 +584,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Conversation persistence lives in the agent package** (`agent/store.py`) for now, the only code that uses it; it moves to its own `conversations` module when the chat channel (1.6) needs it too.
 - **Tool results are not stored in `ai_decisions`:** the transcript in `agent_messages` holds every tool call and result in order; `ai_decisions` stays one row per model call.
 
-### 1.6 Chat channel and chat widget: In progress
+### 1.6 Chat channel and chat widget: Done
 
 **Scope:** DESIGN.md §3, §4.1, ADR-012.
 - Normalized channel envelope; chat endpoint (`POST /chat/messages`) with streaming replies over Server-Sent Events.
@@ -592,14 +592,14 @@ Built in two parts, each on its own branch and merged separately:
 - `apps/web` (Next.js, shadcn/ui, Tailwind): embeddable chat widget with streaming, cited help articles, AI disclosure, and "talk to a person"; a demo storefront page per brand.
 
 Built in two parts, each on its own branch and merged separately:
-- **Part A** (`feat/chat-endpoint`): the envelope, the chat endpoints, widget keys, rate limits, duplicate and concurrent sends, and "talk to a person" in the agent.
+- **Part A** (`feat/chat-endpoint`, merged 2026-11-18, `08d0712`): the envelope, the chat endpoints, widget keys, rate limits, duplicate and concurrent sends, and "talk to a person" in the agent.
 - **Part B** (`feat/chat-widget`): `apps/web` with the widget, its loader script, the demo storefronts, and Playwright tests.
 
 **Acceptance criteria:**
-- End-to-end conversations work in the browser for both brands, with streaming and citations. (Part A: the same conversations work over the endpoint ✅; the browser follows in part B.)
-- Playwright tests cover the main chat flows. (Part B.)
+- ✅ End-to-end conversations work in the browser for both brands, with streaming and citations (`make e2e-live`, and the live run below).
+- ✅ Playwright tests cover the main chat flows (12 tests against canned api responses, in `make check` and CI).
 
-**Delivered, part A** (`feat/chat-endpoint`):
+**Delivered, part A** (`feat/chat-endpoint`, merged 2026-11-18, `08d0712`):
 - Channel envelope: `InboundMessage` in `solvestar_domain.channels` (tenant, channel, conversation reference, text, and `wants_person`). `Agent.handle_message` now takes one; the terminal chat and the scenario runner build one too. Sender identity, attachments, and channel metadata arrive with email (phase 3).
 - Chat endpoints (`solvestar_api.chat`), served by `make run-api`:
   - `POST /chat/sessions` starts a conversation and returns a random reference (`chat_` plus 128 random bits), the brand name, and the AI disclosure.
@@ -695,8 +695,59 @@ Built in two parts, each on its own branch and merged separately:
 **Flagged for later phases:**
 - Human replies appearing in the widget: 2.6 (agent console), over a separate SSE subscription (ADR-012).
 - Signed-in customers in the widget: 2.1. PII masking of inbound text: 2.7.
-- Per-tenant widget theming beyond the brand name: 2.5. Allowed embedding origins per tenant (`frame-ancestors`): part B.
+- Per-tenant widget theming beyond the brand name: 2.5. Allowed embedding origins per tenant (`frame-ancestors`): part B ✅.
 - The api and web app in Docker Compose and on AWS: phase 4.
+
+**Delivered, part B** (`feat/chat-widget`):
+- `apps/web`: Next.js 16 (App Router), React 19, TypeScript, Tailwind 4, and shadcn/ui components, managed with pnpm (outside the uv workspace). `make run-web` serves it on :3000.
+- The loader, `public/widget.js`: a store adds `<script src="…/widget.js" data-key="wk_…" async>` (optional `data-color`). It adds a chat button in the corner and opens the widget in an iframe, loaded on first open, so the store's styles and scripts stay apart from the widget's. Full screen on a phone. The widget's close button reaches the store's page with `postMessage`, checked against the widget's origin and frame.
+- The widget, `/widget?key=…` (`src/components/chat-widget.tsx`):
+  - The brand, the AI disclosure (always shown), a greeting, and "Talk to a person" under the message box.
+  - The conversation starts with the first message, not when the chat opens; its reference is kept in `sessionStorage`, so a reload or another page of the store continues it from the history endpoint.
+  - Replies stream in with status lines ("Checking your order details…"); when the reply is done, it is replaced by the reply as recorded, with markdown, clickable help-center links, and a "Sources" list. Links in the streamed text are not clickable, so a made-up link never is.
+  - Enter sends, Shift+Enter adds a line; up to 2,000 characters; input disabled while a reply streams.
+  - Failures: too many messages asks the customer to wait; a dropped connection or stream offers Retry with the same client message id, and if the message was already answered the widget reloads the conversation instead; an error from the server offers Retry as a new message; an unknown conversation starts a new one and sends again.
+  - After a handoff, a note says the team has the conversation and messages are passed on.
+- Demo storefronts, `/demo/outdoor` and `/demo/home`: a branded page with a few illustrative products, embedding the widget with `widget.js` as a real store would. Each store's widget key is read from its `tenant.yaml`.
+- Embedding limited per store: `chat.allowed_origins` in each `tenant.yaml` (the demo stores allow `http://localhost:3000`). The web app's `proxy.ts` sends the widget page with `Content-Security-Policy: frame-ancestors <those origins>` (`'none'` for an unknown key or while the api is unreachable; only successful lookups are cached, for a minute); other pages may be framed only by the app itself.
+- api: `GET /chat/widget` returns the brand, the disclosure, and the allowed origins, so the widget shows them before any conversation exists. `POST /chat/sessions` now returns only the conversation reference.
+- Tests:
+  - 12 Playwright tests against canned api responses (`tests/mocked`): the disclosure and no conversation until the first message; the recorded reply replacing the streamed one, with sources and no made-up link; the working indicator; talk to a person; reload; too many messages and Retry; a dropped connection and Retry finding the reply; a server error and Retry; Shift+Enter; the `frame-ancestors` headers, and a failed lookup not being remembered; the storefront's chat button opening and closing the widget. A stand-in api (`tests/mock-api.mjs`) answers the server-side widget lookup.
+  - `make e2e-live` (`tests/live`): one real conversation per brand in the demo storefront, expecting a cited answer.
+  - `make check` runs the web checks too (`make web-check`: ESLint, `tsc`, the mocked tests); CI has a web job. `make install` installs the web app and Playwright's Chromium.
+- `next.config.ts` turns off `next dev`'s `AGENTS.md` generation (`agentRules: false`), which otherwise writes a file for coding agents into the project, and its dev badge, which would sit inside the widget.
+
+**Live run, part B** (throwaway copies of both databases, since dropped; about 4 cents including ingestion):
+- `make e2e-live`: both brands passed. Outdoor: "Can I return a tent I used once?" got the return policy with its source; home: "What size rug should go under a queen bed?" got the rug sizing guide.
+- An order question in the outdoor store showed "Checking your order details…", then the order's carrier, tracking number, and estimated delivery, as a bulleted reply.
+- Screenshots checked at desktop and phone sizes; they led to moving "Talk to a person" under the message box (the header truncated the brand name), hiding the chat button while the widget is full screen on a phone (it covered Send), and turning off the dev badge.
+
+**How to test (part B):**
+
+1. Install and check: `make install` (first time: pnpm packages and Playwright's Chromium, about 100 MB), then `make check`. Expect the Python tests as before and `12 passed` for the widget.
+2. Start the stack (each in its own terminal): `make run-gateway`, `make run-eastwind`, `make run-api`, `make run-web`. Both knowledge bases must be ingested (`make kb-ingest`).
+3. Open http://localhost:3000, pick a store, and use the chat button. Each message costs about a cent. Try:
+   - "Can I return a tent I used once?": a streamed answer, then a "Sources" list with the article.
+   - An order: the latest shipped order and its email (in the outdoor store):
+     ```bash
+     docker compose -f infra/compose/docker-compose.yml exec -T postgres psql -U solvestar -d eastwind_commerce -At -F ' ' \
+       -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'shipped' order by o.placed_at desc limit 1"
+     ```
+     Send "Where is my order <order>? My email is <email>": status lines, then the order's status.
+   - Reload the page and reopen the chat: the conversation is still there. Open a new browser window (Cmd+N) or tab (Cmd+T) yourself, paste the store's URL, and open the chat: it starts a new conversation. ("Duplicate tab" copies the tab's session, so it continues the same conversation.)
+   - "Talk to a person": the handoff message and the note that the team has the conversation; the button is disabled after.
+   - Open the chat, then stop the api (Ctrl+C in the terminal running `make run-api`) and send any message, such as "Hi". Expect "We couldn't reach the chat service…" with a Retry button. Start the api again (`make run-api`) and press Retry: the same message is sent again and gets a reply.
+   - Phone size (browser dev tools, 390 px wide): the widget opens full screen, with its own close button.
+4. The embedding restriction: `curl -sI "localhost:3000/widget?key=$(awk '/widget_key/ {print $2}' config/tenants/eastwind-outdoor/tenant.yaml)" | grep -i content-security` shows `frame-ancestors http://localhost:3000`; with `key=wk_nope`, `frame-ancestors 'none'`.
+5. Both brands in a browser, automatically: with the stack from step 2 running, `make e2e-live` (a few cents). Expect `2 passed`; it uses `make run-web` if it is running.
+
+**Decisions and deviations (part B):**
+- **An iframe and a loader script,** rather than a component imported into the store's pages: a real store embeds it with one script tag, and the iframe keeps the store's CSS and scripts and the widget's apart.
+- **The browser calls the api directly** (CORS allows the web app's origin), rather than through the web app's server: the stream goes straight to the customer, and the web app holds no conversation state.
+- **`sessionStorage`, not `localStorage`,** for the conversation reference: a reload or another page continues the conversation, but closing the tab ends it, so the next person on a shared computer doesn't see it.
+- **Illustrative products** on the demo storefronts, written in the page: the simulated store has no product list endpoint, and the storefronts are only a backdrop for the widget.
+- **The widget fetches the brand and disclosure itself** (`GET /chat/widget`), so opening the chat creates nothing in the database.
+- **Tests against canned responses run with the real web app** (a separate dev server on :3100 with its own build directory, so it can run next to `make run-web`), intercepting the browser's api calls; only the server-side widget lookup needs the stand-in api.
 
 ### 1.7 Evaluation framework: Planned
 

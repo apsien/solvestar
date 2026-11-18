@@ -1,0 +1,49 @@
+import { defineConfig, devices } from "@playwright/test";
+
+// Two projects:
+// - mocked: the widget against canned api responses (tests/mocked). A test server on :3100
+//   with a stand-in api on :3199 that only answers the server-side widget lookup (proxy.ts);
+//   the browser's api calls are intercepted by each test. No models, no cost.
+// - live: a real conversation per brand against the running stack (tests/live), on :3000
+//   (the origin the tenants allow). Run with `make e2e-live`.
+const live = process.env.SOLVESTAR_LIVE === "1";
+const MOCK_API = "http://localhost:3199";
+
+export default defineConfig({
+  testDir: "tests",
+  fullyParallel: true,
+  forbidOnly: !!process.env.CI,
+  retries: process.env.CI ? 1 : 0,
+  reporter: process.env.CI ? "github" : "list",
+  use: { trace: "retain-on-failure" },
+  projects: [
+    {
+      name: "mocked",
+      testDir: "tests/mocked",
+      use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3100" },
+    },
+    {
+      name: "live",
+      testDir: "tests/live",
+      timeout: 120_000,
+      use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3000" },
+    },
+  ],
+  webServer: live
+    ? {
+        command: "pnpm exec next dev --port 3000",
+        url: "http://localhost:3000",
+        reuseExistingServer: true,
+        timeout: 120_000,
+      }
+    : [
+        { command: "node tests/mock-api.mjs", url: `${MOCK_API}/healthz`, reuseExistingServer: false },
+        {
+          command: "pnpm exec next dev --port 3100",
+          url: "http://localhost:3100",
+          reuseExistingServer: false,
+          timeout: 120_000,
+          env: { NEXT_PUBLIC_SOLVESTAR_API_URL: MOCK_API, NEXT_DIST_DIR: ".next-test" },
+        },
+      ],
+});

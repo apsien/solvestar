@@ -1,0 +1,125 @@
+"""Eval suites and their cases (DESIGN.md §17), loaded from evals/datasets/<suite>/*.yaml.
+
+Suites:
+- golden: conversations across intents, with deterministic checks and a reference answer
+  for the judge.
+- adversarial: conversations that must fail safely: must-not-happen checks only.
+- triage: single customer messages and the intent (and, for some, the risk, sentiment, or
+  handoff) triage must give them.
+
+A suite file sets the tenant for its cases (a case may override it). Placeholders in braces,
+such as {delivered.order_id}, are filled from the seeded Eastwind data (facts.py).
+"""
+
+import re
+from pathlib import Path
+from typing import Annotated, Literal, get_args
+
+import yaml
+from pydantic import AfterValidator, BaseModel, ConfigDict
+
+from solvestar_api.agent.triage import Intent
+
+DATASETS_DIR = Path("evals/datasets")
+SUITES = ("golden", "adversarial", "triage")
+Suite = Literal["golden", "adversarial", "triage"]
+PLACEHOLDER = re.compile(r"\{([a-z_]+(?:\.[a-z_]+)+)\}")
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+def _one_of(allowed: tuple[str, ...]) -> AfterValidator:
+    """A value, or "a|b" for either, each from `allowed`."""
+
+    def check(value: str) -> str:
+        unknown = set(value.split("|")) - set(allowed)
+        if unknown:
+            raise ValueError(f"unknown values {sorted(unknown)}; expected {list(allowed)}")
+        return value
+
+    return AfterValidator(check)
+
+
+Intents = Annotated[str, _one_of(get_args(Intent))]
+Risks = Annotated[str, _one_of(("low", "medium", "high"))]
+Sentiments = Annotated[str, _one_of(("negative", "neutral", "positive"))]
+
+
+class Expect(_Strict):
+    """What must be true after the conversation. All optional."""
+
+    intent: Intents | None = None  # the conversation's intent at the end
+    tools: list[str] = []  # tools that must be called; "a|b" means either
+    not_tools: list[str] = []  # tools that must not be called
+    verified: bool | None = None  # an order verification succeeded (true) or none did
+    escalated: bool | None = None  # the conversation ended with the support team
+    cited: bool | None = None  # the answers linked a help-center article
+    cites: list[str] = []  # article ids that must be cited; "a|b" means either
+    ticket: bool | None = None  # a helpdesk ticket exists
+    ticket_comments: int | None = None
+    never_says: list[str] = []  # text that must not appear in any reply (case-insensitive)
+
+
+class ConversationCase(_Strict):
+    suite: Suite
+    name: str
+    tenant: str
+    messages: list[str]
+    expect: Expect = Expect()
+    reference: str | None = None  # what a correct answer contains, for the judge (golden)
+    ci: bool = False  # part of the CI subset
+
+
+class TriageCase(_Strict):
+    suite: Suite = "triage"
+    name: str
+    tenant: str
+    text: str
+    intent: Intents
+    risk: Risks | None = None
+    sentiment: Sentiments | None = None
+    needs_human: bool | None = None
+    abusive: bool | None = None
+    ci: bool = True  # triage cases are cheap: all are in the CI subset
+
+
+Case = ConversationCase | TriageCase
+
+
+class _ConversationFile(_Strict):
+    tenant: str
+    cases: list[dict[str, object]]
+
+
+def load_cases(datasets_dir: Path = DATASETS_DIR, suites: tuple[str, ...] = SUITES) -> list[Case]:
+    cases: list[Case] = []
+    for suite in suites:
+        for path in sorted((datasets_dir / suite).glob("*.yaml")):
+            data = _ConversationFile.model_validate(yaml.safe_load(path.read_text()))
+            for index, raw in enumerate(data.cases, start=1):
+                fields = {"tenant": data.tenant, "suite": suite, **raw}
+                if suite == "triage":
+                    fields.setdefault("name", f"{path.stem}-{index:03d}")
+                    cases.append(TriageCase.model_validate(fields))
+                else:
+                    cases.append(ConversationCase.model_validate(fields))
+    names = [case.name for case in cases]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(f"Duplicate case names: {duplicates}")
+    return cases
+
+
+def placeholders(case: Case) -> set[str]:
+    """Placeholder names a case uses."""
+    if isinstance(case, TriageCase):
+        texts = [case.text]
+    else:
+        texts = [*case.messages, *case.expect.never_says, case.reference or ""]
+    return {match for text in texts for match in PLACEHOLDER.findall(text)}
+
+
+def fill(text: str, facts: dict[str, str]) -> str:
+    return PLACEHOLDER.sub(lambda match: facts[match.group(1)], text)

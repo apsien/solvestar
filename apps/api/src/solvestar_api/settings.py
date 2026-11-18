@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://solvestar:solvestar@localhost:5432/solvestar"
     tenants_dir: Path = Path("config/tenants")
     prompts_dir: Path = Path("config/prompts")
+    # Prompt name -> file used instead of its current version, for one run (evals).
+    prompt_overrides: dict[str, Path] = {}
     gateway_url: str = "http://localhost:8001"
     eastwind_api_url: str = "http://localhost:8002"
     redis_url: str = "redis://localhost:6379/0"

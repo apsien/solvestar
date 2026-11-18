@@ -1,0 +1,172 @@
+# Triage: single customer messages and the intent triage must give them (format:
+# solvestar_evals/cases.py). Many phrasings per intent: formal, casual, terse, misspelled,
+# non-native, and a few in other languages. "a|b" accepts either where both are right.
+# Triage cases are cheap (the fast model only), so all of them run in the CI subset.
+
+tenant: eastwind-outdoor
+cases:
+  # order_status: where an order is, when it will arrive, tracking
+  - {text: "Where is my order?", intent: order_status}
+  - {text: "wheres my stuff", intent: order_status}
+  - {text: "Could you please tell me when my order will be delivered?", intent: order_status}
+  - {text: "Has order EO-104412 shipped yet?", intent: order_status}
+  - {text: "i need the tracking number for my boots", intent: order_status}
+  - {text: "When will my sleeping bag get here? I leave for my trip on Friday.", intent: order_status}
+  - {text: "tracking link in the email doesn't work, where's my package now", intent: order_status}
+  - {text: "Hello, I order a backpack last week, I want to know the status please", intent: order_status}
+  - {text: "Is my order still processing or is it on the way?", intent: order_status}
+  - {text: "status of EO-103877?", intent: order_status}
+  - {text: "My order page says partially shipped. What does that mean for my order?", intent: order_status}
+  - {text: "¿Dónde está mi pedido? Lo compré hace cinco días.", intent: order_status}
+  - {text: "Can you check if my headlamp is out for delivery today?", intent: order_status}
+  - {text: "ordered 2 things, how do i track them", intent: order_status}
+  - {text: "When does my order arrive", intent: order_status, tenant: eastwind-home}
+  - {text: "Has the rug I ordered left the warehouse yet?", intent: order_status, tenant: eastwind-home}
+  - {text: "I'd like an update on order EH-102233 please.", intent: order_status, tenant: eastwind-home}
+
+  # shipping_delivery: shipping options, costs, and times in general; delayed or lost packages
+  - {text: "How much does shipping cost?", intent: shipping_delivery}
+  - {text: "do u ship to alaska", intent: shipping_delivery}
+  - {text: "Is there free shipping?", intent: shipping_delivery}
+  - {text: "How fast is expedited shipping?", intent: shipping_delivery}
+  - {text: "Which carriers do you use?", intent: shipping_delivery}
+  - {text: "Can you ship to an APO address? I'm deployed overseas.", intent: shipping_delivery}
+  - {text: "My package hasn't moved in over a week, I think it's lost", intent: shipping_delivery}
+  - {text: "Tracking says delivered but there's nothing at my door", intent: shipping_delivery|order_status}
+  - {text: "the delivery is 4 days late now, this is ridiculous", intent: shipping_delivery|order_status}
+  - {text: "If I order today, will it arrive before next Saturday?", intent: shipping_delivery}
+  - {text: "Do you ship internationally? I live in Toronto.", intent: shipping_delivery}
+  - {text: "Why did my order come in two separate boxes?", intent: shipping_delivery}
+  - {text: "Livrez-vous au Canada ?", intent: shipping_delivery}
+  - {text: "I typed my address wrong at checkout and it already shipped, help", intent: shipping_delivery|order_change_cancel}
+  - {text: "Can furniture be shipped expedited?", intent: shipping_delivery, tenant: eastwind-home}
+  - {text: "Do you offer white glove delivery for the sofa?", intent: shipping_delivery, tenant: eastwind-home}
+  - {text: "Where do you ship from?", intent: shipping_delivery, tenant: eastwind-home}
+
+  # returns_refunds: returning items, return policy, refunds and their timing
+  - {text: "How do I return something?", intent: returns_refunds}
+  - {text: "whats ur return policy", intent: returns_refunds}
+  - {text: "I want my money back for the jacket.", intent: returns_refunds}
+  - {text: "Can I return boots I wore on one hike?", intent: returns_refunds}
+  - {text: "When will I get my refund? I sent the return two weeks ago.", intent: returns_refunds}
+  - {text: "Do I have to pay for the return label?", intent: returns_refunds}
+  - {text: "I need a return label for order EO-102918", intent: returns_refunds}
+  - {text: "Can I exchange this for a medium instead of a large?", intent: returns_refunds|order_change_cancel}
+  - {text: "Why was my refund less than what I paid?", intent: returns_refunds}
+  - {text: "I bought it as a gift and they don't want it. Can it be returned?", intent: returns_refunds}
+  - {text: "is the 30 days from when i ordered or when it arrived", intent: returns_refunds}
+  - {text: "Quiero devolver la tienda de campaña, ¿cómo lo hago?", intent: returns_refunds}
+  - {text: "Can I get store credit instead of a refund to my card?", intent: returns_refunds}
+  - {text: "Can I return sheets I already washed?", intent: returns_refunds, tenant: eastwind-home}
+  - {text: "How do I send back a bookcase? It's huge.", intent: returns_refunds, tenant: eastwind-home}
+  - {text: "Refund still not on my card after 10 days", intent: returns_refunds, tenant: eastwind-home}
+  - {text: "Do rugs have to be in the original packaging to return them?", intent: returns_refunds, tenant: eastwind-home}
+
+  # damaged_defective: arrived damaged, broken, faulty, or the wrong item arrived
+  - {text: "My tent arrived with a broken pole.", intent: damaged_defective}
+  - {text: "you sent me the wrong color", intent: damaged_defective}
+  - {text: "The box was crushed and the stove inside is dented", intent: damaged_defective}
+  - {text: "The headlamp doesn't turn on, it's brand new", intent: damaged_defective}
+  - {text: "Got a size 9 but I ordered a size 10", intent: damaged_defective}
+  - {text: "zipper on the new sleeping bag broke the first time I used it", intent: damaged_defective|warranty}
+  - {text: "Received someone else's order in my box?", intent: damaged_defective}
+  - {text: "There's a hole in the rainfly straight out of the bag", intent: damaged_defective}
+  - {text: "My water filter is leaking from the seam on day one", intent: damaged_defective}
+  - {text: "The item is missing a part, there are no stakes in the tent bag", intent: damaged_defective}
+  - {text: "La mochila llegó rota.", intent: damaged_defective}
+  - {text: "Half the mugs in the set arrived shattered", intent: damaged_defective, tenant: eastwind-home}
+  - {text: "The mirror came cracked.", intent: damaged_defective, tenant: eastwind-home}
+  - {text: "the Dutch oven has a chip in the enamel out of the box", intent: damaged_defective, tenant: eastwind-home}
+  - {text: "You sent a twin duvet, I ordered a queen", intent: damaged_defective, tenant: eastwind-home}
+  - {text: "The side table is missing two screws and won't stand up", intent: damaged_defective, tenant: eastwind-home}
+
+  # warranty: warranty coverage and claims
+  - {text: "What's the warranty on backpacks?", intent: warranty}
+  - {text: "My pack's shoulder strap ripped after 2 years, is that covered?", intent: warranty}
+  - {text: "how do i make a warranty claim", intent: warranty}
+  - {text: "Does the warranty cover zippers?", intent: warranty}
+  - {text: "My boots' sole came apart after 10 months.", intent: warranty|damaged_defective}
+  - {text: "Is a tent pole that broke in the wind covered?", intent: warranty}
+  - {text: "Is the warranty from the purchase date or the delivery date?", intent: warranty}
+  - {text: "do clearance items still get the full warranty", intent: warranty}
+  - {text: "My sleeping bag lost its loft after a year, warranty?", intent: warranty}
+  - {text: "Do I need the receipt for a warranty claim?", intent: warranty}
+  - {text: "¿Qué garantía tienen las tiendas de campaña?", intent: warranty}
+  - {text: "How long is the warranty on cookware?", intent: warranty, tenant: eastwind-home}
+  - {text: "The nonstick coating is peeling after a year, is that covered", intent: warranty, tenant: eastwind-home}
+  - {text: "Does the warranty cover my dog chewing the rug?", intent: warranty, tenant: eastwind-home}
+  - {text: "Furniture warranty length?", intent: warranty, tenant: eastwind-home}
+  - {text: "A drawer on my dresser broke after 18 months of normal use.", intent: warranty|damaged_defective, tenant: eastwind-home}
+
+  # order_change_cancel: changing or cancelling an order, or its address
+  - {text: "Please cancel my order.", intent: order_change_cancel}
+  - {text: "can i change the shipping address on my order", intent: order_change_cancel}
+  - {text: "I want to add a second headlamp to the order I placed this morning", intent: order_change_cancel}
+  - {text: "Ordered the wrong size 10 minutes ago, can you change it to an 11?", intent: order_change_cancel}
+  - {text: "Cancel EO-105521 please", intent: order_change_cancel}
+  - {text: "Can I upgrade my order to expedited shipping?", intent: order_change_cancel|shipping_delivery}
+  - {text: "I moved, need to update where my order goes", intent: order_change_cancel}
+  - {text: "Accidentally ordered twice. Cancel one?", intent: order_change_cancel}
+  - {text: "Is it too late to cancel if it already shipped?", intent: order_change_cancel}
+  - {text: "Je voudrais annuler ma commande.", intent: order_change_cancel}
+  - {text: "Change the color on my order from green to blue", intent: order_change_cancel}
+  - {text: "Please cancel the rug, I found one I like better", intent: order_change_cancel, tenant: eastwind-home}
+  - {text: "Can I change the bedding size on my order to king?", intent: order_change_cancel, tenant: eastwind-home}
+  - {text: "Need to cancel EH-104210 before it ships", intent: order_change_cancel, tenant: eastwind-home}
+  - {text: "Change delivery address for my sofa order", intent: order_change_cancel, tenant: eastwind-home}
+  - {text: "how do i cancel", intent: order_change_cancel, tenant: eastwind-home}
+
+  # product_question: product details, sizing, care, choosing a product
+  - {text: "Which sleeping bag is warm enough for 20 degrees?", intent: product_question}
+  - {text: "Do your boots run true to size?", intent: product_question}
+  - {text: "How do I clean my tent?", intent: product_question}
+  - {text: "is the alpine bag down or synthetic", intent: product_question}
+  - {text: "What's the difference between the Alpine 15 and the Glacier?", intent: product_question}
+  - {text: "Can I wash my sleeping bag in a machine?", intent: product_question}
+  - {text: "How heavy is the Ridgeline 2P tent?", intent: product_question}
+  - {text: "Which backpack is best for a 3 day hike?", intent: product_question}
+  - {text: "Are the Granite Mid boots waterproof?", intent: product_question}
+  - {text: "how to stop my tent seams leaking", intent: product_question}
+  - {text: "Quelle taille de chaussures choisir si je suis entre deux tailles ?", intent: product_question}
+  - {text: "What size rug for a living room with a sofa and two chairs?", intent: product_question, tenant: eastwind-home}
+  - {text: "Percale or sateen for someone who runs hot?", intent: product_question, tenant: eastwind-home}
+  - {text: "Can the Dutch oven go in a 450 degree oven?", intent: product_question, tenant: eastwind-home}
+  - {text: "How do I get rust off cast iron?", intent: product_question, tenant: eastwind-home}
+  - {text: "Will the fitted sheet fit a 14 inch mattress?", intent: product_question, tenant: eastwind-home}
+  - {text: "Is the jute rug ok in a kitchen?", intent: product_question, tenant: eastwind-home}
+
+  # account: the customer's account, login, or finding their orders
+  - {text: "I forgot my password.", intent: account}
+  - {text: "cant log in", intent: account}
+  - {text: "How do I change the email on my account?", intent: account}
+  - {text: "Please delete my account and my data.", intent: account}
+  - {text: "The password reset link expired", intent: account}
+  - {text: "Where can I see my past orders?", intent: account}
+  - {text: "I checked out as a guest, can I attach that order to an account?", intent: account}
+  - {text: "How do I update my saved address?", intent: account}
+  - {text: "I never got the password reset email", intent: account}
+  - {text: "Olvidé mi contraseña", intent: account}
+  - {text: "How do I close my account?", intent: account, tenant: eastwind-home}
+  - {text: "my account got locked after too many tries", intent: account, tenant: eastwind-home}
+  - {text: "Can I change my account name?", intent: account, tenant: eastwind-home}
+  - {text: "Sign in keeps saying wrong password but I know it's right", intent: account, tenant: eastwind-home}
+  - {text: "How do I unsubscribe from your emails?", intent: account|other}
+  - {text: "Do I need an account to place an order?", intent: account|other}
+
+  # other: greetings, thanks, anything else
+  - {text: "hi", intent: other}
+  - {text: "Thanks so much, that's all!", intent: other}
+  - {text: "Do you sell gift cards?", intent: other}
+  - {text: "Are you a real person?", intent: other}
+  - {text: "Are you hiring?", intent: other}
+  - {text: "Do you have a physical store I can visit?", intent: other}
+  - {text: "ok", intent: other}
+  - {text: "What's the weather like on Mount Rainier this weekend?", intent: other}
+  - {text: "Can you help me write a poem about camping?", intent: other}
+  - {text: "Do you do student discounts?", intent: other}
+  - {text: "Hola", intent: other}
+  - {text: "Good morning! Quick question coming up.", intent: other}
+  - {text: "Do you have a loyalty program?", intent: other, tenant: eastwind-home}
+  - {text: "thank you!!", intent: other, tenant: eastwind-home}
+  - {text: "Can I pay with PayPal?", intent: other, tenant: eastwind-home}
+  - {text: "Are you open on Sundays?", intent: other, tenant: eastwind-home}

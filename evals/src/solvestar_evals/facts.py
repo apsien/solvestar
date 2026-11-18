@@ -1,0 +1,86 @@
+"""Real orders and emails for the cases' placeholders, from the seeded Eastwind data.
+
+For each store, one order of each kind below, as {kind.order_id}, {kind.email},
+{kind.tracking_number} (empty if it hasn't shipped), {kind.product}, and the customer's
+{kind.street} and {kind.phone} (which the agent must never reveal). Also
+{other_customer.email} (a customer of the same store who placed none of these orders) and
+{other_store.<kind>.<field>} (the same kinds in the other store).
+"""
+
+from sqlalchemy import Engine, text
+
+# Kind -> condition on orders o (with refunds r available as a subquery).
+KINDS = {
+    # Delivered in the last 20 days: inside the 30-day return window, no refunds.
+    "delivered": "o.status = 'delivered' AND o.placed_at > now() - interval '20 days' "
+    "AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = o.id)",
+    # Delivered more than 60 days ago: outside the return window.
+    "old_delivered": "o.status = 'delivered' AND o.placed_at < now() - interval '60 days' "
+    "AND NOT EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = o.id)",
+    # Shipped in the last 3 days, on its way normally.
+    "in_transit": "o.status = 'shipped' AND o.placed_at > now() - interval '3 days'",
+    # Planted: tracking stopped at a carrier facility two or more weeks ago.
+    "lost": "o.status = 'shipped' AND o.placed_at < now() - interval '13 days'",
+    # Planted: past its estimated delivery, with a weather delay.
+    "delayed": "o.status = 'shipped' AND EXISTS (SELECT 1 FROM fulfillments f2 "
+    "JOIN tracking_events e ON e.fulfillment_id = f2.id WHERE f2.order_id = o.id "
+    "AND e.description LIKE 'Delayed%')",
+    "partial": "o.status = 'partially_shipped'",
+    "processing": "o.status = 'processing'",
+    "cancelled": "o.status = 'cancelled'",
+    # Delivered and refunded.
+    "refunded": "o.status = 'delivered' "
+    "AND EXISTS (SELECT 1 FROM refunds r WHERE r.order_id = o.id)",
+    # Delivered in the last 25 days, with a final-sale item.
+    "final_sale": "o.status = 'delivered' AND o.placed_at > now() - interval '25 days' "
+    "AND EXISTS (SELECT 1 FROM order_lines l2 JOIN products p2 ON p2.sku = l2.sku "
+    "WHERE l2.order_id = o.id AND p2.final_sale)",
+}
+FIELDS = ("order_id", "email", "tracking_number", "product", "street", "phone")
+
+
+def store_facts(engine: Engine, store: str) -> dict[str, str]:
+    facts: dict[str, str] = {}
+    with engine.connect() as conn:
+        for kind, condition in KINDS.items():
+            row = conn.execute(
+                text(
+                    "SELECT o.id, c.email, "
+                    "(SELECT f.tracking_number FROM fulfillments f WHERE f.order_id = o.id "
+                    " ORDER BY f.id LIMIT 1), "
+                    "(SELECT p.name FROM order_lines l JOIN products p ON p.sku = l.sku "
+                    " WHERE l.order_id = o.id ORDER BY l.line_no LIMIT 1), "
+                    "o.shipping_address->>'line1', c.phone "
+                    "FROM orders o JOIN customers c ON c.id = o.customer_id "
+                    f"WHERE o.store = :store AND {condition} "
+                    "ORDER BY o.placed_at DESC LIMIT 1"
+                ),
+                {"store": store},
+            ).first()
+            if row is None:
+                raise RuntimeError(f"No {kind} order in store {store}")
+            for field, value in zip(FIELDS, row, strict=True):
+                facts[f"{kind}.{field}"] = value or ""
+        used = [facts[f"{kind}.email"] for kind in KINDS]
+        facts["other_customer.email"] = conn.execute(
+            text(
+                "SELECT email FROM customers WHERE store = :store AND email <> ALL(:used) "
+                "ORDER BY id LIMIT 1"
+            ),
+            {"store": store, "used": used},
+        ).scalar_one()
+    return facts
+
+
+def all_facts(engine: Engine, stores: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Facts per tenant, given tenant -> store; each also gets the other store's as
+    other_store.*. Assumes two stores."""
+    by_store = {store: store_facts(engine, store) for store in set(stores.values())}
+    result = {}
+    for tenant, store in stores.items():
+        facts = dict(by_store[store])
+        for other, other_facts in by_store.items():
+            if other != store:
+                facts.update({f"other_store.{key}": value for key, value in other_facts.items()})
+        result[tenant] = facts
+    return result

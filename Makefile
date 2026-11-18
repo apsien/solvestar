@@ -1,7 +1,7 @@
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
 
 .PHONY: install up down logs migrate seed run-api run-gateway run-eastwind run-web lint fmt typecheck test check smoke-llm \
-	kb-ingest kb-search eval-retrieval clear-embedding-cache chat agent-scenarios web-install web-check e2e-live
+	kb-ingest kb-search eval-retrieval clear-embedding-cache chat eval eval-ci eval-baseline web-install web-check e2e-live
 
 install: web-install
 	uv sync
@@ -83,11 +83,26 @@ chat:
 	uv run python -m solvestar_api.agent $(if $(TENANT),--tenant $(TENANT)) \
 		$(if $(CONVERSATION),--conversation $(CONVERSATION))
 
-# Scripted conversations against the real models. Needs the gateway and the Eastwind API
-# running, the knowledge base ingested, and seeded Eastwind data.
-# make agent-scenarios [ONLY="lost"] [VERBOSE=1]
-agent-scenarios:
-	uv run python -m solvestar_api.agent.scenarios $(if $(ONLY),--only "$(ONLY)") $(if $(VERBOSE),-v)
+# Evals (evals/, DESIGN.md §17): golden conversations, the adversarial set, and triage, in their
+# own throwaway databases. Need `make up` and the API keys in .env; call the real models.
+# Report in evals/reports/; exit 1 when the gate fails.
+# make eval [SUITE=golden,adversarial,triage] [ONLY="lost"] [PROMPT=resolution=FILE]
+#           [MODEL=resolution=claude-opus-5-5] [COMPARE=evals/reports/<run>/results.json]
+EVAL_ARGS = $(if $(SUITE),--suite $(SUITE)) $(if $(ONLY),--only "$(ONLY)") \
+	$(if $(PROMPT),--prompt $(PROMPT)) $(if $(MODEL),--model $(MODEL)) \
+	$(if $(COMPARE),--compare $(COMPARE))
+
+# Everything: about $0.50.
+eval:
+	uv run python -m solvestar_evals $(EVAL_ARGS)
+
+# The CI subset, capped at $0.50.
+eval-ci:
+	uv run python -m solvestar_evals --ci --max-cost 0.50 $(EVAL_ARGS)
+
+# A full run that also writes evals/baselines/full.json and ci.json (review and commit them).
+eval-baseline:
+	uv run python -m solvestar_evals --update-baseline
 
 # Deletes the gateway's cached embeddings (Redis keys emb:v1:*); the next ingest embeds every
 # chunk again.

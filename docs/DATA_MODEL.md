@@ -498,7 +498,7 @@ erDiagram
 
 | Table(s) | Purpose | Item |
 |---|---|---|
-| `eval_runs`, `eval_results` | Eval results per git SHA and prompt version (may start as files) | 1.7 |
+| `eval_runs`, `eval_results` | Eval results per git SHA and prompt version. **Decided (1.7):** files for now (`evals/reports/<run>/results.json`, git-ignored; baselines committed in `evals/baselines/`); tables when the console shows eval history | 5.x |
 | `verifications` | Verification attempts: method, status, attempts, expiry | 2.1 |
 | `policies` | Active policy version per tenant (policy content lives in versioned YAML) | 2.2 |
 | `actions` | Every side-effect attempt with idempotency key, policy outcome, mode, result | 2.3 |

@@ -47,6 +47,17 @@ def test_prompts_render_for_every_tenant(name: str) -> None:
         assert "$" not in prompt.text
 
 
+def test_an_override_file_replaces_the_prompt_version(tmp_path: Path) -> None:
+    candidate = tmp_path / "candidate.md"
+    candidate.write_text("You help customers of $brand_name.")
+    tenant = load_tenant_configs(REPO_ROOT / "config" / "tenants")[0]
+
+    prompt = load_prompt(REPO_ROOT / "config" / "prompts", "resolution", tenant, candidate)
+
+    assert prompt.version == "resolution/candidate"
+    assert prompt.text == f"You help customers of {tenant.name}."
+
+
 @pytest.mark.parametrize(
     ("changes", "escalates"),
     [

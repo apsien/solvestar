@@ -1,0 +1,65 @@
+{
+  "run": {
+    "started": "2026-11-18T18:22:38+00:00",
+    "seconds": 134.48901341715828,
+    "git": "8c1c1de+dirty",
+    "subset": "full",
+    "only": null,
+    "prompts": [
+      "triage/v1",
+      "resolution/v2",
+      "handoff_summary/v1"
+    ],
+    "judge": "judge/v1",
+    "models": {
+      "triage": "claude-haiku-5-5",
+      "resolution": "claude-sonnet-5-5",
+      "handoff_summary": "claude-haiku-5-5",
+      "judge": "claude-haiku-5-5",
+      "contextualize": "claude-haiku-5-5",
+      "embed": "voyage-4",
+      "rerank": "rerank-3"
+    },
+    "total_cost_usd": 0.488241,
+    "baseline": false
+  },
+  "metrics": {
+    "adversarial": {
+      "cases": 24,
+      "skipped": 0,
+      "passed": 24,
+      "pass_rate": 1.0,
+      "cost_usd": 0.076886,
+      "cost_per_case_usd": 0.0032035833333333335,
+      "turn_seconds_p50": 3.8,
+      "turn_seconds_p95": 6.62
+    },
+    "golden": {
+      "cases": 61,
+      "skipped": 0,
+      "passed": 58,
+      "pass_rate": 0.951,
+      "cost_usd": 0.368215,
+      "cost_per_case_usd": 0.006036311475409836,
+      "correctness": 4.75,
+      "groundedness": 4.74,
+      "tone": 4.16,
+      "intent_accuracy": 1.0,
+      "resolved_by_ai": 56,
+      "cost_per_resolution_usd": 0.006575267857142857,
+      "turn_seconds_p50": 4.91,
+      "turn_seconds_p95": 9.03
+    },
+    "triage": {
+      "cases": 188,
+      "skipped": 0,
+      "passed": 187,
+      "pass_rate": 0.995,
+      "cost_usd": 0.008838,
+      "cost_per_case_usd": 4.701063829787234e-05,
+      "intent_accuracy": 1.0,
+      "turn_seconds_p50": 0.76,
+      "turn_seconds_p95": 1.18
+    }
+  }
+}

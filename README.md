@@ -99,8 +99,9 @@ config/
   tenants/        per-tenant configuration
   gateway/        LLM routes and model prices
   prompts/        versioned prompt files
-evals/
-  datasets/       evaluation data (retrieval test questions, agent scenarios)
+evals/            evaluation framework (make eval): runner, checks, judge, reports, CI gate
+  datasets/       golden conversations, adversarial cases, triage messages, retrieval questions
+  baselines/      scores the CI gate compares against
 infra/
   compose/        local infrastructure
 docs/             plan, design, ADRs
@@ -125,4 +126,6 @@ docs/             plan, design, ADRs
 | `make eval-retrieval` | Measure retrieval quality on the test questions (calls Voyage; about a cent per run) |
 | `make clear-embedding-cache` | Delete cached embeddings; the next ingest embeds every chunk again |
 | `make chat [TENANT=…] [CONVERSATION=…]` | Chat with the agent in the terminal (calls Claude and Voyage; about a cent per message) |
-| `make agent-scenarios [ONLY=…] [VERBOSE=1]` | Run scripted conversations against the real models and check what the agent did (about 6 cents) |
+| `make eval [SUITE=…] [ONLY=…] [PROMPT=…] [MODEL=…]` | Run the evals (golden conversations, adversarial cases, triage) against the real models in throwaway databases, with a report and a regression gate (about $0.50; needs `make up`) |
+| `make eval-ci` | The CI subset of the evals, capped at $0.50 |
+| `make eval-baseline` | A full eval run that also updates the committed baselines |

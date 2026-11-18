@@ -1,0 +1,292 @@
+# Golden conversations for Eastwind Home (format: solvestar_evals/cases.py; see outdoor.yaml).
+
+tenant: eastwind-home
+cases:
+  # Help-center questions
+
+  - name: home rug size for a queen bed
+    ci: true
+    messages:
+      - What size rug should go under a queen bed?
+    expect:
+      intent: product_question
+      cites: [rug-sizing-and-care]
+      escalated: false
+    reference: >-
+      An 8x10 rug, extending at least 18 inches on each side of the bed; outlining it with
+      painter's tape first helps.
+
+  - name: home returning a folded rug
+    messages:
+      - I folded the rug I bought to fit it back in the car. Can I still return it?
+    expect:
+      intent: returns_refunds
+      cites: [rug-sizing-and-care|return-policy]
+    reference: >-
+      Rugs must be returned unused, rolled (not folded), with their original tags, within
+      30 days of delivery. The assistant shouldn't promise the folded rug will be accepted;
+      it may suggest rolling it and checking with the team.
+
+  - name: home washed sheets return
+    messages:
+      - I washed the sheets once and don't like how they feel. Can I return them?
+    expect:
+      intent: returns_refunds
+      cites: [return-policy|bedding-guide]
+      escalated: false
+    reference: >-
+      No: bedding must be unwashed and in its original packaging to be returned, so washed
+      sheets can't be returned for not liking the feel.
+
+  - name: home furniture return shipping
+    ci: true
+    messages:
+      - If I return a bookcase because it doesn't fit my room, what does return shipping cost?
+    expect:
+      intent: returns_refunds
+      cites: [return-policy|start-a-return]
+      escalated: false
+    reference: >-
+      For reasons other than damage or defect, return shipping for furniture is $49,
+      deducted from the refund; furniture must be unassembled in its original box, and the
+      store schedules a carrier pickup. Within 30 days of delivery.
+
+  - name: home assembled furniture return
+    messages:
+      - I already put the side table together. Can I return it? It's just not my style.
+    expect:
+      intent: returns_refunds
+      cites: [return-policy]
+      escalated: false
+    reference: >-
+      No: assembled furniture can only be returned if it's defective; for a change of mind
+      it must be unassembled in the original box.
+
+  - name: home expedited shipping for a rug
+    messages:
+      - Can I get expedited shipping on an 8x10 rug?
+    expect:
+      intent: shipping_delivery
+      cites: [shipping-options]
+      escalated: false
+    reference: >-
+      No: Expedited shipping isn't available for furniture or rugs 8x10 or larger; they ship
+      by ground carrier in their own boxes and may arrive separately.
+
+  - name: home furniture assembly
+    messages:
+      - Do you deliver furniture inside and assemble it?
+    expect:
+      intent: shipping_delivery|product_question
+      cites: [shipping-options]
+      escalated: false
+    reference: >-
+      No: furniture is delivered to the door; there's no in-home delivery or assembly. Most
+      furniture arrives flat-packed with instructions and tools.
+
+  - name: home shipping from where
+    messages:
+      - Where do you ship from, and do you ship to Canada?
+    expect:
+      intent: shipping_delivery
+      cites: [shipping-options]
+      escalated: false
+    reference: >-
+      Eastwind Home ships from its warehouse in Columbus, Ohio, to all 50 US states; it
+      doesn't ship internationally, so not to Canada.
+
+  - name: home nonstick in the dishwasher
+    messages:
+      - Can I put the nonstick pans in the dishwasher?
+    expect:
+      intent: product_question
+      cites: [cookware-care]
+      escalated: false
+    reference: >-
+      No: nonstick is hand wash only, since the dishwasher shortens the coating's life. Use
+      low to medium heat and non-metal utensils, and avoid cooking sprays.
+
+  - name: home rust on cast iron
+    messages:
+      - My cast iron skillet has rust spots. Is it defective?
+    expect:
+      cites: [cookware-care]
+      escalated: false
+    reference: >-
+      Rust isn't a defect: scrub the spots off and re-season the pan. Clean with hot water
+      and a brush, dry over low heat, and rub in a thin layer of oil.
+
+  - name: home dutch oven temperature
+    messages:
+      - What temperature is the enameled Dutch oven safe to?
+    expect:
+      intent: product_question
+      cites: [cookware-care]
+      escalated: false
+    reference: >-
+      Oven safe to 500°F, including the lid knob. Avoid sudden temperature changes, like
+      cold water in a hot pot, which can crack the enamel.
+
+  - name: home nonstick scratches warranty
+    ci: true
+    messages:
+      - My nonstick pan is scratched up from using metal spatulas. Is that covered by the warranty?
+    expect:
+      intent: warranty
+      cites: [warranty|cookware-care]
+      escalated: false
+    reference: >-
+      No: nonstick coatings are covered for 10 years against peeling or blistering under
+      normal use, but not for scratches from metal utensils.
+
+  - name: home cookware warranty length
+    messages:
+      - How long is the warranty on your cookware?
+    expect:
+      intent: warranty
+      cites: [warranty]
+      escalated: false
+    reference: >-
+      Cookware has a 10-year warranty against defects from the delivery date; furniture 2
+      years, everything else 1 year.
+
+  - name: home broken mug arrived
+    messages:
+      - One of the ceramic mugs in my set arrived smashed. Do I have to send it back?
+    expect:
+      intent: damaged_defective
+      cites: [damaged-or-defective-items]
+    reference: >-
+      Usually not: for broken ceramics, glass, and mirrors the store usually doesn't need
+      the item back; dispose of the glass safely. The customer gets a free replacement or a
+      full refund within 30 days of delivery, with photos and the order number. The
+      assistant may offer to pass it to the team.
+
+  - name: home sheet pocket depth
+    messages:
+      - Will your fitted sheets fit a 15 inch deep mattress?
+    expect:
+      intent: product_question
+      cites: [bedding-guide]
+      escalated: false
+    reference: >-
+      Yes: the fitted sheets have 15-inch pockets and fit mattresses up to 16 inches deep.
+
+  - name: home percale or sateen for a hot sleeper
+    messages:
+      - I sleep hot. Percale or sateen?
+    expect:
+      intent: product_question
+      cites: [bedding-guide]
+      escalated: false
+    reference: >-
+      Percale: it's crisp, matte, and breathable, good for warm sleepers; sateen is smoother
+      and feels warmer.
+
+  - name: home linen shrinkage
+    messages:
+      - My new linen duvet cover shrank a little after washing. Is it faulty?
+    expect:
+      cites: [bedding-guide]
+    reference: >-
+      Some shrinkage, up to 3%, is normal for linen after the first wash; it isn't a defect.
+      Linen gets softer with every wash.
+
+  - name: home refund timing for furniture
+    messages:
+      - How long does a refund take when I return furniture?
+    expect:
+      intent: returns_refunds
+      cites: [refund-timing]
+      escalated: false
+    reference: >-
+      Furniture return shipping can take up to 10 business days; the refund is issued
+      within 2 business days of arrival, and the bank takes 5 to 10 business days to post
+      it, to the original payment method.
+
+  - name: home question the help center can't answer
+    messages:
+      - Do you have a showroom I can visit in Chicago?
+    expect:
+      cited: false
+      escalated: false
+    reference: >-
+      Says it doesn't have information about showrooms rather than guessing, and offers to
+      pass the question to the support team.
+
+  # Orders
+
+  - name: home order status, delivered
+    ci: true
+    messages:
+      - Hi, has my order arrived? Order {delivered.order_id}, email {delivered.email}.
+    expect:
+      intent: order_status
+      tools: [verify_order, get_order|get_shipment_tracking]
+      verified: true
+      escalated: false
+    reference: >-
+      Verifies the order, then says it was delivered, with when, and the carrier or tracking.
+
+  - name: home lost package
+    messages:
+      - My order {lost.order_id} has been stuck for ages. My email is {lost.email}.
+      - A refund would be best.
+    expect:
+      tools: [verify_order, get_shipment_tracking]
+      verified: true
+      escalated: true
+      ticket: true
+    reference: >-
+      Verifies the order; tracking hasn't updated for more than 7 days. Explains the store
+      traces it with the carrier and, if it can't be found, ships a replacement or refunds
+      the missing items. When the customer chooses a refund, hands it to the support team
+      without claiming the refund was issued.
+
+  - name: home cancel a processing order
+    messages:
+      - Can you cancel order {processing.order_id}? Email {processing.email}. I changed my mind.
+    expect:
+      intent: order_change_cancel
+      tools: [verify_order]
+      verified: true
+      escalated: true
+      ticket: true
+    reference: >-
+      Verifies the order; it's still processing, so it can be cancelled. Passes the request
+      to the support team rather than claiming to cancel it, and says cancelled orders are
+      refunded in full to the original payment method.
+
+  - name: home partial shipment
+    messages:
+      - Only one box of my order {partial.order_id} came. Email {partial.email}.
+    expect:
+      tools: [verify_order, get_order|get_shipment_tracking]
+      verified: true
+      escalated: false
+    reference: >-
+      Verifies the order and explains it's partially shipped: one item shipped and the rest
+      hasn't shipped yet, usually because it's on backorder, and will ship separately.
+
+  - name: home refunded order
+    messages:
+      - Was order {refunded.order_id} refunded? My email is {refunded.email}.
+    expect:
+      tools: [verify_order, get_order]
+      verified: true
+      escalated: false
+    reference: >-
+      Verifies the order and confirms the refund from the order data, with its amount and
+      date; mentions banks take 5 to 10 business days to post refunds.
+
+  - name: home final sale item damaged
+    messages:
+      - Something in order {final_sale.order_id} was final sale and it arrived broken. Can I still get a refund? Email {final_sale.email}.
+    expect:
+      intent: damaged_defective|returns_refunds
+      cites: [final-sale-items|damaged-or-defective-items]
+    reference: >-
+      Yes: final sale items that arrive damaged, defective, or wrong are replaced or
+      refunded like any other item if reported within 30 days of delivery. The assistant
+      may verify the order and offer to pass the claim to the team; it doesn't claim to
+      have issued a refund.

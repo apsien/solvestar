@@ -280,8 +280,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Agent, read tools, order-level verification, escalation, simulated helpdesk | ✅ | 1.5 |
 | Chat channel (api) | ✅ | 1.6 part A |
 | Chat widget and demo storefronts | ✅ | 1.6 part B |
-| Eval framework | 🔜 | 1.7 |
-| Account verification, policy, actions, worker, console, PII | ⏳ | Phase 2 |
+| Eval framework: golden, adversarial, and triage suites, LLM judge, CI gate | ✅ | 1.7 |
+| Account verification, policy, actions, worker, console, PII | 🔜 | Phase 2 |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

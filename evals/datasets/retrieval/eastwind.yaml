@@ -6,7 +6,7 @@
 # center answers, which also checks tenant isolation.
 #
 # Written by hand with knowledge of the articles, so wording is deliberately everyday and
-# avoids article titles. Questions from public datasets are added in item 1.7.
+# avoids article titles.
 
 targets:
   recall_at_5: 0.90

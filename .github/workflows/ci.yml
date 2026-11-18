@@ -60,3 +60,52 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+
+  # The CI subset of the evals (make eval-ci), against the real models, capped at $0.50. Runs
+  # only when the API keys are configured as repository secrets.
+  evals:
+    runs-on: ubuntu-latest
+    needs: python
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      VOYAGE_API_KEY: ${{ secrets.VOYAGE_API_KEY }}
+      HAS_KEYS: ${{ secrets.ANTHROPIC_API_KEY != '' && secrets.VOYAGE_API_KEY != '' }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: solvestar
+          POSTGRES_PASSWORD: solvestar
+          POSTGRES_DB: solvestar
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U solvestar"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - if: env.HAS_KEYS != 'true'
+        run: echo "No API keys configured; skipping the evals."
+      - if: env.HAS_KEYS == 'true'
+        uses: actions/checkout@v4
+      - if: env.HAS_KEYS == 'true'
+        uses: astral-sh/setup-uv@v6
+      - if: env.HAS_KEYS == 'true'
+        run: uv sync --locked
+      - if: env.HAS_KEYS == 'true'
+        run: make eval-ci
+      - if: always() && env.HAS_KEYS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: evals/reports/

@@ -19,3 +19,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+
+# Eval run reports (make eval)
+evals/reports/

@@ -8,7 +8,7 @@
 | **Prepared by** | [Your Name] |
 | **Last updated** | 2026-11-16 |
 
-> **About this project.** This project implements a production-grade AI customer support solution, presented as a deployment for a fictional customer. All data sources (orders, customers, products, tickets, knowledge base) are synthetic or public datasets, accessed through integration adapters. When deployed for a real customer, these adapters connect to the customer's production systems (e.g. Shopify, Zendesk, internal order databases) with no change to the core system. Customer names, metrics, and figures in this document are illustrative.
+> **About this project.** This project implements a production-grade AI customer support solution, presented as a deployment for a fictional customer. All data sources (orders, customers, products, tickets, knowledge base) are synthetic, accessed through integration adapters. When deployed for a real customer, these adapters connect to the customer's production systems (e.g. Shopify, Zendesk, internal order databases) with no change to the core system. Customer names, metrics, and figures in this document are illustrative.
 
 ---
 
@@ -449,11 +449,8 @@ Details and rationale are in the design document and ADRs.
 | Infrastructure | AWS (ECS Fargate, RDS, ElastiCache, SES, ALB), Terraform with environment profiles |
 | PII detection | Microsoft Presidio + pattern checks |
 
-## Appendix C: Data Sources (Synthetic / Public)
+## Appendix C: Data Sources
 
-| Source | Use | License check |
-|---|---|---|
-| ABCD (Action-Based Conversations Dataset) | Conversations with policies and labeled agent actions; shadow-mode baseline | Pending |
-| Bitext customer support dataset | Intent coverage, triage evaluation | Pending |
-| Customer Support on Twitter | Real-world, messy customer language for robustness tests | Pending |
-| Generated synthetic data | Orders, customers, products, KB articles, adversarial tickets | N/A |
+| Source | Use |
+|---|---|
+| Generated synthetic data | Orders, customers, products, KB articles, eval conversations and messages, adversarial cases |

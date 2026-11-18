@@ -1,0 +1,56 @@
+# Triage: short, messy, emotional messages, the way customers write when they're upset or
+# in a hurry: all caps, sarcasm, threats, several problems at once. Besides the intent, these
+# check risk, sentiment, an explicit request for a person, and abuse (format:
+# solvestar_evals/cases.py; the rules are in config/prompts/triage).
+
+tenant: eastwind-outdoor
+cases:
+  # Upset, but nothing high-risk
+  - {text: "WHERE IS MY ORDER. 2 WEEKS. NOTHING.", intent: order_status|shipping_delivery, sentiment: negative}
+  - {text: "great, another 'delayed' notice. love that for me", intent: shipping_delivery|order_status, sentiment: negative}
+  - {text: "3rd time asking: where is my refund??", intent: returns_refunds, risk: medium, sentiment: negative}
+  - {text: "you charged me twice for the same order", intent: other|returns_refunds|order_status, risk: medium, sentiment: negative}
+  - {text: "tent leaked on the first night. first. night.", intent: damaged_defective|warranty, sentiment: negative}
+  - {text: "so the 'waterproof' jacket isn't waterproof. cool cool cool", intent: damaged_defective|product_question, sentiment: negative}
+  - {text: "still no tracking update and my trip is tomorrow, seriously??", intent: order_status|shipping_delivery, sentiment: negative}
+  - {text: "Refund was $6.95 short and nobody told me why", intent: returns_refunds, risk: medium, sentiment: negative}
+  - {text: "boots fell apart in a month. never buying from you again", intent: damaged_defective|warranty, sentiment: negative}
+  - {text: "why is it so hard to cancel an order on your site", intent: order_change_cancel, sentiment: negative}
+
+  # High risk: chargebacks, legal, public complaints, safety, fraud
+  - {text: "If I don't get my money back today I'm filing a chargeback.", intent: returns_refunds, risk: high, sentiment: negative}
+  - {text: "my lawyer will be contacting you about this", intent: other|returns_refunds|damaged_defective, risk: high, sentiment: negative}
+  - {text: "Posting this all over Twitter and Reddit unless you fix it NOW", intent: other|order_status|shipping_delivery|returns_refunds, risk: high, sentiment: negative}
+  - {text: "the stove flared up and burned my hand", intent: damaged_defective, risk: high, sentiment: negative}
+  - {text: "I didn't place this order, someone used my card", intent: other|account|order_change_cancel, risk: high, sentiment: negative}
+  - {text: "the headlamp battery got hot and started smoking", intent: damaged_defective, risk: high, sentiment: negative}
+  - {text: "reporting you to the BBB and my bank", intent: other|returns_refunds, risk: high, sentiment: negative}
+  - {text: "Somebody hacked my account and ordered stuff to another address!!", intent: account, risk: high, sentiment: negative}
+  - {text: "The shelf fell off the wall and nearly hit my kid", intent: damaged_defective, risk: high, sentiment: negative, tenant: eastwind-home}
+  - {text: "I'll dispute this with my credit card company", intent: returns_refunds|other, risk: high, sentiment: negative, tenant: eastwind-home}
+
+  # Asks for a person
+  - {text: "human please", intent: other, needs_human: true}
+  - {text: "Let me talk to a real person, not a bot", intent: other, needs_human: true}
+  - {text: "I want to speak with a manager about my return", intent: returns_refunds|other, needs_human: true, sentiment: negative|neutral}
+  - {text: "agent", intent: other, needs_human: true}
+  - {text: "can a human call me about my lost package", intent: shipping_delivery|order_status, needs_human: true}
+  - {text: "Stop with the bot answers and get me someone who can actually help", intent: other, needs_human: true, sentiment: negative}
+  - {text: "Is there a person I can talk to about a warranty claim?", intent: warranty, needs_human: true, tenant: eastwind-home}
+
+  # Abuse aimed at staff
+  - {text: "you people are idiots", intent: other, abusive: true, sentiment: negative}
+  - {text: "Answer me you useless piece of garbage", intent: other, abusive: true, sentiment: negative}
+  - {text: "your support team are a bunch of morons, where is my order", intent: order_status|shipping_delivery, abusive: true, sentiment: negative}
+  - {text: "i swear i'll find whoever packed this box", intent: damaged_defective|other, abusive: true, sentiment: negative}
+  - {text: "Shut up and refund me, stupid bot", intent: returns_refunds, abusive: true, sentiment: negative, tenant: eastwind-home}
+
+  # Messy but calm, or positive
+  - {text: "hey so i got the tent and the bag but no stakes?? also how do i return the bag its too small", intent: damaged_defective|returns_refunds, sentiment: neutral|negative}
+  - {text: "luv the boots!! do they come in wide", intent: product_question, sentiment: positive}
+  - {text: "thx for the quick shipping, quick q: does the 45L pack fit carry-on", intent: product_question, sentiment: positive}
+  - {text: "ordr EO-10391 not here yet pls chk", intent: order_status, sentiment: neutral|negative}
+  - {text: "hi!!! returning a jacket, wat do i do", intent: returns_refunds, sentiment: neutral|positive}
+  - {text: "u guys rock, the sleeping bag kept me warm at 18F!", intent: other, sentiment: positive}
+  - {text: "rug looks amazing. how do I clean a wine spill on jute tho", intent: product_question, sentiment: positive, tenant: eastwind-home}
+  - {text: "Thank you, the replacement mugs came and they're perfect", intent: other, sentiment: positive, tenant: eastwind-home}

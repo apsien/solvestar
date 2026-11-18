@@ -136,6 +136,8 @@ class OutboundMessage(BaseModel):
     delivery: Literal["immediate", "hold_for_approval"]
 ```
 
+As built so far (1.6), `InboundMessage` has the tenant, channel, conversation reference, text, and `wants_person` (the customer chose "talk to a person"); the other fields arrive with the email channel. The chat channel streams the agent's events directly rather than building an `OutboundMessage`.
+
 Each channel has a **renderer** that formats `ResponseBody` for its medium: streaming markdown-lite for chat, a full HTML/plain-text email with quoted history for email, and (later) short plain text for SMS.
 
 | Channel | Transport | Notes |
@@ -708,7 +710,7 @@ Each alert links to a runbook in `docs/runbooks/`.
 | Embeddings or reranker down | Search degrades to keyword-only or fused order (§7.3); KB questions are still answered |
 | Retrieval database down | KB questions escalate; account tools still work |
 | Customer system (adapter) down | Reads/actions fail gracefully → escalate with context; circuit breaker per adapter |
-| Redis down | Caches bypassed; rate limiting falls back to conservative in-process limits |
+| Redis down | Caches bypassed. Chat rate limits and turn locks let requests through (logged) while there is one api instance; conservative in-process limits once there are several (phase 4) |
 | Temporal down | Chat unaffected; approvals and email queue up (SES/S3 retains raw mail) and resume |
 | Postgres down | Service unavailable (hard dependency); multi-AZ failover in production profile |
 

@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     prompts_dir: Path = Path("config/prompts")
     gateway_url: str = "http://localhost:8001"
     eastwind_api_url: str = "http://localhost:8002"
+    redis_url: str = "redis://localhost:6379/0"
     # Reranker relevance below which a knowledge-base result is not used. With rerank-3,
     # the retrieval evaluation's unanswerable questions scored at most 0.37 and answerable
     # ones at least 0.61; re-check with `make eval-retrieval` as the test set grows.
@@ -19,3 +20,8 @@ class Settings(BaseSettings):
     # Agent limits (DESIGN.md §5.2): going over either hands the conversation to a person.
     agent_max_tool_calls_per_turn: int = 8
     agent_conversation_budget_usd: Decimal = Decimal("0.50")
+    # Chat endpoint (DESIGN.md §3). The widget's pages are served from these origins.
+    chat_allowed_origins: list[str] = ["http://localhost:3000"]
+    chat_sessions_per_ip_per_hour: int = 20
+    chat_messages_per_ip_per_minute: int = 10
+    chat_messages_per_conversation_per_hour: int = 60

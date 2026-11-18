@@ -33,7 +33,7 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 1 | 3. LLM gateway | Done |
 | 1 | 4. Knowledge base and retrieval (RAG) | Done |
 | 1 | 5. Agent: triage, resolution loop, read-only tools, escalation | Done |
-| 1 | 6. Chat channel and chat widget | Next |
+| 1 | 6. Chat channel and chat widget | In progress (part A) |
 | 1 | 7. Evaluation framework | Planned |
 | 2 | Verification, policy engine, actions, workflows, tenancy, console, PII | Planned |
 | 3 | Email channel | Planned |
@@ -447,7 +447,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 
 Built in two parts, each on its own branch and merged separately:
 - **Part A** (`feat/agent-core`, merged 2026-11-17, `5095988`): triage, the resolution loop, the knowledge-base and escalation tools, prompts, persistence, escalation without a ticket, and `make chat`.
-- **Part B** (`feat/agent-orders`): order verification and order tools, the simulated helpdesk and tickets on escalation, and scripted scenarios against the real models (`make agent-scenarios`).
+- **Part B** (`feat/agent-orders`, merged 2026-11-18, `5bc85d2`): order verification and order tools, the simulated helpdesk and tickets on escalation, and scripted scenarios against the real models (`make agent-scenarios`).
 
 **Moved to later items** (decided when 1.5 was planned):
 - `list_recent_orders` → 2.1. It only helps a customer without an order number, who first needs account-level verification; at order level it would show every order to anyone holding one receipt.
@@ -472,7 +472,7 @@ Built in two parts, each on its own branch and merged separately:
 - `make chat [TENANT=…] [CONVERSATION=…]`: a terminal chat showing triage, tool calls, the streamed answer, citations, and escalations.
 - Tests: 30 new, none calling a real API. A scripted fake gateway streams model replies the way the real gateway does; searches run against the real help-center articles. They cover the answer path and everything recorded, the append-only transcript and fixed prompt prefix, parallel tool calls, invalid tool input, link filtering, each escalation path (triage, the model, limits, budget, stop reasons, model unavailable, repeated tool errors), and the streaming client.
 
-**Delivered, part B** (`feat/agent-orders`):
+**Delivered, part B** (`feat/agent-orders`, merged 2026-11-18, `5bc85d2`):
 - Order tools, each checked in code:
   - `verify_order(order_id, email)`: looks up the order and its customer through the commerce adapter and compares the email (case and spaces ignored). On a match, records an `order_verifications` row for this conversation and order, identifies the customer (`customers_ref`, linked to the conversation), and audits `verification.succeeded`. On no match, or no such order, the model gets the same answer either way, and `verification.failed` is audited with the order number only. The third failure in a conversation hands it to the support team.
   - `get_order(order_id)` and `get_shipment_tracking(order_id)`: only for an order verified in this conversation; otherwise the model gets an error telling it to verify first. Results are minimal: status, items, totals, city and state, shipments, refunds; tracking adds the carrier, tracking number, recent events, and days since the last update (so the model needn't do date arithmetic for the lost-package rule). No name, email, phone, or street address.
@@ -568,7 +568,7 @@ Built in two parts, each on its own branch and merged separately:
 
 **Decisions and deviations (part B):**
 - **Verification is stored per conversation and order** (`order_verifications`), as FLOWS.md open point 2 proposed. `customers_ref.verification_state` records the highest level the customer has reached, but tools never rely on it, so proof never carries over to a new conversation.
-- **The failure count comes from the audit trail** (`verification.failed` events for the conversation) rather than a counter column; three failures per conversation. Rate limits across conversations (per IP, per order) arrive with the chat endpoint (1.6) and account verification (2.1).
+- **The failure count comes from the audit trail** (`verification.failed` events for the conversation) rather than a counter column; three failures per conversation. Limits across conversations arrived with the chat endpoint (1.6, part A): per order in the agent, and per IP through the chat endpoint's session and message limits.
 - **Asking for an email at handoff:** a chat customer who never verified an order has no email on file, so the handoff message asks for one; the reply reaches the ticket as a comment. Verified customers are told the team will reply by email.
 - **Ticket creation is retried on the next message**, not in the background: durable retries need the worker (2.4). The idempotency key (`solvestar-<conversation id>`) means a retry never creates a second ticket.
 - **The scenario runner reads the simulated store's database** to pick real orders. Test tooling only; SolveStar itself reaches Eastwind data only through the API.
@@ -584,16 +584,119 @@ Built in two parts, each on its own branch and merged separately:
 - **Conversation persistence lives in the agent package** (`agent/store.py`) for now, the only code that uses it; it moves to its own `conversations` module when the chat channel (1.6) needs it too.
 - **Tool results are not stored in `ai_decisions`:** the transcript in `agent_messages` holds every tool call and result in order; `ai_decisions` stays one row per model call.
 
-### 1.6 Chat channel and chat widget: Planned
+### 1.6 Chat channel and chat widget: In progress
 
 **Scope:** DESIGN.md §3, §4.1, ADR-012.
 - Normalized channel envelope; chat endpoint (`POST /chat/messages`) with streaming replies over Server-Sent Events.
 - Tenant resolved from the widget key.
 - `apps/web` (Next.js, shadcn/ui, Tailwind): embeddable chat widget with streaming, cited help articles, AI disclosure, and "talk to a person"; a demo storefront page per brand.
 
+Built in two parts, each on its own branch and merged separately:
+- **Part A** (`feat/chat-endpoint`): the envelope, the chat endpoints, widget keys, rate limits, duplicate and concurrent sends, and "talk to a person" in the agent.
+- **Part B** (`feat/chat-widget`): `apps/web` with the widget, its loader script, the demo storefronts, and Playwright tests.
+
 **Acceptance criteria:**
-- End-to-end conversations work in the browser for both brands, with streaming and citations.
-- Playwright tests cover the main chat flows.
+- End-to-end conversations work in the browser for both brands, with streaming and citations. (Part A: the same conversations work over the endpoint ✅; the browser follows in part B.)
+- Playwright tests cover the main chat flows. (Part B.)
+
+**Delivered, part A** (`feat/chat-endpoint`):
+- Channel envelope: `InboundMessage` in `solvestar_domain.channels` (tenant, channel, conversation reference, text, and `wants_person`). `Agent.handle_message` now takes one; the terminal chat and the scenario runner build one too. Sender identity, attachments, and channel metadata arrive with email (phase 3).
+- Chat endpoints (`solvestar_api.chat`), served by `make run-api`:
+  - `POST /chat/sessions` starts a conversation and returns a random reference (`chat_` plus 128 random bits), the brand name, and the AI disclosure.
+  - `POST /chat/messages` (`conversation`, `text`, optional `action: "talk_to_person"`, optional `client_message_id`) streams the reply as SSE: `delta`, `status` ("Searching the help center…"), `escalated`, `done` (the reply as recorded, with only help-center links, plus cited articles with titles), and `error`. Keepalive comments every 15 seconds.
+  - `GET /chat/conversations/<ref>/messages` returns the customer and assistant messages and whether the conversation is with the team, for a reloaded page.
+  - Nothing internal reaches the browser: no triage, tool names or inputs, handoff reasons, or costs.
+- Tenant from the widget key: `chat.widget_key` in each `tenant.yaml` (public, like a publishable key; duplicate keys are rejected at load). Every request sends it in `X-Widget-Key`; a conversation is only reachable with its own store's key.
+- Protection:
+  - Rate limits in Redis (fixed windows): new conversations per IP (20 an hour), messages per IP (10 a minute), messages per conversation (60 an hour); `429` when exceeded. Settings `chat_*`.
+  - One turn at a time per conversation (a Redis lock); a message sent mid-reply gets `409`.
+  - Duplicate sends: a repeated `client_message_id` gets `409` instead of a second reply (FLOWS.md open point 6). An id is marked only once its turn starts, so a rejected message can be resent.
+  - Messages up to 2,000 characters; empty ones are rejected (`422`).
+  - CORS for the web app's origins (`chat_allowed_origins`, default `http://localhost:3000`).
+- A turn runs as its own task, so a browser that disconnects mid-reply does not cut it short: the reply is recorded and the history endpoint returns it. The api waits for running turns at shutdown.
+- Agent:
+  - "Talk to a person" hands over in code: no triage or resolution call, only the handoff summary, and a ticket as usual.
+  - Order verification is also limited per order across conversations: after 5 failures within 24 hours, the order is locked (even with the right email) and the conversation goes to the team. Previously a new chat meant three new guesses.
+- CI starts Redis alongside Postgres.
+
+**Live run** (throwaway copies of both databases, since dropped; about 3.5 cents):
+- A help-center question streamed its first words after 2.8 seconds (triage, then the resolution call) and finished at 4 seconds; `done` had the return-policy article with its title.
+- A message sent during a reply got `409`; the history endpoint returned both messages; a CORS preflight from `http://localhost:3000` was allowed and one from another origin refused.
+- An order question with a real order number and email: `status` events "Checking your order details…", "Looking up your order…", "Checking the tracking…", then the carrier, tracking number, and estimated delivery.
+- "Talk to a person": `escalated`, the handoff message asking for an email, a ticket in the simulated helpdesk; the email that followed was added to the ticket.
+- Disconnecting after the first event: the reply was still recorded and returned by the history endpoint.
+
+**How to test (part A):**
+
+1. Automated checks: `make check` (expect all passed, 3 skipped). The chat tests use the local Redis (`make up`).
+2. Start the gateway, the Eastwind API, and the api (each in its own terminal): `make run-gateway`, `make run-eastwind`, `make run-api`. The knowledge base must be ingested (`make kb-ingest`).
+3. Start a conversation and send a message (each message costs about a cent):
+   ```bash
+   KEY=$(awk '/widget_key/ {print $2}' config/tenants/eastwind-outdoor/tenant.yaml)
+   REF=$(curl -s -X POST localhost:8000/chat/sessions -H "X-Widget-Key: $KEY" | python3 -c 'import sys, json; print(json.load(sys.stdin)["conversation"])')
+   echo $REF
+   curl -N -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY" -H 'Content-Type: application/json' \
+     -d "{\"conversation\": \"$REF\", \"text\": \"Can I return a tent I used once?\"}"
+   ```
+   Expect `status`, then `delta` events as the reply is written, then `done` with the citations.
+4. Try:
+   - The history: `curl -s localhost:8000/chat/conversations/$REF/messages -H "X-Widget-Key: $KEY"`.
+   - An order, in a new conversation. Pick the latest shipped order and its customer's email from the simulated store (`eastwind_commerce`), start a conversation, and ask about it:
+     ```bash
+     read ORDER EMAIL <<< $(docker compose -f infra/compose/docker-compose.yml exec -T postgres psql -U solvestar -d eastwind_commerce -At -F ' ' \
+       -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'shipped' order by o.placed_at desc limit 1")
+     echo "$ORDER $EMAIL"
+     REF=$(curl -s -X POST localhost:8000/chat/sessions -H "X-Widget-Key: $KEY" | python3 -c 'import sys, json; print(json.load(sys.stdin)["conversation"])')
+     curl -N -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY" -H 'Content-Type: application/json' \
+       -d "{\"conversation\": \"$REF\", \"text\": \"Where is my order $ORDER? My email is $EMAIL\"}"
+     ```
+     Expect `status` events "Checking your order details…", "Looking up your order…", and "Checking the tracking…", then the order's status with the carrier, tracking number, and estimated delivery. With a different email in a new conversation, expect "don't match our records" and no order details.
+   - "Talk to a person", in a new conversation. Send the action the widget's button sends (no text needed), then an email address:
+     ```bash
+     REF=$(curl -s -X POST localhost:8000/chat/sessions -H "X-Widget-Key: $KEY" | python3 -c 'import sys, json; print(json.load(sys.stdin)["conversation"])')
+     curl -N -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY" -H 'Content-Type: application/json' \
+       -d "{\"conversation\": \"$REF\", \"action\": \"talk_to_person\"}"
+     curl -N -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY" -H 'Content-Type: application/json' \
+       -d "{\"conversation\": \"$REF\", \"text\": \"It's jordan.lee@example.com\"}"
+     ```
+     Expect an `escalated` event and the handoff message asking for an email address; the conversation records "I'd like to talk to a person." as the customer's message. The second message gets only "Thanks, I've added your message for our support team." To see the ticket in the simulated helpdesk, with the summary, the transcript, the tags, and the email as a comment:
+     ```bash
+     TICKET=$(docker compose -f infra/compose/docker-compose.yml exec -T postgres psql -U solvestar -d solvestar -At \
+       -c "select helpdesk_ticket_id from conversations where external_ref = '$REF'")
+     curl -s localhost:8002/stores/outdoor/helpdesk/tickets/$TICKET | python3 -m json.tool
+     ```
+   - The same `client_message_id` twice, in a new conversation. Run the commands one after the other, so the second is sent once the first reply has finished (`curl -N` waits for the stream to end):
+     ```bash
+     REF=$(curl -s -X POST localhost:8000/chat/sessions -H "X-Widget-Key: $KEY" | python3 -c 'import sys, json; print(json.load(sys.stdin)["conversation"])')
+     curl -N -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY" -H 'Content-Type: application/json' \
+       -d "{\"conversation\": \"$REF\", \"text\": \"Hi\", \"client_message_id\": \"m1\"}"
+     curl -s -w "\n%{http_code}\n" -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY" -H 'Content-Type: application/json' \
+       -d "{\"conversation\": \"$REF\", \"text\": \"Hi\", \"client_message_id\": \"m1\"}"
+     ```
+     Expect a normal reply to the first, and `{"detail":"Duplicate message"}` with `409` for the second, at once and with no model call; the history has one "Hi". The same text with `"client_message_id": "m2"` gets a reply. (`-w "\n%{http_code}\n"` prints the HTTP status after the body.)
+   - The home store's key with an outdoor conversation (`$REF` from above). No model calls:
+     ```bash
+     KEY_HOME=$(awk '/widget_key/ {print $2}' config/tenants/eastwind-home/tenant.yaml)
+     curl -s -w "\n%{http_code}\n" -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY_HOME" -H 'Content-Type: application/json' \
+       -d "{\"conversation\": \"$REF\", \"text\": \"Hi\"}"
+     curl -s -w "\n%{http_code}\n" localhost:8000/chat/conversations/$REF/messages -H "X-Widget-Key: $KEY_HOME"
+     ```
+     Expect `{"detail":"Unknown conversation"}` with `404` for both; the same calls with `$KEY` work. "Unknown" rather than "forbidden", so a response does not reveal that the conversation exists in another store.
+
+**Decisions and deviations (part A):**
+- **The conversation reference is issued by the server,** not generated by the widget as FLOWS.md F1 drew it: a reference chosen by the client could be guessed or reused, and holding the reference is what gives access to the conversation, including its verified orders.
+- **History instead of resuming a stream:** ADR-012 allows resuming from the last event id "where possible". Replies are short and the turn completes regardless, so the widget reloads the conversation from the history endpoint instead; no event ids are stored.
+- **The streamed text is provisional:** links are filtered once the reply is complete (1.5), so `done` carries the reply as recorded, and the widget replaces the streamed text with it. Part B shows links only from `done`, so a made-up link is never clickable.
+- **Redis down: the limits and locks let requests through** (logged), rather than the conservative in-process limits DESIGN.md §19.1 proposes: one api process runs locally, and in-process limits matter only with several instances (phase 4).
+- **Per-tenant rate limits** (FLOWS.md F1) move to 2.5 with the other per-tenant budgets and limits; part A limits per IP and per conversation.
+- **"Talk to a person" skips triage,** so its ticket has no intent tag; the handoff summary still describes the conversation.
+- **Time to first words** is about 2.8 seconds against the Project Plan's target (p95 under 1.5 seconds), because triage runs before the resolution call. Measuring and fixing it (for example, starting the resolution call while triage runs) belongs to 4.5, load and latency testing.
+
+**Flagged for later phases:**
+- Human replies appearing in the widget: 2.6 (agent console), over a separate SSE subscription (ADR-012).
+- Signed-in customers in the widget: 2.1. PII masking of inbound text: 2.7.
+- Per-tenant widget theming beyond the brand name: 2.5. Allowed embedding origins per tenant (`frame-ancestors`): part B.
+- The api and web app in Docker Compose and on AWS: phase 4.
 
 ### 1.7 Evaluation framework: Planned
 

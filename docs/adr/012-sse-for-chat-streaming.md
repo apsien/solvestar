@@ -9,6 +9,8 @@ Chat replies must stream token by token so the first words appear in under ~1.5 
 ## Decision
 Use **HTTP POST** to send a message and **Server-Sent Events (SSE)** to stream the response. Reconnection resumes from the last event id where possible.
 
+**As built (1.6):** reconnection does not resume the stream. A turn runs to the end even if the browser disconnects, and the widget reloads the conversation from `GET /chat/conversations/<ref>/messages`; no event ids are stored.
+
 ## Alternatives considered
 - **WebSockets:** bidirectional and flexible, but requires upgrade handling through proxies and load balancers, sticky connections, and custom reconnection logic. Our traffic is request/response with a streamed reply; we don't need server-initiated messages outside a turn (except for approvals and human replies, which can use a separate SSE subscription).
 - **Long polling:** simple, but higher latency and more requests.

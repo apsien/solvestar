@@ -21,6 +21,7 @@ from agent_fakes import (
     ScriptedGateway,
     answer,
     calls,
+    make_order,
     text,
     thinking,
     tool_use,
@@ -36,6 +37,7 @@ from solvestar_api.agent.agent import (
     ASK_FOR_EMAIL,
     ESCALATED_REPLY,
     HANDOFF_REPLY,
+    ORDER_LOCKED,
     Agent,
     AgentEvent,
     Escalated,
@@ -57,6 +59,7 @@ from solvestar_db.models import (
     Message,
     OrderVerification,
 )
+from solvestar_domain.channels import InboundMessage
 
 pytestmark = pytest.mark.anyio
 
@@ -122,7 +125,8 @@ def _agent(
 
 
 async def _turn(agent: Agent, ref: str, message: str) -> list[AgentEvent]:
-    return [event async for event in agent.handle_message(TENANT, "chat", ref, message)]
+    inbound = InboundMessage(tenant_id=TENANT, channel="chat", conversation_ref=ref, text=message)
+    return [event async for event in agent.handle_message(inbound)]
 
 
 def _done(events: list[AgentEvent]) -> TurnDone:
@@ -303,6 +307,27 @@ async def test_customer_asking_for_a_person_is_handed_over_by_triage(engine: Asy
     later = _done(await _turn(agent, ref, "Hello?"))
     assert later.text == ESCALATED_REPLY
     assert gateway.routes() == ["triage", "handoff_summary"]
+
+
+async def test_talk_to_person_hands_over_without_asking_a_model(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway()
+    systems = FakeSystems()
+    agent = _agent(engine, gateway, systems)
+    inbound = InboundMessage(
+        tenant_id=TENANT,
+        channel="chat",
+        conversation_ref=_ref(),
+        text="I'd like to talk to a person.",
+        wants_person=True,
+    )
+
+    done = _done([event async for event in agent.handle_message(inbound)])
+
+    assert done.escalated and done.text == UNVERIFIED_HANDOFF
+    assert gateway.routes() == ["handoff_summary"]  # no triage, no resolution
+    audit = await _rows(engine, AuditEvent, done.conversation_id)
+    assert audit[0].details["reason"] == "The customer asked for a person."
+    assert len(systems.helpdesk_system.tickets) == 1
 
 
 async def test_model_hands_over_with_its_own_summary(engine: AsyncEngine) -> None:
@@ -503,6 +528,33 @@ async def test_third_failed_verification_hands_over(engine: AsyncEngine) -> None
     assert done.escalated
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert audit[-2].details["reason"] == "Repeated failed order verification."
+
+
+async def test_repeated_failures_for_one_order_lock_it_across_conversations(
+    engine: AsyncEngine,
+) -> None:
+    order_id = "EO-200001"  # its own order, so other tests' failures don't count
+    commerce = FakeCommerce(orders={order_id: make_order().model_copy(update={"id": order_id})})
+    guesses = [calls(_verify(f"guess{i}@example.com", order_id, f"t{i}")) for i in range(5)]
+    gateway = ScriptedGateway(
+        replies=[
+            *guesses[:3],
+            *guesses[3:],
+            answer("Those don't match."),
+            calls(_verify(CUSTOMER_EMAIL, order_id)),  # even the right email
+        ]
+    )
+    agent = _agent(engine, gateway, FakeSystems(commerce_system=commerce))
+
+    await _turn(agent, _ref(), "Where is EO-200001?")  # three failures: handed over
+    await _turn(agent, _ref(), "Where is EO-200001?")  # two more, in a new conversation
+    events = await _turn(agent, _ref(), "Where is EO-200001?")  # locked, for 24 hours
+
+    done = _done(events)
+    assert ToolFinished("verify_order", False, "locked") in events
+    assert done.escalated
+    audit = await _rows(engine, AuditEvent, done.conversation_id)
+    assert audit[0].details["reason"] == ORDER_LOCKED
 
 
 async def test_verification_does_not_carry_over_to_another_conversation(

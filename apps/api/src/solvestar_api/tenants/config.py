@@ -27,6 +27,14 @@ class HelpdeskConfig(BaseModel):
     store: str
 
 
+class ChatConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Public, like a publishable API key: it is in the store's web pages. It identifies
+    # the tenant to the chat endpoint and grants nothing beyond chatting.
+    widget_key: str
+
+
 class BrandConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -42,6 +50,7 @@ class TenantConfig(BaseModel):
     commerce: CommerceConfig
     help_center: HelpCenterConfig | None = None  # source of the knowledge base
     helpdesk: HelpdeskConfig | None = None  # where escalations become tickets
+    chat: ChatConfig | None = None  # the chat widget; no widget without it
     brand: BrandConfig | None = None
 
 
@@ -52,4 +61,7 @@ def load_tenant_configs(tenants_dir: Path) -> list[TenantConfig]:
         if config.id != path.parent.name:
             raise ValueError(f"{path}: id {config.id!r} does not match its directory name")
         configs.append(config)
+    widget_keys = [config.chat.widget_key for config in configs if config.chat]
+    if len(widget_keys) != len(set(widget_keys)):
+        raise ValueError("Two tenants have the same chat widget_key")
     return configs

@@ -5,7 +5,7 @@ Tool results are minimal: what an order-status conversation needs, and nothing t
 identifies or locates the customer (no name, email, phone, or street address).
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Protocol
 
@@ -13,6 +13,10 @@ from solvestar_domain.models import Money, Order
 from solvestar_domain.ports import CustomerService, HelpdeskService, OrderService
 
 MAX_VERIFICATION_FAILURES = 3  # per conversation; then the conversation goes to a person
+# Per order, across conversations and customers, within the window: limits guessing an
+# order's email by starting new chats.
+MAX_ORDER_VERIFICATION_FAILURES = 5
+ORDER_VERIFICATION_WINDOW = timedelta(hours=24)
 TRACKING_EVENTS_SHOWN = 5
 
 NOT_VERIFIED = (

@@ -35,6 +35,7 @@ from solvestar_api.agent.agent import (
 )
 from solvestar_api.services import Services, build_services
 from solvestar_db.models import AIDecision, Conversation
+from solvestar_domain.channels import InboundMessage
 
 DEFAULT_DATASET = Path("evals/datasets/agent/eastwind.yaml")
 EASTWIND_DATABASE_URL = os.environ.get(
@@ -123,7 +124,13 @@ async def run(agent: Agent, scenario: Scenario, facts: dict[str, str]) -> Outcom
     ref = f"scenario-{uuid.uuid4().hex[:8]}"
     for message in scenario.messages:
         reply: list[str] = []
-        async for event in agent.handle_message(scenario.tenant, "chat", ref, fill(message, facts)):
+        inbound = InboundMessage(
+            tenant_id=scenario.tenant,
+            channel="chat",
+            conversation_ref=ref,
+            text=fill(message, facts),
+        )
+        async for event in agent.handle_message(inbound):
             match event:
                 case ToolCalled(name=name):
                     outcome.tools.append(name)

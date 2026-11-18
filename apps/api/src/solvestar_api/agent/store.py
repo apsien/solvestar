@@ -7,6 +7,7 @@ Messages and transcripts are stored as written until PII masking arrives (item 2
 
 import hashlib
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -53,6 +54,15 @@ class AgentStore:
                 )
                 session.add(conversation)
         return conversation
+
+    async def find(self, tenant_id: str, channel: str, external_ref: str) -> Conversation | None:
+        query = select(Conversation).where(
+            Conversation.tenant_id == tenant_id,
+            Conversation.channel == channel,
+            Conversation.external_ref == external_ref,
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
 
     async def get(self, conversation_id: uuid.UUID) -> Conversation:
         async with self._sessions() as session:
@@ -205,6 +215,19 @@ class AgentStore:
         async with self._sessions() as session:
             return await session.scalar(query) or 0
 
+    async def order_verification_failures(
+        self, tenant_id: str, order_id: str, window: timedelta
+    ) -> int:
+        """Failed verifications of this order in any conversation within the window."""
+        query = select(func.count()).where(
+            AuditEvent.tenant_id == tenant_id,
+            AuditEvent.event == "verification.failed",
+            AuditEvent.details["order_id"].astext == order_id,
+            AuditEvent.created_at >= datetime.now(UTC) - window,
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query) or 0
+
     async def record_verification(
         self, conversation: Conversation, order_id: str, customer_id: str, email: str
     ) -> None:
@@ -294,6 +317,20 @@ class AgentStore:
         )
         async with self._sessions() as session:
             return set(await session.scalars(query))
+
+    async def article_titles(self, tenant_id: str, urls: list[str]) -> dict[str, str]:
+        """Titles of these articles in the tenant's active knowledge base, by URL."""
+        query = (
+            select(KBDocument.url, KBDocument.title)
+            .join(KBVersion, KBVersion.id == KBDocument.kb_version_id)
+            .where(
+                KBVersion.tenant_id == tenant_id,
+                KBVersion.status == "active",
+                KBDocument.url.in_(urls),
+            )
+        )
+        async with self._sessions() as session:
+            return {url: title for url, title in await session.execute(query)}
 
 
 def _audit(

@@ -133,7 +133,7 @@ flowchart LR
 
 | Service | Responsibility | Status |
 |---|---|---|
-| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoint 1.6 |
+| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoints with SSE (1.6 part A) |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); budgets 2.5 |
 | `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ⏳ 2.4 |
 | `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ⏳ 1.6 (widget), 2.6 (console) |
@@ -175,7 +175,7 @@ Modules with enforced boundaries (DESIGN.md §2.2). Arrows show which module cal
 ```mermaid
 flowchart TB
     subgraph api
-        CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>⏳ 1.6 / 3.1]
+        CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>✅ chat 1.6 · ⏳ email 3.1]
         PR[privacy<br/>PII detection, masking<br/>⏳ 2.7]
         CV[conversations<br/>state machine, persistence<br/>✅ 1.5, inside agent]
         RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
@@ -244,7 +244,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 
 | # | From → To | Protocol | Sync / async | Auth | Timeout and retries | On failure | Status |
 |---|---|---|---|---|---|---|---|
-| 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE | Sync, streaming | Widget key identifies tenant; per-IP and per-tenant rate limits | Client reconnects SSE; duplicate sends ignored by client message id ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ⏳ 1.6 |
+| 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE | Sync, streaming | Widget key identifies tenant; per-IP and per-conversation rate limits (per tenant in 2.5) | Widget reloads the conversation from the history endpoint; a repeated client message id gets 409 ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ✅ api side (1.6 part A); widget 1.6 part B |
 | 2 | SES → api | SNS-signed webhook; raw mail in S3 | Async | SNS signature check | SNS redelivers; dedup by `Message-ID` | Mail retained in S3; processed when api recovers | ⏳ 3.1 |
 | 3 | web (console) → api | HTTPS JSON | Sync | OIDC token, role checks | Standard | Error shown to staff | ⏳ 2.6 |
 | 4 | api, worker → gateway | HTTPS JSON; SSE for streaming | Sync | None yet (localhost only); service credential in 2.5 / 4.4 | Per-attempt and time-to-first-token timeouts, set per route | `unavailable` (503) → escalate; `refused` and `max_tokens` outcomes handled by the caller | ✅ 1.3 |
@@ -254,7 +254,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4); writes ⏳ 2.3 |
 | 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ✅ 1.5 (simulated; retried on the next message); durable retry ⏳ 2.4 |
 | 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
-| 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); conservative in-process rate limits | ✅ gateway embedding cache (1.4) |
+| 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); chat rate limits and locks let requests through | ✅ gateway embedding cache (1.4); chat rate limits, turn locks, client message ids (1.6) |
 | 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries | Chat unaffected; approvals and email queue and resume | ⏳ 2.4 |
 | 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ⏳ 2.4 |
 | 14 | worker → SES | HTTPS (AWS SDK) / SMTP to Mailpit locally | Async | IAM role | Workflow retries delivery | Alert after threshold | ⏳ 3.2 |
@@ -278,7 +278,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | LLM gateway: routes, resilience, metering | ✅ | 1.3 |
 | Knowledge base and retrieval, embeddings | ✅ | 1.4 |
 | Agent, read tools, order-level verification, escalation, simulated helpdesk | ✅ | 1.5 |
-| Chat channel and widget | 🔜 | 1.6 |
+| Chat channel (api) | ✅ | 1.6 part A |
+| Chat widget and demo storefronts | 🔜 | 1.6 part B |
 | Eval framework | ⏳ | 1.7 |
 | Account verification, policy, actions, worker, console, PII | ⏳ | Phase 2 |
 | Email channel | ⏳ | Phase 3 |

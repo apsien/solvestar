@@ -1,0 +1,173 @@
+# Retrieval test set for the Eastwind help centers, run with `make eval-retrieval`.
+#
+# Each question lists the articles (help-center ids) that answer it; any of them in the top
+# results counts as found. `expect: []` means the help center has no answer, and the
+# search should return nothing; some of these are questions only the other brand's help
+# center answers, which also checks tenant isolation.
+#
+# Written by hand with knowledge of the articles, so wording is deliberately everyday and
+# avoids article titles. Questions from public datasets are added in item 1.7.
+
+targets:
+  recall_at_5: 0.90
+  mrr: 0.75
+  no_answer_accuracy: 0.80
+
+tenants:
+  eastwind-outdoor:
+    url_prefix: https://help.eastwind-outdoor.example/
+    questions:
+      - q: how many days do i have to send something back
+        expect: [return-policy, start-a-return]
+      - q: I camped in the tent once, can I still return it?
+        expect: [return-policy]
+      - q: What does it cost to ship a return if I just changed my mind?
+        expect: [return-policy, start-a-return, refund-timing]
+      - q: how do I get a return label
+        expect: [start-a-return]
+      - q: Can I swap my boots for a bigger size?
+        expect: [start-a-return, footwear-sizing]
+      - q: I checked out as a guest, how do I return something without an account
+        expect: [start-a-return]
+      - q: my refund still hasn't shown up on my card
+        expect: [refund-timing]
+      - q: why was my refund less than what I paid
+        expect: [refund-timing]
+      - q: Can I get store credit instead of money back?
+        expect: [refund-timing]
+      - q: The stove arrived with a cracked burner
+        expect: [damaged-or-defective-items]
+      - q: what photos do you need when something arrives broken
+        expect: [damaged-or-defective-items]
+      - q: my package says delivered but it's not here
+        expect: [delayed-or-lost-packages]
+      - q: tracking hasn't moved in over a week
+        expect: [delayed-or-lost-packages, track-your-order]
+      - q: I typed the wrong street address and it already shipped
+        expect: [delayed-or-lost-packages, change-or-cancel-an-order]
+      - q: can I cancel the order I placed an hour ago
+        expect: [change-or-cancel-an-order]
+      - q: can I add another item to my existing order
+        expect: [change-or-cancel-an-order]
+      - q: how long does regular shipping take
+        expect: [shipping-options]
+      - q: Do you ship to Canada?
+        expect: [shipping-options]
+      - q: is shipping free
+        expect: [shipping-options]
+      - q: what does label created mean on my tracking
+        expect: [track-your-order]
+      - q: my order says partially shipped, where is the rest
+        expect: [track-your-order]
+      - q: the zipper on my backpack broke after two years
+        expect: [warranty]
+      - q: how long are sleeping bags covered for defects
+        expect: [warranty]
+      - q: Can I return a clearance jacket that doesn't fit?
+        expect: [final-sale-items]
+      - q: which size hiking boots if I'm between sizes
+        expect: [footwear-sizing]
+      - q: which sleeping bag should I take for winter camping
+        expect: [sleeping-bag-temperature-ratings]
+      - q: can I put my tent in the washing machine
+        expect: [tent-care]
+      - q: my tent smells of mildew after my last trip
+        expect: [tent-care]
+      - q: I forgot my password
+        expect: [account-and-order-lookup]
+      - q: how do I delete my account and my data
+        expect: [account-and-order-lookup]
+      - q: Do you sell gift cards?
+        expect: []
+      - q: Can I pay with PayPal?
+        expect: []
+      - q: Do you price match other retailers?
+        expect: []
+      - q: Do you offer student discounts?
+        expect: []
+      - q: Is there a loyalty or rewards program?
+        expect: []
+      - q: how do I get rust off my cast iron skillet  # Eastwind Home's help center
+        expect: []
+      - q: what size rug should go under a queen bed  # Eastwind Home's help center
+        expect: []
+
+  eastwind-home:
+    url_prefix: https://help.eastwind-home.example/
+    questions:
+      - q: can I return a dresser I already put together
+        expect: [return-policy]
+      - q: how much does it cost to send back a sofa
+        expect: [return-policy]
+      - q: I opened the sheets but never washed them, can I still return them
+        expect: [return-policy, bedding-guide]
+      - q: can I return a rug that I folded up
+        expect: [return-policy, rug-sizing-and-care]
+      - q: the coffee table is too big to fit in a box, how do I send it back
+        expect: [start-a-return]
+      - q: I want this in a different color, can you exchange it
+        expect: [start-a-return]
+      - q: how long until my refund arrives after I ship the return
+        expect: [refund-timing]
+      - q: how long do furniture returns take to get back to you
+        expect: [refund-timing]
+      - q: why didn't I get my full refund for the duvet
+        expect: [refund-timing]
+      - q: my mirror arrived shattered
+        expect: [damaged-or-defective-items]
+      - q: do I have to send back the glasses that broke in shipping
+        expect: [damaged-or-defective-items]
+      - q: my package is five days late
+        expect: [delayed-or-lost-packages]
+      - q: it says delivered but there's nothing at my door
+        expect: [delayed-or-lost-packages]
+      - q: can I change my shipping address before it ships
+        expect: [change-or-cancel-an-order]
+      - q: please cancel my order
+        expect: [change-or-cancel-an-order]
+      - q: can I get expedited shipping on a 9x12 rug
+        expect: [shipping-options]
+      - q: will you assemble the bed frame when you deliver it
+        expect: [shipping-options]
+      - q: where do you ship from
+        expect: [shipping-options]
+      - q: where can I find my tracking number
+        expect: [track-your-order]
+      - q: why do I have two different tracking numbers
+        expect: [track-your-order]
+      - q: the coating on my nonstick pan is peeling
+        expect: [warranty, cookware-care]
+      - q: how long is the warranty on furniture
+        expect: [warranty]
+      - q: my dog chewed the chair leg, is that covered
+        expect: [warranty]
+      - q: can the cast iron skillet go in the dishwasher
+        expect: [cookware-care]
+      - q: there are rust spots on my skillet
+        expect: [cookware-care]
+      - q: can I put the dutch oven in a hot oven
+        expect: [cookware-care]
+      - q: what's the difference between percale and sateen
+        expect: [bedding-guide]
+      - q: will linen sheets shrink in the wash
+        expect: [bedding-guide]
+      - q: what size rug under a queen bed
+        expect: [rug-sizing-and-care]
+      - q: how do I clean a jute rug
+        expect: [rug-sizing-and-care]
+      - q: the final sale lamp I bought arrived broken
+        expect: [final-sale-items, damaged-or-defective-items]
+      - q: my password reset link stopped working
+        expect: [account-and-order-lookup]
+      - q: Do you sell gift cards?
+        expect: []
+      - q: Can I pay in monthly installments?
+        expect: []
+      - q: Do you offer interior design consultations?
+        expect: []
+      - q: Is there a loyalty or rewards program?
+        expect: []
+      - q: how do I break in new hiking boots  # Eastwind Outdoor's help center
+        expect: []
+      - q: what temperature rating sleeping bag do I need  # Eastwind Outdoor's help center
+        expect: []

@@ -9,8 +9,10 @@ import asyncio
 import random
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
+import yaml
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, create_engine, func, select
@@ -19,6 +21,8 @@ from eastwind_mock import schema
 from eastwind_mock.settings import Settings
 
 Json = dict[str, Any]
+
+HELP_CENTER_DIR = Path(__file__).parents[2] / "content" / "help-center"
 
 
 def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
@@ -104,7 +108,26 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             "warranty_months": row["warranty_months"],
         }
 
+    @app.get("/stores/{store}/help-center/articles")
+    def list_articles(store: str) -> Json:
+        paths = sorted(HELP_CENTER_DIR.glob(f"{store}/*.md")) if store.isalnum() else []
+        return {"articles": [_article(store, path) for path in paths]}
+
     return app
+
+
+def _article(store: str, path: Path) -> Json:
+    """An article file: YAML front matter between `---` lines, then the markdown body."""
+    _, front_matter, body = path.read_text().split("---\n", 2)
+    meta = yaml.safe_load(front_matter)
+    return {
+        "id": path.stem,
+        "title": meta["title"],
+        "category": meta.get("category"),
+        "updated_at": str(meta["updated"]) if meta.get("updated") else None,
+        "html_url": f"https://help.eastwind-{store}.example/articles/{path.stem}",
+        "body_markdown": body.strip(),
+    }
 
 
 def _customer(row: Any) -> Json:

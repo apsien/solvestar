@@ -1,6 +1,7 @@
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
 
-.PHONY: install up down logs migrate seed run-api run-gateway run-eastwind lint fmt typecheck test check smoke-llm
+.PHONY: install up down logs migrate seed run-api run-gateway run-eastwind lint fmt typecheck test check smoke-llm \
+	kb-ingest kb-search eval-retrieval
 
 install:
 	uv sync
@@ -46,6 +47,20 @@ test:
 
 check: lint typecheck test
 
-# Calls the real Anthropic API (costs well under a cent); needs ANTHROPIC_API_KEY in .env.
+# Calls the real Anthropic and Voyage APIs (costs well under a cent); needs ANTHROPIC_API_KEY
+# and VOYAGE_API_KEY in .env.
 smoke-llm:
 	RUN_LIVE_TESTS=1 uv run pytest -s -q apps/gateway/tests/test_live.py
+
+# Knowledge base. Need the gateway (make run-gateway) and, for ingestion, the Eastwind mock
+# (make run-eastwind) running.
+kb-ingest:
+	uv run python -m solvestar_api.retrieval ingest $(if $(TENANT),--tenant $(TENANT))
+
+# make kb-search Q="Can I return a tent?" [TENANT=eastwind-home]
+kb-search:
+	uv run python -m solvestar_api.retrieval search --tenant $(or $(TENANT),eastwind-outdoor) "$(Q)"
+
+# Retrieval quality on evals/datasets/retrieval/eastwind.yaml (calls Voyage; about a cent per run).
+eval-retrieval:
+	uv run python -m solvestar_api.retrieval.evaluate

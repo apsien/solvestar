@@ -4,3 +4,6 @@ config_version: 1
 commerce:
   adapter: eastwind
   store: home
+help_center:
+  adapter: eastwind
+  store: home

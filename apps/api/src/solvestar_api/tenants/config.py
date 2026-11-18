@@ -13,6 +13,13 @@ class CommerceConfig(BaseModel):
     store: str
 
 
+class HelpCenterConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    adapter: str
+    store: str
+
+
 class TenantConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -20,6 +27,7 @@ class TenantConfig(BaseModel):
     name: str
     config_version: int
     commerce: CommerceConfig
+    help_center: HelpCenterConfig | None = None  # source of the knowledge base
 
 
 def load_tenant_configs(tenants_dir: Path) -> list[TenantConfig]:

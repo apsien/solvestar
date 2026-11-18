@@ -5,12 +5,14 @@ does not need a migration.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
+    Computed,
     DateTime,
     ForeignKey,
     Identity,
@@ -21,9 +23,13 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+# Must match the dimensions of the gateway's embed route (config/gateway/routes.yaml).
+EMBEDDING_DIMENSIONS = 1024
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -175,4 +181,112 @@ class Metering(Base):
     ttft_ms: Mapped[int | None]
     provider_request_id: Mapped[str | None]
     trace_id: Mapped[str | None]
+    created_at: Mapped[datetime] = _created_at()
+
+
+class KBVersion(Base):
+    """One build of a tenant's knowledge base (DESIGN.md §7.1).
+
+    Built as `building`, then switched to `active` in one transaction; the previous active
+    version becomes `retired`. A build that fails is marked `failed` and never served.
+    """
+
+    __tablename__ = "kb_versions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "version"),
+        Index(
+            "uq_kb_versions_tenant_id_active",
+            "tenant_id",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
+    version: Mapped[int]
+    status: Mapped[str]
+    embedding_model: Mapped[str | None]  # set when the build finishes
+    document_count: Mapped[int] = mapped_column(server_default="0")
+    chunk_count: Mapped[int] = mapped_column(server_default="0")
+    error: Mapped[str | None]
+    created_at: Mapped[datetime] = _created_at()
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class KBDocument(Base):
+    """A source article as ingested into one KB version."""
+
+    __tablename__ = "kb_documents"
+    __table_args__ = (UniqueConstraint("kb_version_id", "external_ref"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = _tenant_fk()
+    kb_version_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("kb_versions.id", ondelete="CASCADE")
+    )
+    external_ref: Mapped[str]  # the article's id in the source system
+    title: Mapped[str]
+    url: Mapped[str]
+    category: Mapped[str | None]
+    source_updated: Mapped[date | None]
+    content_hash: Mapped[str]
+    created_at: Mapped[datetime] = _created_at()
+
+
+class KBChunk(Base):
+    """A section of a document, with its search context, embedding, and keyword index."""
+
+    __tablename__ = "kb_chunks"
+    __table_args__ = (
+        Index("ix_kb_chunks_tenant_id_kb_version_id", "tenant_id", "kb_version_id"),
+        Index(
+            "ix_kb_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        Index("ix_kb_chunks_tsv", "tsv", postgresql_using="gin"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
+    kb_version_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("kb_versions.id", ondelete="CASCADE")
+    )
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("kb_documents.id", ondelete="CASCADE"), index=True
+    )
+    ordinal: Mapped[int]
+    heading_path: Mapped[str]  # e.g. "Return policy > Return shipping"
+    text: Mapped[str]
+    context: Mapped[str]  # LLM-written sentence placing the chunk within its document
+    token_count: Mapped[int]
+    embedding: Mapped[list[float]] = mapped_column(Vector(EMBEDDING_DIMENSIONS))
+    # Keyword index: headings weigh most, then the context, then the text.
+    tsv: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "setweight(to_tsvector('english', heading_path), 'A') || "
+            "setweight(to_tsvector('english', context), 'B') || "
+            "setweight(to_tsvector('english', text), 'C')",
+            persisted=True,
+        ),
+    )
+
+
+class ContentGap(Base):
+    """A knowledge-base search that found nothing relevant (DESIGN.md §7.3)."""
+
+    __tablename__ = "content_gaps"
+    __table_args__ = (Index("ix_content_gaps_tenant_id_created_at", "tenant_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
+    query: Mapped[str]  # as typed; PII masking arrives in Phase 2 (ADR-015)
+    kb_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("kb_versions.id", ondelete="SET NULL")
+    )
+    best_score: Mapped[float | None]
+    conversation_id: Mapped[uuid.UUID | None]  # no foreign key, as for metering
     created_at: Mapped[datetime] = _created_at()

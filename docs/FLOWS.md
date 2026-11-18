@@ -167,7 +167,10 @@ sequenceDiagram
     GW-->>RT: Query vector
     RT->>DB: Vector search + keyword search (tenant, active KB version)
     DB-->>RT: Top 30 + top 30
-    RT->>RT: Rank fusion, rerank, top 5
+    RT->>RT: Reciprocal rank fusion
+    RT->>GW: rerank(query, top 30)
+    GW-->>RT: Relevance scores
+    RT->>RT: Keep the top 5 above the minimum relevance
     RT-->>AG: Chunks with titles and URLs
     AG->>GW: Continue stream with tool result (marked untrusted data)
     GW->>LLM: Messages + tool result
@@ -181,8 +184,8 @@ sequenceDiagram
     AG-->>W: SSE done event (citations)
     W-->>C: Answer with links to the cited articles
     opt nothing relevant found
+        RT->>DB: Log content gap (during the search)
         AG-->>W: Says it could not find this, offers a person
-        AG->>DB: Log content gap
     end
 ```
 
@@ -465,7 +468,8 @@ The simulated commerce API can inject these faults (`EASTWIND_FAULT_LATENCY_MS`,
 |---|---|
 | Primary LLM platform | Gateway fails over to the secondary platform |
 | All LLM platforms | Escalate with template summary; email retries later |
-| Retrieval or embeddings | Knowledge questions escalate; order tools still work |
+| Embeddings or reranker | Search degrades to keyword-only or fused order; knowledge questions are still answered |
+| Retrieval database | Knowledge questions escalate; order tools still work |
 | Commerce system | Order questions escalate with context |
 | Helpdesk | Escalation recorded in SolveStar; ticket creation retried |
 | Redis | Caches bypassed; conservative in-process rate limits |

@@ -8,3 +8,9 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://solvestar:solvestar@localhost:5432/solvestar"
     tenants_dir: Path = Path("config/tenants")
+    gateway_url: str = "http://localhost:8001"
+    eastwind_api_url: str = "http://localhost:8002"
+    # Reranker relevance below which a knowledge-base result is not used. With rerank-3,
+    # the retrieval evaluation's unanswerable questions scored at most 0.37 and answerable
+    # ones at least 0.61; re-check with `make eval-retrieval` as the test set grows.
+    kb_min_relevance: float = 0.45

@@ -31,8 +31,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 1 | 1. Repository scaffold and local infrastructure | Done |
 | 1 | 2. Domain model, simulated customer systems, SolveStar schema | Done |
 | 1 | 3. LLM gateway | Done |
-| 1 | 4. Knowledge base and retrieval (RAG) | Next |
-| 1 | 5. Agent: triage, resolution loop, read-only tools, escalation | Planned |
+| 1 | 4. Knowledge base and retrieval (RAG) | Done |
+| 1 | 5. Agent: triage, resolution loop, read-only tools, escalation | Next |
 | 1 | 6. Chat channel and chat widget | Planned |
 | 1 | 7. Evaluation framework | Planned |
 | 2 | Verification, policy engine, actions, workflows, tenancy, console, PII | Planned |
@@ -320,21 +320,119 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - `metering` is not yet partitioned by month (a later migration can add it once volume warrants); `conversation_id` has no foreign key because the gateway also serves calls outside conversations. Requests to unknown routes are rejected before any model call and are not metered.
 - Alembic's logging setup no longer disables loggers that already exist, so errors from application code are not silenced in processes that run migrations.
 
-### 1.4 Knowledge base and retrieval (RAG): Next
+### 1.4 Knowledge base and retrieval (RAG): Done
 
-**Scope:** DESIGN.md §7, ADR-006.
-- Embeddings endpoint in the gateway (`POST /v1/embed`) with the chosen provider, an embedding cache, and metering (moved from 1.3).
-- `kb_documents` and `kb_chunks` tables (HNSW vector index, full-text index), with KB versions.
-- Ingestion command for the help-center articles: normalize, structure-aware chunking by headings, contextual enrichment of each chunk (via the gateway), embedding, atomic switch to the new KB version. (The Temporal ingestion workflow follows in Phase 2.)
-- Hybrid search: vector and keyword search per tenant and active KB version, reciprocal rank fusion, reranking, top results with document titles and URLs.
-- Content-gap logging when nothing relevant is found.
+**Scope:** DESIGN.md §7, ADR-006: the knowledge base built from each brand's help center, and the search the agent's `search_knowledge_base` tool will call (1.5).
+
+**Delivered** (`feat/knowledge-base`, merged 2026-11-17):
+- Gateway:
+  - `POST /v1/embed`: input type `query` or `document`, at most 128 texts per call. An embedding cache in Redis sits in front: keyed by model, dimension, input type, and text, kept 30 days. Only texts not already cached are sent to the provider, and the response reports the cache hits.
+  - `POST /v1/rerank`: documents ordered by relevance to a query.
+  - Voyage AI platform over its REST API, with the same timeouts, retries, circuit breaker, and metering as Claude calls.
+  - Routes have a kind (`generate`, `embed`, `rerank`), validated at startup. New routes: `embed` (`voyage-4`, 1024 dimensions, no fallbacks) and `rerank` (`rerank-3`). Voyage prices added.
+- Help center behind a port: `HelpCenter.list_articles()`, implemented by the Eastwind adapter. The simulated Eastwind API serves `GET /stores/<store>/help-center/articles`. Tenant configs name their help-center source.
+- Database (migration `0003`): `kb_versions`, `kb_documents`, `kb_chunks` (1024-dimension embeddings with an HNSW cosine index; a generated, weighted keyword index), and `content_gaps`. Details in [DATA_MODEL.md §2.3](DATA_MODEL.md#23-knowledge-base).
+- Ingestion (`make kb-ingest [TENANT=…]`):
+  1. Fetch the articles through the port.
+  2. Chunk them by heading.
+  3. Write one context sentence per chunk with Claude Haiku (`contextualize` route).
+  4. Embed the chunks through the gateway.
+  5. Store everything as a new version, then switch it to active in one transaction.
+
+  A failed build is marked `failed` and never served. Re-ingesting reuses the context of unchanged chunks, and the embedding cache serves their vectors. The two most recent retired versions are kept.
+- Search (`Retriever.search`; `make kb-search Q="…" [TENANT=…]`):
+  1. Vector search and keyword search, top 30 each, filtered to the tenant's active version.
+  2. Reciprocal rank fusion.
+  3. Rerank the top 30.
+  4. Return the top 5 above a minimum relevance, with title, URL, heading path, and score.
+
+  If nothing is relevant, the query is logged as a content gap. If the embeddings or the reranker are unavailable, search degrades to keyword-only or fused order and says so in its result.
+- api → gateway client (`solvestar_api.gateway`), configured with `GATEWAY_URL`; the agent will reuse it.
+- Retrieval test set (`evals/datasets/retrieval/eastwind.yaml`), run with `make eval-retrieval`:
+  - 30 answerable and 7 unanswerable questions for Eastwind Outdoor, 32 and 6 for Eastwind Home.
+  - Some unanswerable questions are only answered by the other brand's help center, so they also check that one brand never sees the other's articles.
+  - Reports recall@5, MRR, no-answer accuracy, cross-tenant leaks, and latency, with and without reranking.
+- `make smoke-llm` also checks the embed and rerank routes against Voyage.
+- Tests: about 60 new, none calling a real API:
+  - gateway: Voyage error mapping over a mock transport; embed and rerank calls, routes, and validation; the embedding cache against Redis
+  - api: chunking on the real articles; ingestion versions, reuse, failures, and retention; search ranking, tenant isolation, degraded modes, and content gaps (with a fake gateway whose embeddings reflect word overlap); evaluation scoring
 
 **Acceptance criteria:**
-- Ingestion is idempotent; re-ingesting produces a new version without disturbing the active one.
-- Searches never return another tenant's content (tested).
-- A retrieval test set reaches agreed recall@5 and MRR targets.
+- Ingestion is idempotent; re-ingesting produces a new version without disturbing the active one, and a failed build leaves the active version in place. ✅ Tested; also checked live.
+- Searches never return another tenant's content. ✅ Tested at the database level; the evaluation also counts leaks.
+- Questions the help center can't answer return no results and are logged as content gaps. ✅ Tested; in the evaluation, all 13 unanswerable questions returned nothing.
+- The retrieval test set reaches recall@5 ≥ 0.90 and MRR ≥ 0.75 (reranked), with no-answer accuracy ≥ 0.80. ✅ First run (2026-11-17):
 
-**Prerequisites:** a Voyage AI API key in `.env` (provider chosen 2026-11-17; alternatives and reasons in DESIGN.md §7.4).
+  | Search | recall@5 | MRR | No-answer accuracy | Leaks | p50 | p95 |
+  |---|---|---|---|---|---|---|
+  | Reranked | 1.00 | 0.99 | 1.00 | 0 | 304 ms | 447 ms |
+  | Fused only (no reranker) | 1.00 | 0.97 | n/a | 0 | 23 ms | 47 ms |
+
+  Caveats:
+  - The set is small and was written knowing the articles, so these numbers are optimistic. The 1.7 evaluation framework adds harder, independent questions.
+  - Fused-only latency excludes the embedding call, because the query embeddings were already cached by the reranked pass.
+  - One run cost about 1.5 cents at list price, nearly all of it reranking. Voyage's free tokens covered it.
+- Every Voyage call has a metering row, and re-ingesting unchanged content makes no embedding or context calls. ✅ Checked live.
+
+**How to test:**
+
+1. Automated checks:
+   ```bash
+   make install
+   make up
+   make check       # expect: all passed, 3 skipped (the live tests, which only run via make smoke-llm)
+   ```
+2. Apply the new migration and tenant config:
+   ```bash
+   make seed        # expect "Running upgrade 0002 -> 0003, Knowledge base..." if not yet applied
+   ```
+3. Real API smoke test (needs `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` in `.env`):
+   ```bash
+   make smoke-llm   # expect 3 passed, including "embed: voyage-4, 1024 dimensions" and rerank scores
+   ```
+4. Start the gateway and the Eastwind API, each in its own terminal (`make run-gateway`, `make run-eastwind`). Then build the knowledge base:
+   ```bash
+   make kb-ingest
+   ```
+   Expect one line per tenant, for example `eastwind-home: version 1 active, 14 documents, 27 chunks (0 contexts reused, 0 embeddings cached)`. Run it again: the version number goes up, every context is reused, every embedding is cached, and it takes well under a second.
+5. Search:
+   ```bash
+   make kb-search Q="I camped in the tent once, can I still return it?"
+   make kb-search Q="what size rug should go under a queen bed" TENANT=eastwind-home
+   make kb-search Q="Do you sell gift cards?"
+   ```
+   Expect `Return policy` first for the tent, `Rug sizing and care > Choosing a size` first for the rug, and "Nothing relevant found" for gift cards. Every URL belongs to the tenant searched (`help.eastwind-outdoor.example` or `help.eastwind-home.example`).
+6. Versions, chunks, and metering:
+   ```bash
+   alias psql-ss='docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar'
+   psql-ss -d solvestar -c "select tenant_id, version, status, embedding_model, chunk_count from kb_versions order by tenant_id, version;"
+   psql-ss -d solvestar -c "select heading_path, context from kb_chunks limit 5;"
+   psql-ss -d solvestar -c "select route, model, outcome, input_tokens, cost_usd from metering where platform = 'voyage' order by created_at desc limit 5;"
+   ```
+7. Degraded search: stop the gateway and restart it with an invalid Voyage key (`VOYAGE_API_KEY=invalid make run-gateway`), then repeat a search from step 5. Expect `degraded: embedding, rerank` with keyword results still listed. Restart normally afterwards.
+8. Retrieval quality:
+   ```bash
+   make eval-retrieval
+   ```
+   Prints recall@5, MRR, no-answer accuracy, leaks, and latency for reranked and fused-only search, the score range that separates answerable from unanswerable questions, and each miss. It exits non-zero below target.
+
+**Troubleshooting:**
+- `429` from Voyage, or ingestion failing with "reduced rate limits of 3 RPM": the Voyage account has no payment method. Add one in the dashboard (the free tokens still apply; usage shows a cost of $0 until they run out) and wait a few minutes for the limits to rise.
+- `make kb-ingest` fails with a connection error: the gateway (`:8001`) or the Eastwind API (`:8002`) is not running.
+- `make kb-search` says `KB version None`: the tenant has no active version yet; run `make kb-ingest`.
+- A search returns nothing for a reasonable question: check `best score` in the output against `KB_MIN_RELEVANCE` (default 0.45, settable in `.env`).
+
+**Decisions and deviations:**
+- **Models:** `voyage-4` at 1024 dimensions; 2048 would exceed pgvector's 2,000-dimension limit for HNSW on the `vector` type. Reranker: Voyage `rerank-3`, which resolves that open decision.
+- **Calling Voyage:** over plain HTTP with `httpx2`. The documented `voyageai` package has only a synchronous client and pulls in more dependencies.
+- **Chunk size:** articles are 100–230 words, so chunks are heading sections (merged below ~50 tokens, split above 800) rather than DESIGN.md's 300–800 tokens, which would have made every article one chunk. "Related articles" sections are dropped as navigation.
+- **Versions:** `kb_versions` table, with documents and chunks pointing at a version id rather than carrying a version number. Retention and atomic switching are then plain row operations.
+- **Embedding cache:** Redis only. The vectors stored in `kb_chunks` already act as the persistent copy. Gap queries are stored as typed until PII masking (2.7).
+- **Degraded search** (deviation from DESIGN.md §19): search falls back to keyword-only or fused order instead of escalating every knowledge question when Voyage is unavailable. The result says which parts were degraded, so the agent and traces can tell.
+- **Minimum relevance:** 0.45 rather than the planned 0.3. `rerank-3` gives unrelated questions about 0.35 against every section, so 0.3 would never report "nothing found". In the evaluation, the best score was at least 0.61 for every answerable question and at most 0.37 for every unanswerable one; 0.45 sits in that gap. Re-check it as the test set grows.
+- **Keyword search** matches any query word (OR) rather than all of them, because customers' questions rarely use every word an article does. Vector search turns on pgvector's iterative index scans, so filtering by tenant and version can't leave it short of results.
+- **Contexts:** one Claude Haiku call per new or changed chunk, run 8 at a time. There's no prompt caching because the articles are below the minimum cacheable length. All 62 chunks cost about half a cent.
+- **Left for later:** the retrieval-results and semantic answer caches (DESIGN.md §6.5) until there is real traffic; ingestion as a Temporal workflow (Phase 2); policy documents and resolved tickets as sources.
 
 ### 1.5 Agent: triage, resolution loop, read-only tools, escalation: Planned
 
@@ -440,7 +538,6 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 
 | Decision | Needed by | Notes |
 |---|---|---|
-| Reranker | 1.4 | Hosted reranking API vs open-source cross-encoder (DESIGN.md §25) |
 | Public dataset licenses (ABCD, Bitext, Twitter) | 1.7 | Required before use in evals shared with reviewers |
 | Bedrock access | 4.4 | AWS account with Bedrock model access for the fallback platform |
 | GitHub repository | Before first push | Private repository, CI on GitHub Actions |

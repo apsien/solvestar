@@ -83,6 +83,19 @@ def test_get_product(client: TestClient, datasets: dict[str, Dataset]) -> None:
     assert body["price_cents"] == product["price_cents"]
 
 
+def test_help_center_articles_per_store(client: TestClient) -> None:
+    outdoor = client.get("/stores/outdoor/help-center/articles").json()["articles"]
+    home = client.get("/stores/home/help-center/articles").json()["articles"]
+    unknown = client.get("/stores/nope/help-center/articles").json()["articles"]
+
+    assert (len(outdoor), len(home), unknown) == (14, 14, [])
+    tent_care = next(a for a in outdoor if a["id"] == "tent-care")
+    assert tent_care["title"] == "Tent care and storage"
+    assert tent_care["html_url"] == "https://help.eastwind-outdoor.example/articles/tent-care"
+    assert "title:" not in tent_care["body_markdown"]
+    assert "cookware-care" in {a["id"] for a in home}
+
+
 def test_injected_faults(engine: Engine) -> None:
     client = TestClient(create_app(Settings(fault_error_rate=1.0), engine))
 

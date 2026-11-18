@@ -117,3 +117,56 @@ def test_stream_interrupted_after_output_ends_with_gateway_error() -> None:
     assert name == "gateway.error"
     assert data["type"] == "interrupted"
     assert data["outcome"] == "error"
+
+
+EMBED_BODY = {
+    "route": "embed",
+    "tenant_id": "eastwind-outdoor",
+    "input_type": "query",
+    "texts": ["tent", "boots"],
+}
+
+
+def test_embed() -> None:
+    harness = make_harness({})
+    with _client(harness) as client:
+        response = client.post("/v1/embed", json=EMBED_BODY)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["embeddings"] == [[4.0, 5.0, 6.0, 7.0], [5.0, 6.0, 7.0, 8.0]]
+    assert (body["model"], body["cache_hits"]) == ("embed-a", 0)
+    assert body["call"]["model"] == "embed-a"
+
+
+def test_embed_validates_texts() -> None:
+    with _client(make_harness({})) as client:
+        empty = client.post("/v1/embed", json={**EMBED_BODY, "texts": []})
+        blank = client.post("/v1/embed", json={**EMBED_BODY, "texts": [""]})
+        too_many = client.post("/v1/embed", json={**EMBED_BODY, "texts": ["x"] * 129})
+        bad_type = client.post("/v1/embed", json={**EMBED_BODY, "input_type": "passage"})
+
+    assert [r.status_code for r in (empty, blank, too_many, bad_type)] == [422] * 4
+
+
+def test_embed_with_a_generate_route_is_404() -> None:
+    with _client(make_harness({})) as client:
+        response = client.post("/v1/embed", json={**EMBED_BODY, "route": "test"})
+
+    assert response.status_code == 404
+
+
+def test_rerank() -> None:
+    body = {
+        "route": "rerank",
+        "tenant_id": "eastwind-outdoor",
+        "query": "tent",
+        "documents": ["short", "a much longer document"],
+        "top_k": 1,
+    }
+    with _client(make_harness({})) as client:
+        response = client.post("/v1/rerank", json=body)
+
+    assert response.status_code == 200
+    assert response.json()["results"] == [{"index": 1, "relevance_score": 1.0}]
+    assert response.json()["model"] == "rerank-a"

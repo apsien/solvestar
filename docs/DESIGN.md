@@ -303,10 +303,11 @@ An internal service that every LLM and embedding call goes through (ADR-002).
 ```
 POST /v1/generate        # non-streaming
 POST /v1/generate/stream # SSE passthrough of model events
-POST /v1/embed
+POST /v1/embed           # vectors for texts (query or document), via the embedding cache
+POST /v1/rerank          # documents ordered by relevance to a query
 ```
 
-Callers send a **route name** (e.g. `triage`, `resolution`, `judge`, `contextualize`) plus `tenant_id` and the message payload. The gateway resolves the route to a concrete model, platform, and parameters from configuration.
+Callers send a **route name** (e.g. `triage`, `resolution`, `judge`, `contextualize`, `embed`, `rerank`) plus `tenant_id` and the payload. The gateway resolves the route to a concrete model, platform, and parameters from configuration. Embed routes have no fallbacks: vectors from another model would not match those already stored.
 
 ### 6.2 Routing configuration
 
@@ -367,25 +368,35 @@ Pre-request: PII masking of sensitive classes, prompt-size checks. Post-response
 
 ## 7. Retrieval (RAG)
 
+End-to-end walkthrough, with diagrams: [Retrieval-Augmented Generation](RAG.md).
+
 ### 7.1 Ingestion
 
 ```
 source (help center, policy docs, resolved tickets)
-  → fetch / upload → normalize to markdown → structure-aware chunking (by headings, ~300–800 tokens)
+  → fetch / upload → normalize to markdown → structure-aware chunking (by headings, up to 800 tokens)
   → contextualize each chunk (short LLM-generated context about where it sits in its document)
   → embed (via gateway) → store in Postgres with metadata
 ```
 
-Ingestion runs as a Temporal workflow per source, versioned: a new KB version is built alongside the old one and switched atomically, so in-flight conversations are never served a half-updated index.
+Ingestion runs as a Temporal workflow per source (Phase 2; a command until then), versioned: a new KB version is built alongside the old one and switched atomically, so in-flight conversations are never served a half-updated index. A failed build is marked `failed` and never served; the two most recent retired versions are kept.
+
+Chunks are heading sections. Sections under ~50 tokens merge with the next one; sections over 800 tokens split between paragraphs, so tables and lists stay whole. (Help-center articles are short, 100–230 words, so most chunks are one section; a 300–800 token target would have made every article a single chunk.) Re-ingesting reuses the context of unchanged chunks, and the gateway's embedding cache serves their vectors, so only changed content costs model calls.
 
 ### 7.2 Storage
 
 ```sql
-kb_documents(id, tenant_id, source_id, external_ref, title, url, version, status, content_hash, updated_at)
-kb_chunks(id, tenant_id, document_id, kb_version, ordinal, heading_path, text, context, token_count,
-          embedding vector(N), tsv tsvector, metadata jsonb)
--- indexes: HNSW on embedding, GIN on tsv, btree on (tenant_id, kb_version)
+kb_versions(id, tenant_id, version, status, embedding_model, document_count, chunk_count, error,
+            created_at, activated_at)  -- one active version per tenant (partial unique index)
+kb_documents(id, tenant_id, kb_version_id, external_ref, title, url, category, source_updated,
+             content_hash, created_at)
+kb_chunks(id, tenant_id, kb_version_id, document_id, ordinal, heading_path, text, context,
+          token_count, embedding vector(1024), tsv tsvector generated from heading, context, text)
+content_gaps(id, tenant_id, query, kb_version_id, best_score, conversation_id, created_at)
+-- indexes: HNSW (cosine) on embedding, GIN on tsv, btree on (tenant_id, kb_version_id)
 ```
+
+See [Data Model](DATA_MODEL.md) for columns and relationships.
 
 ### 7.3 Query path
 
@@ -393,13 +404,17 @@ kb_chunks(id, tenant_id, document_id, kb_version, ordinal, heading_path, text, c
 2. Hybrid search: vector similarity (pgvector HNSW) and keyword search (Postgres full-text), each top 30, filtered by tenant and active KB version.
 3. Merge with reciprocal rank fusion → rerank top ~30 → return top 5 chunks with document titles and URLs.
 4. The agent answers with citations; the response renderer turns citations into links.
-5. No relevant results → the agent says so and offers escalation; the query is logged to the **content gaps** report.
+5. No relevant results (no reranked chunk above the tenant's minimum relevance) → the agent says so and offers escalation; the query is logged to the **content gaps** report.
+
+Keyword search treats any query word as a possible match (OR), since customers' questions rarely use every word an article does. Vector search uses pgvector's iterative index scans so the tenant and version filter cannot leave it short of results.
+
+When a step fails, search degrades rather than failing, and says so in its result: without query embeddings it uses keyword search alone; without the reranker it keeps the fused order (and, having no relevance score, applies no threshold).
 
 ### 7.4 Embedding provider
 
 Pluggable behind the gateway (`/v1/embed`): a hosted provider by default, with an open-source model option (self-hosted container) for customers whose data must stay in their environment. Changing the embedding model triggers a full re-embed into a new KB version.
 
-**Decision (2026-11-17): Voyage AI** as the default provider. The vector dimension is chosen in the 1.4 plan.
+**Decision (2026-11-17): Voyage AI** as the default provider: `voyage-4` embeddings at 1024 dimensions (its default; pgvector's HNSW index on the `vector` type supports up to 2,000) and `rerank-3` for reranking.
 
 | Option | Pros | Cons |
 |---|---|---|
@@ -411,7 +426,7 @@ Pluggable behind the gateway (`/v1/embed`): a hosted provider by default, with a
 
 Reasons: the knowledge base is small (hundreds of chunks), so price hardly differs between hosted options, and quality and setup decide. Retrieval quality is measured by the 1.7 evals rather than by benchmarks. Switching later means a full re-embed and a new vector column size, but no code outside the gateway changes. If customer data must stay in the customer's AWS account (Phase 4), Cohere on Bedrock is the likely path; the self-hosted option remains for customers who need it.
 
-Prices and model names were checked from general knowledge, not the providers' current pages; confirm them when the 1.4 plan is written.
+Prices and model names in the table were from general knowledge; Voyage's were confirmed against its documentation in item 1.4 (`voyage-4` $0.06 and `rerank-3` $0.05 per million tokens, 200M free tokens each).
 
 ---
 
@@ -681,7 +696,8 @@ Each alert links to a runbook in `docs/runbooks/`.
 |---|---|
 | Primary LLM platform down | Gateway fails over to secondary platform |
 | All LLM platforms down | Chat: apology + offer email follow-up, create human-queue item. Email: workflow retries with backoff, alerts after threshold |
-| Retrieval / embeddings down | KB questions escalate; account tools still work |
+| Embeddings or reranker down | Search degrades to keyword-only or fused order (§7.3); KB questions are still answered |
+| Retrieval database down | KB questions escalate; account tools still work |
 | Customer system (adapter) down | Reads/actions fail gracefully → escalate with context; circuit breaker per adapter |
 | Redis down | Caches bypassed; rate limiting falls back to conservative in-process limits |
 | Temporal down | Chat unaffected; approvals and email queue up (SES/S3 retains raw mail) and resume |
@@ -812,7 +828,7 @@ Every effective config value is inspectable via an admin endpoint, and every cha
 
 ## 25. Open Questions
 
-1. Reranker choice: hosted reranking API vs open-source cross-encoder container (cost, latency, data residency).
+1. ~~Reranker choice: hosted reranking API vs open-source cross-encoder container (cost, latency, data residency).~~ Resolved: Voyage `rerank-3` through the gateway (§7.4); an open-source cross-encoder remains the option for customers whose data must stay in their environment.
 2. ~~Embedding provider default and dimension; confirm current models and pricing.~~ Resolved: Voyage AI, see §7.4; dimension chosen in the 1.4 plan.
 3. ~~Whether the agent console should also integrate with an external helpdesk (e.g. Zendesk) in the demo, or only via the adapter interface.~~ Resolved: see §3.1.
 4. Langfuse self-hosted footprint in the production profile vs managed option.

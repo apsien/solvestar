@@ -1,5 +1,9 @@
 # LLM gateway routes (DESIGN.md §6.2). Callers name a route; the gateway picks the model.
 #
+# kind: generate (the default; Claude), embed, or rerank (Voyage AI). Embed routes have no
+# fallbacks: vectors from another model would not match those already stored, so changing
+# the embedding model means re-ingesting the knowledge base.
+#
 # Each target is tried up to max_attempts times (retryable errors only), then the next
 # fallback. Fallbacks stay on the Anthropic API until Bedrock arrives (item 4.4), when the
 # same model on Bedrock becomes the first fallback of each route.
@@ -41,3 +45,14 @@ routes:
     primary: { platform: anthropic, model: claude-haiku-5-5, effort: low }
     timeout_s: 30
     max_tokens: 512
+
+  embed:
+    kind: embed
+    primary: { platform: voyage, model: voyage-4 }
+    dimensions: 1024
+    timeout_s: 10
+
+  rerank:
+    kind: rerank
+    primary: { platform: voyage, model: rerank-3 }
+    timeout_s: 5

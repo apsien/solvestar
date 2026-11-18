@@ -1,0 +1,57 @@
+"""Builds what the knowledge-base commands need from settings and tenant configuration."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+import httpx2
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+from solvestar_adapters.eastwind import EastwindAdapter
+from solvestar_api.gateway import GatewayClient
+from solvestar_api.retrieval.search import Retriever
+from solvestar_api.settings import Settings
+from solvestar_api.tenants.config import TenantConfig, load_tenant_configs
+from solvestar_domain.ports import HelpCenter
+
+
+@dataclass(frozen=True)
+class KBServices:
+    settings: Settings
+    tenants: dict[str, TenantConfig]
+    engine: AsyncEngine
+    gateway: GatewayClient
+    retriever: Retriever
+    eastwind: httpx2.AsyncClient
+
+    def help_center(self, tenant_id: str) -> HelpCenter:
+        source = self.tenants[tenant_id].help_center
+        if source is None:
+            raise ValueError(f"Tenant {tenant_id} has no help_center in its configuration")
+        if source.adapter != "eastwind":
+            raise ValueError(f"Unknown help-center adapter {source.adapter!r}")
+        return EastwindAdapter(self.eastwind, store=source.store)
+
+
+@asynccontextmanager
+async def kb_services(settings: Settings | None = None) -> AsyncIterator[KBServices]:
+    settings = settings or Settings()
+    tenants = {config.id: config for config in load_tenant_configs(settings.tenants_dir)}
+    engine = create_async_engine(settings.database_url)
+    # Ingestion embeds up to 64 chunks per call; allow for retries inside the gateway.
+    gateway_http = httpx2.AsyncClient(base_url=settings.gateway_url, timeout=120)
+    eastwind = httpx2.AsyncClient(base_url=settings.eastwind_api_url, timeout=10)
+    gateway = GatewayClient(gateway_http)
+    try:
+        yield KBServices(
+            settings=settings,
+            tenants=tenants,
+            engine=engine,
+            gateway=gateway,
+            retriever=Retriever(engine, gateway, settings.kb_min_relevance),
+            eastwind=eastwind,
+        )
+    finally:
+        await gateway_http.aclose()
+        await eastwind.aclose()
+        await engine.dispose()

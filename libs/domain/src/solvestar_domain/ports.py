@@ -7,7 +7,7 @@ the customer system cannot answer.
 
 from typing import Protocol
 
-from solvestar_domain.models import Customer, Order, Product
+from solvestar_domain.models import Article, Customer, Order, Product
 
 
 class CustomerService(Protocol):
@@ -26,3 +26,9 @@ class OrderService(Protocol):
 
 class ProductService(Protocol):
     async def get_product(self, sku: str) -> Product | None: ...
+
+
+class HelpCenter(Protocol):
+    async def list_articles(self) -> list[Article]:
+        """Every published article."""
+        ...

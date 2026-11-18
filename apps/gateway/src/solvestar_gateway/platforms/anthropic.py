@@ -5,7 +5,13 @@ from typing import Any
 
 import anthropic
 
-from solvestar_gateway.platforms.base import Completion, ErrorKind, OpenStream, PlatformError
+from solvestar_gateway.platforms.base import (
+    Completion,
+    ErrorKind,
+    OpenStream,
+    PlatformError,
+    retry_after_seconds,
+)
 
 # Error types sent in the body (also mid-stream, where the HTTP status is 200).
 _KIND_BY_TYPE: dict[str, ErrorKind] = {
@@ -85,14 +91,6 @@ def to_platform_error(exc: anthropic.APIError) -> PlatformError:
         message,
         kind=kind,
         status=exc.status_code,
-        retry_after_s=_retry_after(exc.response.headers.get("retry-after")),
+        retry_after_s=retry_after_seconds(exc.response.headers.get("retry-after")),
         request_id=exc.request_id,
     )
-
-
-def _retry_after(value: str | None) -> float | None:
-    """Seconds from a retry-after header; HTTP-date values are ignored (backoff applies)."""
-    try:
-        return max(float(value), 0.0) if value is not None else None
-    except ValueError:
-        return None

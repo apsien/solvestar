@@ -284,3 +284,43 @@ async def test_stream_closed_by_caller_is_still_metered() -> None:
     assert record.outcome == "error"
     assert record.usage.input_tokens == 100
     assert harness.platform.closed_streams == 1
+
+
+async def test_embed_is_metered_by_input_tokens() -> None:
+    harness = make_harness({})
+
+    result = await harness.executor.embed("embed", ["red tent", "blue tent"], "document", CONTEXT)
+
+    assert result.vectors == [[8.0, 9.0, 10.0, 11.0], [9.0, 10.0, 11.0, 12.0]]
+    assert (result.record.model, result.record.usage.input_tokens) == ("embed-a", 4)
+    assert str(result.record.cost_usd) == "0.000004"
+    assert harness.metered == [result.record]
+
+
+async def test_embed_is_retried() -> None:
+    harness = make_harness({"embed-a": [overloaded()]})
+
+    result = await harness.executor.embed("embed", ["tent"], "query", CONTEXT)
+
+    assert result.record.attempts == 2
+    assert len(harness.retrieval.calls) == 2
+
+
+async def test_rerank_failure_is_unavailable_and_metered() -> None:
+    harness = make_harness({"rerank-a": [overloaded(), overloaded()]})
+
+    with pytest.raises(GatewayError) as caught:
+        await harness.executor.rerank("rerank", "tent", ["a", "b"], None, CONTEXT)
+
+    assert caught.value.kind == "unavailable"
+    assert harness.metered[0].outcome == "unavailable"
+
+
+async def test_route_must_match_the_call_kind() -> None:
+    harness = make_harness({})
+
+    with pytest.raises(GatewayError) as caught:
+        await harness.executor.embed("test", ["tent"], "query", CONTEXT)
+
+    assert caught.value.kind == "unknown_route"
+    assert harness.metered == []

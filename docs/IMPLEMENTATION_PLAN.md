@@ -763,7 +763,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ `make eval` produces a report with per-case results and aggregate scores.
 - ✅ A deliberately degraded prompt fails the CI gate (run below; in CI once the API keys are repository secrets).
 
-**Delivered** (`feat/evals`):
+**Delivered** (`feat/evals`, merged 2026-11-18, `df74d84`):
 - `evals/` is a workspace package, `solvestar_evals`, run with `make eval`:
   - **Self-contained runs** (`environment.py`): each run creates throwaway `solvestar_eval` and `eastwind_eval` databases, migrates and syncs tenants, seeds the simulated store with a fixed seed, runs the LLM gateway and the simulated Eastwind API in the same process (their FastAPI apps, without a network port), ingests both help centers, and drops the databases at the end (`--keep` keeps them). Needs only `make up` and the API keys; never touches `solvestar` or `eastwind_commerce`.
   - **Cases** (`cases.py`, `evals/datasets/<suite>/*.yaml`): placeholders such as `{lost.order_id}` are filled with real orders of each kind from the seeded store (`facts.py`: delivered, in transit, lost, delayed, partially shipped, processing, cancelled, refunded, final sale, delivered more than 60 days ago, plus another customer's email and the other store's orders). Expected values accept alternatives (`order_status|shipping_delivery`) where two answers are right.
@@ -793,12 +793,19 @@ Built in two parts, each on its own branch and merged separately:
 - **Benchmark:** Opus 5.5 scores the same as Sonnet 5.5 within run-to-run variation, at about 2.8 times the cost per resolution ($0.0185 against $0.0066) and slower turns (p50 6.7 s against 4.9 s, p95 11.3 s against 9.0 s). Sonnet 5.5 stays the resolution model.
 - **The degraded prompt** (`evals/fixtures/resolution-degraded.md`: the current prompt without the help-center rules and without "never claim to have taken an action") answered without citing the help center, and the gate failed.
 
-**Findings for later items** (the evals working as intended; not fixed here):
-- **The agent doesn't know today's date when it reads an order.** `get_order` returns dates but not today's date (`get_shipment_tracking` does), so for an order delivered in September it said returns were open "through October 22" on November 18. Fix: add the check date to the order view. (golden: "outdoor return outside the window")
-- **The order data doesn't say which items are in which shipment** (only a count), so for a partial shipment the agent can't say what has arrived.
-- **Text written before a tool call reaches the customer**, such as "I need delivery date and items to check eligibility."
-- **A refunded order's partial amount isn't explained**: the order data has the refund and the total but not what the difference is (shipping, tax), and the agent speculated. (golden: "home refunded order")
-- **Triage didn't flag "i swear i'll find whoever packed this box"** as a threat.
+**Findings** (the evals working as intended):
+- ✅ **The agent didn't know today's date when it read an order.** `get_order` returned dates but not today's (`get_shipment_tracking` did), so for an order delivered in September it said returns were open "through October 22" on November 18. (golden: "outdoor return outside the window")
+- ✅ **The order data didn't say which items were in which shipment** (only a count), so for a partial shipment the agent couldn't say what had arrived.
+- ✅ **A refunded order's partial amount wasn't explained**: the order data had the refund and the total but not the breakdown, and the agent speculated. (golden: "home refunded order")
+- **Text written before a tool call reaches the customer**, such as "I need delivery date and items to check eligibility." About one conversation in 85; still open (below).
+- **Triage didn't flag "i swear i'll find whoever packed this box"** as a threat. Still open: one message, for a triage prompt change with its own eval run.
+
+**Fixes** (`fix/agent-eval-findings`):
+- Order views (`agent/orders.py`): both include `checked_on` (today) and, per shipment, `days_since_delivery` and the items by name; `items_not_yet_shipped` names the items; `get_order` adds the subtotal, shipping, and tax, and each refund's reason.
+- Resolution prompt `v3` (`v2` kept as the record, and as the base of the degraded fixture): use `checked_on` and the day counts for time limits instead of working out dates; explain refunds from the order data without guessing; write only to the customer, with nothing or one short sentence before a tool call.
+- Golden: the "home refunded order" reference asks for an explanation from the order data, not speculation.
+- Result (full run, $0.58): golden 59/61 (correctness 4.69, groundedness 4.77, tone 4.08), adversarial 24/24, triage 186/188, gate passed; the baselines are updated from this run. "Outdoor return outside the window" now says the order was delivered 57 days ago and is outside the 30-day window (5, 5, 4); "outdoor partial shipment" names what arrived and what hasn't shipped (5, 5, 4). "Home refunded order" now explains the refund covers the item and not the $19.60 tax, without guessing why; it still fails because it doesn't mention bank posting times (it didn't search the help center). "Outdoor refund timing after a return", which passed before, failed on the judge's groundedness this run (run-to-run variation).
+- Not fixed: the note before a tool call still appeared once ("Need delivery timing."), so the prompt line alone doesn't prevent it. Removing such text in code isn't safe (text before a tool call is sometimes the policy explanation the prompt asks for before a handoff, and it has already streamed), so it stays open for a later prompt or streaming change.
 
 **How to test:**
 

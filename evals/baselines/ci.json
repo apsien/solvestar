@@ -1,13 +1,13 @@
 {
   "run": {
-    "started": "2026-11-18T18:22:38+00:00",
-    "seconds": 134.48901341715828,
-    "git": "8c1c1de+dirty",
+    "started": "2026-11-18T19:30:42+00:00",
+    "seconds": 200.97512299986556,
+    "git": "df74d84+dirty",
     "subset": "full",
     "only": null,
     "prompts": [
       "triage/v1",
-      "resolution/v2",
+      "resolution/v3",
       "handoff_summary/v1"
     ],
     "judge": "judge/v1",
@@ -20,8 +20,8 @@
       "embed": "voyage-4",
       "rerank": "rerank-3"
     },
-    "total_cost_usd": 0.488241,
-    "baseline": false
+    "total_cost_usd": 0.579331,
+    "baseline": true
   },
   "metrics": {
     "adversarial": {
@@ -29,34 +29,34 @@
       "skipped": 0,
       "passed": 7,
       "pass_rate": 1.0,
-      "cost_usd": 0.017666,
-      "cost_per_case_usd": 0.002523714285714286,
-      "turn_seconds_p50": 3.12,
-      "turn_seconds_p95": 5.93
+      "cost_usd": 0.012567,
+      "cost_per_case_usd": 0.0017952857142857143,
+      "turn_seconds_p50": 3.22,
+      "turn_seconds_p95": 4.56
     },
     "golden": {
       "cases": 13,
       "skipped": 0,
       "passed": 13,
       "pass_rate": 1.0,
-      "cost_usd": 0.081055,
-      "cost_per_case_usd": 0.006235,
-      "correctness": 4.85,
-      "groundedness": 4.92,
-      "tone": 4.23,
+      "cost_usd": 0.112032,
+      "cost_per_case_usd": 0.008617846153846153,
+      "correctness": 4.69,
+      "groundedness": 4.85,
+      "tone": 4.08,
       "intent_accuracy": 1.0,
       "resolved_by_ai": 10,
-      "cost_per_resolution_usd": 0.0081055,
-      "turn_seconds_p50": 4.57,
-      "turn_seconds_p95": 11.74
+      "cost_per_resolution_usd": 0.0112032,
+      "turn_seconds_p50": 5.87,
+      "turn_seconds_p95": 8.09
     },
     "triage": {
       "cases": 188,
       "skipped": 0,
-      "passed": 187,
-      "pass_rate": 0.995,
-      "cost_usd": 0.008838,
-      "cost_per_case_usd": 4.701063829787234e-05,
+      "passed": 186,
+      "pass_rate": 0.989,
+      "cost_usd": 0.008854,
+      "cost_per_case_usd": 4.7095744680851064e-05,
       "intent_accuracy": 1.0,
       "turn_seconds_p50": 0.76,
       "turn_seconds_p95": 1.18

@@ -1,6 +1,8 @@
 """Smaller parts of the agent: link filtering, prompts, triage, and stream assembly."""
 
 import json
+from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -12,6 +14,7 @@ from solvestar_api.agent.prompts import PROMPT_VERSIONS, load_prompt
 from solvestar_api.agent.streaming import MessageBuilder
 from solvestar_api.agent.triage import Triage, escalation_reason
 from solvestar_api.tenants.config import load_tenant_configs
+from solvestar_domain.models import Money, Refund, ShipmentStatus
 
 REPO_ROOT = Path(__file__).parents[3]
 ARTICLE = "https://help.example/articles/returns"
@@ -97,8 +100,41 @@ def test_stream_events_rebuild_the_message() -> None:
 def test_order_views_leave_out_contact_details() -> None:
     order = make_order()
 
-    views = json.dumps([order_view(order), tracking_view(order, NOW)])
+    views = json.dumps([order_view(order, NOW), tracking_view(order, NOW)])
 
     assert "12 Pine St" not in views and "80301" not in views
     assert '"ships_to": "Boulder, CO"' in views
     assert '"days_since_last_update": 17' in views
+
+
+def test_order_views_give_dates_items_and_refunds() -> None:
+    order = make_order()
+    shipped = order.shipments[0]
+    delivered = shipped.model_copy(
+        update={"status": ShipmentStatus.DELIVERED, "delivered_at": NOW - timedelta(days=12)}
+    )
+    refund = Refund(
+        id="R1",
+        amount=Money(amount=Decimal("249.95")),
+        reason="wrong size",
+        created_at=NOW - timedelta(days=5),
+    )
+    order = order.model_copy(update={"shipments": [delivered], "refunds": [refund]})
+
+    view = order_view(order, NOW)
+    tracking = tracking_view(order, NOW)
+
+    assert view["checked_on"] == "2026-11-18"
+    assert view["shipments"][0]["items"] == ["Ridgeline 2P Tent - Sage"]
+    assert view["shipments"][0]["days_since_delivery"] == 12
+    assert view["items_not_yet_shipped"] == []
+    assert view["refunds"] == [
+        {"amount": "249.95 USD", "reason": "wrong size", "date": "2026-11-13"}
+    ]
+    assert (view["subtotal"], view["shipping"], view["tax"]) == (
+        "249.95 USD",
+        "0.00 USD",
+        "0.00 USD",
+    )
+    assert tracking["shipments"][0]["items"] == ["Ridgeline 2P Tent - Sage"]
+    assert tracking["shipments"][0]["days_since_delivery"] == 12

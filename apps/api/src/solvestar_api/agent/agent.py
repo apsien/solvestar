@@ -453,7 +453,7 @@ class Agent:
         if order is None:
             return _failed(block, f"Order {order_id} was not found.")
         if block["name"] == "get_order":
-            view = order_view(order)
+            view = order_view(order, datetime.now(UTC))
         else:
             view = tracking_view(order, datetime.now(UTC))
         content = json.dumps(view, ensure_ascii=False)

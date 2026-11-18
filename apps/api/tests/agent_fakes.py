@@ -1,18 +1,35 @@
-"""A fake gateway for agent tests: scripted model replies, streamed as the real gateway
-streams them (Messages API events over SSE, then `gateway.done`).
+"""Fakes for agent tests.
 
-Triage and handoff-summary calls get canned answers; resolution calls take the next
-scripted reply. Embedding and reranking go to the knowledge-base fake, so searches work.
+The gateway: scripted model replies, streamed as the real gateway streams them (Messages
+API events over SSE, then `gateway.done`). Triage and handoff-summary calls get canned
+answers; resolution calls take the next scripted reply. Embedding and reranking go to the
+knowledge-base fake, so searches work.
+
+The tenant's systems: an in-memory commerce system with one order, and a helpdesk.
 """
 
 import json
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 import httpx2
 from kb_fakes import FakeGateway
 
 from solvestar_api.gateway import GatewayClient
+from solvestar_domain.errors import UpstreamError
+from solvestar_domain.models import (
+    Address,
+    Customer,
+    Money,
+    Order,
+    OrderLine,
+    OrderStatus,
+    Shipment,
+    ShipmentStatus,
+    TrackingEvent,
+)
 
 TRIAGE_OK = {
     "intent": "returns_refunds",
@@ -180,3 +197,138 @@ class ScriptedGateway:
     def client(self) -> GatewayClient:
         transport = httpx2.MockTransport(self.handle)
         return GatewayClient(httpx2.AsyncClient(transport=transport, base_url="http://gw.test"))
+
+
+# The tenant's systems: one customer with one shipped order, and a helpdesk.
+
+CUSTOMER_EMAIL = "olivia.johnson.189@example.com"
+ORDER_ID = "EO-101734"
+TRACKING_NUMBER = "1ZTEST000000000001"
+NOW = datetime(2026, 11, 18, 12, 0, tzinfo=UTC)
+
+
+def make_order() -> Order:
+    usd = Money(amount=Decimal("249.95"))
+    return Order(
+        id=ORDER_ID,
+        customer_id="EO-C100189",
+        status=OrderStatus.SHIPPED,
+        placed_at=NOW - timedelta(days=20),
+        lines=[
+            OrderLine(
+                sku="EO-TNT-0101",
+                product_name="Ridgeline 2P Tent - Sage",
+                quantity=1,
+                unit_price=usd,
+                final_sale=False,
+            )
+        ],
+        subtotal=usd,
+        shipping=Money(amount=Decimal(0)),
+        tax=Money(amount=Decimal(0)),
+        total=usd,
+        shipping_address=Address(
+            line1="12 Pine St", city="Boulder", region="CO", postal_code="80301", country="US"
+        ),
+        shipments=[
+            Shipment(
+                id=f"{ORDER_ID}-F1",
+                carrier="UPS",
+                tracking_number=TRACKING_NUMBER,
+                status=ShipmentStatus.IN_TRANSIT,
+                skus=["EO-TNT-0101"],
+                shipped_at=NOW - timedelta(days=19),
+                estimated_delivery=(NOW - timedelta(days=15)).date(),
+                delivered_at=None,
+                events=[
+                    TrackingEvent(
+                        occurred_at=NOW - timedelta(days=17),
+                        status=ShipmentStatus.IN_TRANSIT,
+                        location="Louisville, KY",
+                        description="Arrived at carrier facility",
+                    )
+                ],
+            )
+        ],
+        refunds=[],
+    )
+
+
+CUSTOMER = Customer(
+    id="EO-C100189",
+    email=CUSTOMER_EMAIL,
+    first_name="Olivia",
+    last_name="Johnson",
+    phone="+1-303-555-0189",
+    default_address=None,
+    created_at=NOW - timedelta(days=400),
+)
+
+
+@dataclass
+class FakeCommerce:
+    down: bool = False
+    orders: dict[str, Order] = field(default_factory=lambda: {ORDER_ID: make_order()})
+
+    async def get_order(self, order_id: str) -> Order | None:
+        if self.down:
+            raise UpstreamError("Eastwind API returned 503")
+        return self.orders.get(order_id)
+
+    async def list_orders(self, customer_id: str, limit: int = 10) -> list[Order]:
+        return [o for o in self.orders.values() if o.customer_id == customer_id][:limit]
+
+    async def get_customer(self, customer_id: str) -> Customer | None:
+        if self.down:
+            raise UpstreamError("Eastwind API returned 503")
+        return CUSTOMER if customer_id == CUSTOMER.id else None
+
+    async def find_customer_by_email(self, email: str) -> Customer | None:
+        return CUSTOMER if email == CUSTOMER.email else None
+
+
+@dataclass
+class FakeHelpdesk:
+    down: bool = False
+    tickets: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    async def create_ticket(
+        self,
+        subject: str,
+        body: str,
+        tags: list[str],
+        requester_email: str | None,
+        idempotency_key: str,
+    ) -> str:
+        if self.down:
+            raise UpstreamError("Helpdesk returned 503")
+        for ticket_id, ticket in self.tickets.items():
+            if ticket["key"] == idempotency_key:
+                return ticket_id
+        ticket_id = str(5001 + len(self.tickets))
+        self.tickets[ticket_id] = {
+            "subject": subject,
+            "body": body,
+            "tags": tags,
+            "requester_email": requester_email,
+            "key": idempotency_key,
+            "comments": [],
+        }
+        return ticket_id
+
+    async def add_comment(self, ticket_id: str, body: str, author: str) -> None:
+        if self.down:
+            raise UpstreamError("Helpdesk returned 503")
+        self.tickets[ticket_id]["comments"].append((author, body))
+
+
+@dataclass
+class FakeSystems:
+    commerce_system: FakeCommerce = field(default_factory=FakeCommerce)
+    helpdesk_system: FakeHelpdesk = field(default_factory=FakeHelpdesk)
+
+    def commerce(self, tenant_id: str) -> FakeCommerce:
+        return self.commerce_system
+
+    def helpdesk(self, tenant_id: str) -> FakeHelpdesk:
+        return self.helpdesk_system

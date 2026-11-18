@@ -12,10 +12,10 @@ import textwrap
 import time
 
 from solvestar_api.retrieval.ingest import ingest
-from solvestar_api.retrieval.services import KBServices, kb_services
+from solvestar_api.services import Services, build_services
 
 
-async def _ingest(services: KBServices, tenant_ids: list[str]) -> None:
+async def _ingest(services: Services, tenant_ids: list[str]) -> None:
     for tenant_id in tenant_ids:
         started = time.monotonic()
         result = await ingest(
@@ -28,9 +28,7 @@ async def _ingest(services: KBServices, tenant_ids: list[str]) -> None:
         )
 
 
-async def _search(
-    services: KBServices, tenant_id: str, query: str, top_k: int, rerank: bool
-) -> None:
+async def _search(services: Services, tenant_id: str, query: str, top_k: int, rerank: bool) -> None:
     result = await services.retriever.search(
         tenant_id, query, top_k=top_k, rerank=rerank, log_gap=False
     )
@@ -57,7 +55,7 @@ async def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
-    async with kb_services() as services:
+    async with build_services() as services:
         if args.command == "ingest":
             tenant_ids = [args.tenant] if args.tenant else sorted(services.tenants)
             await _ingest(services, tenant_ids)

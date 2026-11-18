@@ -2,8 +2,9 @@
 
 Schemas are `strict`, so the model's arguments always match them; inputs are validated
 again in code before a tool runs, and invalid input goes back to the model as an error.
-Order tools and order verification arrive in part B of item 1.5; account-level tools and
-write actions (returns, refunds, cancellations) in Phase 2.
+Order tools need the order verified in the conversation first, which is checked in code,
+not left to the model. Account-level tools and write actions (returns, refunds,
+cancellations) arrive in Phase 2.
 """
 
 import json
@@ -27,10 +28,24 @@ class EscalateInput(_Input):
     summary: str = Field(min_length=1, max_length=4000)
 
 
+class VerifyOrderInput(_Input):
+    order_id: str = Field(min_length=1, max_length=40)
+    email: str = Field(min_length=3, max_length=254)
+
+
+class OrderInput(_Input):
+    order_id: str = Field(min_length=1, max_length=40)
+
+
 INPUTS: dict[str, type[_Input]] = {
     "escalate_to_human": EscalateInput,
+    "get_order": OrderInput,
+    "get_shipment_tracking": OrderInput,
     "search_knowledge_base": SearchInput,
+    "verify_order": VerifyOrderInput,
 }
+
+_ORDER_ID = {"type": "string", "description": "The order number, e.g. EO-101734."}
 
 # Sorted by name and never changed within a conversation, so the cached prompt prefix holds.
 DEFINITIONS: list[dict[str, Any]] = [
@@ -62,6 +77,35 @@ DEFINITIONS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "get_order",
+        "description": (
+            "An order's status, items, total, shipments, and refunds. Only for an order "
+            "verified in this conversation with verify_order."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {"order_id": _ORDER_ID},
+            "required": ["order_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_shipment_tracking",
+        "description": (
+            "Carrier, tracking number, estimated delivery, and recent tracking events for an "
+            "order's shipments, with the days since the last tracking update. Only for an "
+            "order verified in this conversation with verify_order."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {"order_id": _ORDER_ID},
+            "required": ["order_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "search_knowledge_base",
         "description": (
             "Search the store's help center (policies, procedures, product care and sizing). "
@@ -81,6 +125,27 @@ DEFINITIONS: list[dict[str, Any]] = [
                 }
             },
             "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "verify_order",
+        "description": (
+            "Check that the customer placed an order: the order number and the email address "
+            "used for the order must match. Required before get_order or "
+            "get_shipment_tracking. Both values must come from the customer."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "order_id": _ORDER_ID,
+                "email": {
+                    "type": "string",
+                    "description": "The email address the customer gave for the order.",
+                },
+            },
+            "required": ["order_id", "email"],
             "additionalProperties": False,
         },
     },

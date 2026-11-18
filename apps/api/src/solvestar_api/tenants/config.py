@@ -20,6 +20,13 @@ class HelpCenterConfig(BaseModel):
     store: str
 
 
+class HelpdeskConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    adapter: str
+    store: str
+
+
 class BrandConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -34,6 +41,7 @@ class TenantConfig(BaseModel):
     config_version: int
     commerce: CommerceConfig
     help_center: HelpCenterConfig | None = None  # source of the knowledge base
+    helpdesk: HelpdeskConfig | None = None  # where escalations become tickets
     brand: BrandConfig | None = None
 
 

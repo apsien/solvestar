@@ -21,7 +21,7 @@ from solvestar_api.agent.agent import (
     Triaged,
     TurnDone,
 )
-from solvestar_api.retrieval.services import kb_services
+from solvestar_api.services import build_services
 
 CHANNEL = "chat"
 DIM, RESET = "\033[2m", "\033[0m"
@@ -32,11 +32,12 @@ def _note(text: str) -> None:
 
 
 async def chat(tenant_id: str, conversation: str) -> None:
-    async with kb_services() as services:
+    async with build_services() as services:
         agent = Agent(
             services.engine,
             services.gateway,
             services.retriever,
+            services,
             services.tenants,
             services.settings,
         )

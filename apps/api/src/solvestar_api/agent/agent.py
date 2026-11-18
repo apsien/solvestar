@@ -14,15 +14,23 @@ A turn:
 Code enforces the limits the model cannot override: tool calls per turn, the
 conversation's cost budget, repeated tool errors, and stop reasons other than a finished
 answer or a tool call. Each of them hands the conversation to a person with an
-AI-written summary (a template if that call fails too). Creating a helpdesk ticket for the
-handoff arrives in part B of item 1.5; the console where people take over, in item 2.6.
+AI-written summary (a template if that call fails too). So does the third failed order
+verification.
+
+Order tools work only for an order verified in this conversation, checked here in code.
+Every handoff creates a ticket in the tenant's helpdesk, with the summary and transcript;
+later messages are added to the ticket. If the helpdesk is down, the next message retries
+(durable retries arrive with item 2.4). The console where people take over the chat
+arrives in item 2.6.
 """
 
 import asyncio
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -30,6 +38,15 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from solvestar_api.agent.citations import filter_links
+from solvestar_api.agent.orders import (
+    MAX_VERIFICATION_FAILURES,
+    NOT_VERIFIED,
+    Systems,
+    normalize_email,
+    normalize_order_id,
+    order_view,
+    tracking_view,
+)
 from solvestar_api.agent.prompts import Prompt, load_prompt
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.streaming import MessageBuilder
@@ -37,7 +54,9 @@ from solvestar_api.agent.tools import (
     DEFINITIONS,
     INPUTS,
     EscalateInput,
+    OrderInput,
     SearchInput,
+    VerifyOrderInput,
     search_result_content,
 )
 from solvestar_api.agent.triage import (
@@ -52,6 +71,7 @@ from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_db.models import Conversation
+from solvestar_domain.errors import UpstreamError
 
 logger = logging.getLogger(__name__)
 
@@ -61,11 +81,13 @@ MAX_FAILED_TOOL_STEPS = 2  # consecutive steps whose tool calls all failed
 
 HANDOFF_REPLY = (
     "I've passed this to our support team, along with a summary of our conversation, so you "
-    "won't need to repeat yourself. A member of the team will follow up with you."
+    "won't need to repeat yourself."
 )
-ESCALATED_REPLY = (
-    "Thanks, I've added your message for our support team, who will follow up with you."
-)
+REPLY_BY_EMAIL = "They'll reply to you by email."
+ASK_FOR_EMAIL = "So they can reply, please share the email address you'd like them to use."
+ESCALATED_REPLY = "Thanks, I've added your message for our support team."
+ORDER_SYSTEM_DOWN = "The order system is unavailable right now. Try again shortly."
+VERIFICATION_LOCKED = "Repeated failed order verification."
 
 
 @dataclass(frozen=True)
@@ -113,7 +135,8 @@ class _ToolOutcome:
     result: dict[str, Any]  # the tool_result block
     is_error: bool
     summary: str
-    escalation: EscalateInput | None = None
+    escalation: EscalateInput | None = None  # the model handed over
+    code_escalation: str | None = None  # code requires a handover, for this reason
 
 
 class Agent:
@@ -122,12 +145,14 @@ class Agent:
         engine: AsyncEngine,
         gateway: GatewayClient,
         retriever: Retriever,
+        systems: Systems,
         tenants: dict[str, TenantConfig],
         settings: Settings,
     ):
         self._store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
         self._gateway = gateway
         self._retriever = retriever
+        self._systems = systems
         self._tenants = tenants
         self._settings = settings
         self._prompts: dict[tuple[str, str], Prompt] = {}
@@ -142,6 +167,7 @@ class Agent:
 
         if conversation.status == "escalated":
             # A person has the conversation; the AI no longer answers (FLOWS.md §2).
+            await self._forward_to_ticket(conversation, text)
             await self._store.add_message(conversation, "assistant", ESCALATED_REPLY)
             yield TextDelta(ESCALATED_REPLY)
             yield TurnDone(conversation.id, ESCALATED_REPLY, [], escalated=True)
@@ -272,15 +298,17 @@ class Agent:
 
             requested = next((o.escalation for o in outcomes if o.escalation), None)
             if requested and escalation is None:
-                escalation = requested
-                await self._store.escalate(conversation, "ai", requested.reason, requested.summary)
+                escalation = requested  # recorded, with its ticket, when the tool ran
                 yield Escalated(requested.reason)
+            if escalation is not None:
+                continue  # let the model tell the customer
 
             failed_tool_steps = failed_tool_steps + 1 if all(o.is_error for o in outcomes) else 0
-            if failed_tool_steps >= MAX_FAILED_TOOL_STEPS and escalation is None:
-                async for event in self._escalate_by_code(
-                    conversation, "Repeated tool errors.", answer
-                ):
+            reason = next((o.code_escalation for o in outcomes if o.code_escalation), None)
+            if reason is None and failed_tool_steps >= MAX_FAILED_TOOL_STEPS:
+                reason = "Repeated tool errors."
+            if reason:
+                async for event in self._escalate_by_code(conversation, reason, answer):
                     yield event
                 return
 
@@ -318,31 +346,184 @@ class Agent:
                 return _ToolOutcome(
                     name, _tool_result(block["id"], search_result_content(result)), False, summary
                 )
-            case EscalateInput():
+            case VerifyOrderInput(order_id=order_id, email=email):
+                return await self._verify_order(
+                    conversation, block, normalize_order_id(order_id), normalize_email(email)
+                )
+            case OrderInput(order_id=order_id):
+                return await self._order_tool(conversation, block, normalize_order_id(order_id))
+            case EscalateInput(reason=reason, summary=summary):
+                reply_to = await self._hand_over(conversation, "ai", reason, summary)
                 content = (
-                    "Done: the conversation is now with the support team, who will follow up "
-                    "with the customer. Tell the customer, briefly."
+                    "Done: the conversation is now with the support team, who will reply to the "
+                    "customer by email. Tell the customer, briefly."
+                    if reply_to
+                    else "Done: the conversation is now with the support team. Tell the customer "
+                    "briefly, and ask for the email address the team should reply to."
                 )
                 return _ToolOutcome(
                     name, _tool_result(block["id"], content), False, "handed over", escalation=args
                 )
         return _failed(block, f"Tool {name!r} is not available.")
 
+    async def _verify_order(
+        self, conversation: Conversation, block: dict[str, Any], order_id: str, email: str
+    ) -> _ToolOutcome:
+        """Order-level verification (DESIGN.md §14.2). "No such order" and "wrong email" get
+        the same answer, so the chat cannot be used to find valid order numbers."""
+        name = block["name"]
+        failures = await self._store.verification_failures(conversation.id)
+        if failures >= MAX_VERIFICATION_FAILURES:
+            content = "Not verified: too many failed attempts in this conversation."
+            return _ToolOutcome(
+                name, _tool_result(block["id"], content), False, "locked", None, VERIFICATION_LOCKED
+            )
+        commerce = self._systems.commerce(conversation.tenant_id)
+        try:
+            order = await commerce.get_order(order_id)
+            customer = await commerce.get_customer(order.customer_id) if order else None
+        except UpstreamError:
+            logger.warning("Order verification failed upstream", exc_info=True)
+            return _failed(block, ORDER_SYSTEM_DOWN)
+
+        if customer is not None and normalize_email(customer.email) == email:
+            await self._store.record_verification(conversation, order_id, customer.id, email)
+            content = (
+                f"Verified: the customer placed order {order_id}. You can now use get_order "
+                "and get_shipment_tracking for this order."
+            )
+            return _ToolOutcome(name, _tool_result(block["id"], content), False, "verified")
+
+        await self._store.audit(
+            conversation, "system", "verification.failed", {"order_id": order_id}
+        )
+        left = MAX_VERIFICATION_FAILURES - failures - 1
+        if left > 0:
+            content = (
+                "Not verified: the order number and email address don't match our records. Ask "
+                "the customer to check both, without saying which one is wrong. "
+                f"Attempts left: {left}."
+            )
+            return _ToolOutcome(name, _tool_result(block["id"], content), False, "not verified")
+        content = "Not verified, and no attempts are left."
+        return _ToolOutcome(
+            name,
+            _tool_result(block["id"], content),
+            False,
+            "not verified",
+            None,
+            VERIFICATION_LOCKED,
+        )
+
+    async def _order_tool(
+        self, conversation: Conversation, block: dict[str, Any], order_id: str
+    ) -> _ToolOutcome:
+        """get_order and get_shipment_tracking: only for an order verified in this
+        conversation, whatever the model says."""
+        if not await self._store.is_verified(conversation.id, order_id):
+            return _failed(block, NOT_VERIFIED)
+        try:
+            order = await self._systems.commerce(conversation.tenant_id).get_order(order_id)
+        except UpstreamError:
+            logger.warning("Order lookup failed upstream", exc_info=True)
+            return _failed(block, ORDER_SYSTEM_DOWN)
+        if order is None:
+            return _failed(block, f"Order {order_id} was not found.")
+        if block["name"] == "get_order":
+            view = order_view(order)
+        else:
+            view = tracking_view(order, datetime.now(UTC))
+        content = json.dumps(view, ensure_ascii=False)
+        return _ToolOutcome(
+            block["name"], _tool_result(block["id"], content), False, f"{order.id}: {order.status}"
+        )
+
     async def _escalate_by_code(
         self, conversation: Conversation, reason: str, answer: list[str] | None = None
     ) -> AsyncIterator[AgentEvent]:
         """Hand over to a person for a reason code detected, with a handoff summary."""
         summary = await self._handoff_summary(conversation, reason)
-        await self._store.escalate(conversation, "system", reason, summary)
+        email = await self._hand_over(conversation, "system", reason, summary)
         yield Escalated(reason)
+        handoff = f"{HANDOFF_REPLY} {REPLY_BY_EMAIL if email else ASK_FOR_EMAIL}"
         earlier = _join(answer or [])
-        yield TextDelta(("\n\n" if earlier else "") + HANDOFF_REPLY)
+        yield TextDelta(("\n\n" if earlier else "") + handoff)
         reply = filter_links(
-            _join([earlier, HANDOFF_REPLY]),
+            _join([earlier, handoff]),
             await self._store.help_center_urls(conversation.tenant_id),
         )
         await self._store.add_message(conversation, "assistant", reply.text)
         yield TurnDone(conversation.id, reply.text, reply.cited, escalated=True)
+
+    async def _hand_over(
+        self, conversation: Conversation, actor: str, reason: str, summary: str
+    ) -> str | None:
+        """Record the escalation and open a helpdesk ticket. Returns the email address the
+        team will reply to, if the customer is known."""
+        await self._store.escalate(conversation, actor, reason, summary)
+        email = await self._customer_email(conversation)
+        await self._open_ticket(conversation, reason, summary, email)
+        return email
+
+    async def _open_ticket(
+        self, conversation: Conversation, reason: str, summary: str, email: str | None
+    ) -> None:
+        helpdesk = self._systems.helpdesk(conversation.tenant_id)
+        if helpdesk is None:
+            return
+        current = await self._store.get(conversation.id)
+        intent = current.intent
+        transcript = "\n\n".join(
+            f"{_SPEAKERS.get(role, role)}: {body}"
+            for role, body in await self._store.history(conversation.id)
+        )
+        body = f"{summary}\n\nReason for the handoff: {reason}\n\nConversation:\n\n{transcript}"
+        subject = f"{(intent or 'support request').replace('_', ' ').capitalize()}: {reason}"
+        tags = ["solvestar", "ai_escalated", *([f"intent:{intent}"] if intent else [])]
+        try:
+            ticket_id = await helpdesk.create_ticket(
+                subject[:150], body, tags, email, idempotency_key=f"solvestar-{conversation.id}"
+            )
+        except UpstreamError as exc:
+            logger.warning("Ticket creation failed for %s: %s", conversation.id, exc)
+            await self._store.audit(conversation, "system", "ticket.failed", {"error": str(exc)})
+            return
+        await self._store.set_ticket(conversation, ticket_id)
+
+    async def _forward_to_ticket(self, conversation: Conversation, text: str) -> None:
+        """A message after the handoff goes to the ticket; if the ticket could not be
+        created at the handoff, this retries it (the new message is in its transcript)."""
+        helpdesk = self._systems.helpdesk(conversation.tenant_id)
+        if helpdesk is None:
+            return
+        if conversation.helpdesk_ticket_id is None:
+            audit = await self._store.escalation(conversation.id)
+            await self._open_ticket(
+                conversation,
+                audit.get("reason", "Escalated"),
+                audit.get("summary", ""),
+                await self._customer_email(conversation),
+            )
+            return
+        try:
+            await helpdesk.add_comment(conversation.helpdesk_ticket_id, text, "customer")
+        except UpstreamError as exc:
+            logger.warning("Adding to ticket failed for %s: %s", conversation.id, exc)
+            await self._store.audit(conversation, "system", "ticket.failed", {"error": str(exc)})
+
+    async def _customer_email(self, conversation: Conversation) -> str | None:
+        """The email on file for the customer verified in this conversation, if any."""
+        customer_id = await self._store.customer_id(conversation.id)
+        if customer_id is None:
+            return None
+        try:
+            customer = await self._systems.commerce(conversation.tenant_id).get_customer(
+                customer_id
+            )
+        except UpstreamError:
+            logger.warning("Customer lookup failed upstream", exc_info=True)
+            return None
+        return customer.email if customer else None
 
     async def _handoff_summary(self, conversation: Conversation, reason: str) -> str:
         prompt = self._prompt("handoff_summary", conversation.tenant_id)
@@ -392,6 +573,9 @@ class Agent:
                 self._settings.prompts_dir, name, self._tenants[tenant_id]
             )
         return self._prompts[key]
+
+
+_SPEAKERS = {"customer": "Customer", "assistant": "Assistant", "system": "Notice"}
 
 
 def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict[str, Any]:

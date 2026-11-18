@@ -1,11 +1,13 @@
 """Smaller parts of the agent: link filtering, prompts, triage, and stream assembly."""
 
+import json
 from pathlib import Path
 
 import pytest
-from agent_fakes import TRIAGE_OK, Reply, stream_events, text, thinking, tool_use
+from agent_fakes import NOW, TRIAGE_OK, Reply, make_order, stream_events, text, thinking, tool_use
 
 from solvestar_api.agent.citations import filter_links
+from solvestar_api.agent.orders import order_view, tracking_view
 from solvestar_api.agent.prompts import PROMPT_VERSIONS, load_prompt
 from solvestar_api.agent.streaming import MessageBuilder
 from solvestar_api.agent.triage import Triage, escalation_reason
@@ -79,3 +81,13 @@ def test_stream_events_rebuild_the_message() -> None:
     assert builder.content == content
     assert builder.stop_reason == "tool_use"
     assert "".join(d for d in deltas if d) == "Let me check."
+
+
+def test_order_views_leave_out_contact_details() -> None:
+    order = make_order()
+
+    views = json.dumps([order_view(order), tracking_view(order, NOW)])
+
+    assert "12 Pine St" not in views and "80301" not in views
+    assert '"ships_to": "Boulder, CO"' in views
+    assert '"days_since_last_update": 17' in views

@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | **Status** | Living document, updated when the schema changes |
-| **Last updated** | 2026-11-17 |
+| **Last updated** | 2026-11-18 |
 | **Related** | [System Design §12](DESIGN.md#12-data-model), [Architecture](ARCHITECTURE.md), [Flows](FLOWS.md), [ADR-006](adr/006-postgres-pgvector.md), [ADR-007](adr/007-tenant-ready-design.md), [ADR-008](adr/008-ports-and-adapters.md) |
 
-This document describes the databases SolveStar uses, every table built so far, how tables relate, and which tables arrive in later phases. Built tables are described from the code (`apps/api/src/solvestar_api/db/models.py`, `apps/eastwind-mock/src/eastwind_mock/schema.py`); planned tables follow DESIGN.md §12 and may change when their item is planned.
+This document describes the databases SolveStar uses, every table built so far, how tables relate, and which tables arrive in later phases. Built tables are described from the code (`libs/db/src/solvestar_db/models.py`, `apps/eastwind-mock/src/eastwind_mock/schema.py`); planned tables follow DESIGN.md §12 and may change when their item is planned.
 
 ---
 
@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), and `0004_agent_messages` (item 1.5). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), and `0004_agent_messages` and `0005_order_verifications` (item 1.5). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -61,6 +61,7 @@ erDiagram
     conversations ||--o{ messages : "contains"
     conversations ||--o{ ai_decisions : "records"
     conversations ||--o{ agent_messages : "model transcript"
+    conversations ||--o{ order_verifications : "proves orders"
     ai_decisions |o--o| metering : "call_id"
 
     tenants {
@@ -88,6 +89,7 @@ erDiagram
         string intent "nullable"
         string stage "rollout stage"
         string assigned_to "nullable"
+        string helpdesk_ticket_id "nullable"
         timestamptz started_at
         timestamptz closed_at "nullable"
     }
@@ -100,6 +102,13 @@ erDiagram
         bytea pii_tokens "encrypted, nullable"
         timestamptz created_at
         string trace_id
+    }
+    order_verifications {
+        uuid id PK
+        uuid conversation_id FK "UK with order_id"
+        string tenant_id FK
+        string order_id
+        timestamptz verified_at
     }
     agent_messages {
         uuid id PK
@@ -193,7 +202,7 @@ A **pointer** to a customer in the tenant's own systems. No profile data (name, 
 | `tenant_id` | text, FK → `tenants.id`, indexed | |
 | `external_customer_id` | text | The customer's id in the tenant's system, e.g. `EO-C100189`. Unique per tenant |
 | `email_hash` | text, nullable, indexed | Hash of the normalized email, to find a returning customer without storing the address |
-| `verification_state` | text, default `none` | Highest verification level reached: `none`, `order`, `account` (DESIGN.md §14.2) |
+| `verification_state` | text, default `none` | Highest verification level reached: `none`, `order`, `account` (DESIGN.md §14.2). A record only: tools check `order_verifications`, so proof never carries over to another conversation |
 | `created_at` | timestamptz | |
 
 Constraint: `uq_customers_ref_tenant_id_external_customer_id` (`tenant_id`, `external_customer_id`).
@@ -212,6 +221,7 @@ One row per support conversation on any channel. SolveStar's working record; the
 | `intent` | text, nullable | Latest specific triage intent, e.g. `order_status`; `other` (greetings, thanks) does not replace an earlier one |
 | `stage` | text | Rollout stage applied to this conversation (`shadow`, `assist`, `canary`, `production`), fixed at start so behaviour is consistent within a conversation |
 | `assigned_to` | text, nullable | Human agent or queue after escalation |
+| `helpdesk_ticket_id` | text, nullable | The ticket created in the tenant's helpdesk at escalation (item 1.5) |
 | `started_at` | timestamptz | |
 | `closed_at` | timestamptz, nullable | |
 
@@ -232,6 +242,19 @@ Every message in a conversation, from any party.
 | `pii_tokens` | bytea, nullable | Encrypted map from placeholders to original values, so authorized users can see the original |
 | `created_at` | timestamptz | |
 | `trace_id` | text, nullable | Links to the distributed trace for the turn (Phase 4) |
+
+#### `order_verifications`
+Proof, within one conversation, that the customer placed an order: the order number and the order's email matched (item 1.5, DESIGN.md §14.2). The order tools check it in code before returning anything.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `conversation_id` | uuid, FK | |
+| `tenant_id` | text, FK, indexed | |
+| `order_id` | text | The order's id in the tenant's system, e.g. `EO-101734` |
+| `verified_at` | timestamptz | |
+
+Constraint: `uq_order_verifications_conversation_id_order_id`. Failed attempts are not stored here; they are `verification.failed` audit events (order number only), and the third in a conversation hands it to the support team. Account-level verification (one-time codes, signed tokens) arrives with the `verifications` table in item 2.1.
 
 #### `agent_messages`
 The resolution model's transcript (item 1.5): one row per model turn, as the Messages API `messages` list. `messages` holds what the customer saw; this holds what the model saw, including tool calls, tool results, and thinking blocks.
@@ -445,7 +468,6 @@ erDiagram
 
     conversations {
         uuid id PK
-        string helpdesk_ticket_id "added in 1.5"
     }
     actions {
         uuid id PK
@@ -476,7 +498,6 @@ erDiagram
 
 | Table(s) | Purpose | Item |
 |---|---|---|
-| `conversations.helpdesk_ticket_id` (column) | Link to the ticket in the customer's helpdesk | 1.5 |
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version (may start as files) | 1.7 |
 | `verifications` | Verification attempts: method, status, attempts, expiry | 2.1 |
 | `policies` | Active policy version per tenant (policy content lives in versioned YAML) | 2.2 |
@@ -488,13 +509,13 @@ erDiagram
 | `human_baseline` | What human agents actually did, for shadow comparison | 5.2, 5.3 |
 | `feedback` | CSAT, thumbs, agent edits | Not yet scheduled |
 
-Two open data-model points are listed in [FLOWS.md §5](FLOWS.md#5-open-points-found-while-drawing-the-flows): where per-conversation verification lives before `verifications` exists, and the agreed values for `status` and `role`.
+The two open data-model points from [FLOWS.md §5](FLOWS.md#5-open-points-found-while-drawing-the-flows) were decided in item 1.5: order verification lives in `order_verifications`, and `status` and `role` values are listed with their tables above.
 
 ---
 
 ## 4. `eastwind_commerce` database (simulated customer system)
 
-This schema belongs to the (simulated) customer, not to SolveStar. It is created directly from metadata by `make seed` (no migrations: reseeding rebuilds it), and SolveStar never queries it; it exists so the mock API has realistic data behind it. Amounts are integer cents. Both stores share the tables, separated by a `store` column (`outdoor`, `home`).
+This schema belongs to the (simulated) customer, not to SolveStar. It is created directly from metadata by `make seed` (no migrations: reseeding rebuilds it), and SolveStar never queries it; it exists so the mock API has realistic data behind it. (The agent scenario runner, a test tool, reads it to pick real orders.) Amounts are integer cents. Both stores share the tables, separated by a `store` column (`outdoor`, `home`).
 
 ### 4.1 Entity relationship diagram
 
@@ -506,6 +527,7 @@ erDiagram
     orders ||--o{ fulfillments : "shipped in"
     fulfillments ||--|{ tracking_events : "tracked by"
     orders ||--o{ refunds : "refunded by"
+    tickets ||--o{ ticket_comments : "has"
 
     products {
         string sku PK "EO-TNT-0101"
@@ -572,12 +594,31 @@ erDiagram
         string reason
         timestamptz created_at
     }
+    tickets {
+        int id PK "identity, from 5001"
+        string store
+        string subject
+        string body
+        string status "open"
+        string requester_email "nullable"
+        string_array tags
+        string idempotency_key UK "nullable"
+        timestamptz created_at
+    }
+    ticket_comments {
+        int id PK "identity"
+        int ticket_id FK
+        string author "customer"
+        string body
+        timestamptz created_at
+    }
 ```
 
 **Notes:**
 - An order has one or more lines and zero or more fulfillments (none while processing or if cancelled; more than one for a partial shipment).
 - `fulfillments.skus` lists which products a shipment carries. It is an array rather than a link table, matching how many commerce systems expose it.
 - `tracking_events` are ordered by `seq` within a fulfillment.
+- `tickets` and `ticket_comments` are Eastwind's helpdesk (item 1.5), empty after seeding. SolveStar creates a ticket when it hands a conversation to a person and adds the customer's later messages as comments. A repeated `idempotency_key` returns the existing ticket.
 - Order status values: `processing`, `partially_shipped`, `shipped`, `delivered`, `cancelled`. Shipment and tracking status values: `label_created`, `in_transit`, `out_for_delivery`, `delivered`, `exception`.
 
 ### 4.2 Example: a lost-shipment order (planted scenario)

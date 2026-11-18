@@ -1,4 +1,5 @@
-"""Builds what the knowledge-base commands need from settings and tenant configuration."""
+"""Builds what the api's commands need from settings and tenant configuration: the
+database, the gateway client, the retriever, and adapters for each tenant's systems."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -12,11 +13,10 @@ from solvestar_api.gateway import GatewayClient
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig, load_tenant_configs
-from solvestar_domain.ports import HelpCenter
 
 
 @dataclass(frozen=True)
-class KBServices:
+class Services:
     settings: Settings
     tenants: dict[str, TenantConfig]
     engine: AsyncEngine
@@ -24,17 +24,28 @@ class KBServices:
     retriever: Retriever
     eastwind: httpx2.AsyncClient
 
-    def help_center(self, tenant_id: str) -> HelpCenter:
+    def help_center(self, tenant_id: str) -> EastwindAdapter:
         source = self.tenants[tenant_id].help_center
         if source is None:
             raise ValueError(f"Tenant {tenant_id} has no help_center in its configuration")
-        if source.adapter != "eastwind":
-            raise ValueError(f"Unknown help-center adapter {source.adapter!r}")
-        return EastwindAdapter(self.eastwind, store=source.store)
+        return self._eastwind(source.adapter, source.store)
+
+    def commerce(self, tenant_id: str) -> EastwindAdapter:
+        source = self.tenants[tenant_id].commerce
+        return self._eastwind(source.adapter, source.store)
+
+    def helpdesk(self, tenant_id: str) -> EastwindAdapter | None:
+        source = self.tenants[tenant_id].helpdesk
+        return self._eastwind(source.adapter, source.store) if source else None
+
+    def _eastwind(self, adapter: str, store: str) -> EastwindAdapter:
+        if adapter != "eastwind":
+            raise ValueError(f"Unknown adapter {adapter!r}")
+        return EastwindAdapter(self.eastwind, store=store)
 
 
 @asynccontextmanager
-async def kb_services(settings: Settings | None = None) -> AsyncIterator[KBServices]:
+async def build_services(settings: Settings | None = None) -> AsyncIterator[Services]:
     settings = settings or Settings()
     tenants = {config.id: config for config in load_tenant_configs(settings.tenants_dir)}
     engine = create_async_engine(settings.database_url)
@@ -43,7 +54,7 @@ async def kb_services(settings: Settings | None = None) -> AsyncIterator[KBServi
     eastwind = httpx2.AsyncClient(base_url=settings.eastwind_api_url, timeout=10)
     gateway = GatewayClient(gateway_http)
     try:
-        yield KBServices(
+        yield Services(
             settings=settings,
             tenants=tenants,
             engine=engine,

@@ -32,3 +32,21 @@ class HelpCenter(Protocol):
     async def list_articles(self) -> list[Article]:
         """Every published article."""
         ...
+
+
+class HelpdeskService(Protocol):
+    """The customer's helpdesk, the system of record for support cases (DESIGN.md §3.1)."""
+
+    async def create_ticket(
+        self,
+        subject: str,
+        body: str,
+        tags: list[str],
+        requester_email: str | None,
+        idempotency_key: str,
+    ) -> str:
+        """Creates a ticket and returns its id. Repeating a call with the same idempotency
+        key returns the same ticket rather than creating another."""
+        ...
+
+    async def add_comment(self, ticket_id: str, body: str, author: str) -> None: ...

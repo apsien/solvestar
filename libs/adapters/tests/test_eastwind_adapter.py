@@ -135,3 +135,24 @@ async def test_unexpected_payload_raises_upstream_error() -> None:
     async with _client(httpx2.MockTransport(malformed)) as client:
         with pytest.raises(UpstreamError):
             await EastwindAdapter(client, store="outdoor").get_order("EO-100001")
+
+
+@pytest.mark.anyio
+async def test_tickets_and_comments(adapter: EastwindAdapter, engine: Engine) -> None:
+    first = await adapter.create_ticket("Lost order", "Summary", ["ai_escalated"], None, "conv-9")
+    again = await adapter.create_ticket("Lost order", "Summary", ["ai_escalated"], None, "conv-9")
+    await adapter.add_comment(first, "Any news?", "customer")
+
+    assert first == again
+    app = create_app(Settings(), engine)
+    async with _client(httpx2.ASGITransport(app=app)) as client:
+        ticket = (await client.get(f"/stores/outdoor/helpdesk/tickets/{first}")).json()
+    assert [c["body"] for c in ticket["comments"]] == ["Any news?"]
+
+
+@pytest.mark.anyio
+async def test_helpdesk_failures_raise_upstream_error(engine: Engine) -> None:
+    app = create_app(Settings(fault_error_rate=1.0), engine)
+    async with _client(httpx2.ASGITransport(app=app)) as client:
+        with pytest.raises(UpstreamError):
+            await EastwindAdapter(client, store="outdoor").create_ticket("S", "B", [], None, "k")

@@ -1,7 +1,7 @@
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
 
 .PHONY: install up down logs migrate seed run-api run-gateway run-eastwind lint fmt typecheck test check smoke-llm \
-	kb-ingest kb-search eval-retrieval clear-embedding-cache chat
+	kb-ingest kb-search eval-retrieval clear-embedding-cache chat agent-scenarios
 
 install:
 	uv sync
@@ -70,6 +70,12 @@ eval-retrieval:
 chat:
 	uv run python -m solvestar_api.agent $(if $(TENANT),--tenant $(TENANT)) \
 		$(if $(CONVERSATION),--conversation $(CONVERSATION))
+
+# Scripted conversations against the real models. Needs the gateway and the Eastwind API
+# running, the knowledge base ingested, and seeded Eastwind data.
+# make agent-scenarios [ONLY="lost"] [VERBOSE=1]
+agent-scenarios:
+	uv run python -m solvestar_api.agent.scenarios $(if $(ONLY),--only "$(ONLY)") $(if $(VERBOSE),-v)
 
 # Deletes the gateway's cached embeddings (Redis keys emb:v1:*); the next ingest embeds every
 # chunk again.

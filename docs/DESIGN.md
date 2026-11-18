@@ -350,9 +350,11 @@ Responses are checked for `stop_reason` before use. Refusals are handled with th
 | Layer | What | Key | Notes |
 |---|---|---|---|
 | Provider prompt cache | Tools + system prefix | Automatic (prefix match) | Biggest cost lever; hit rate tracked per route |
-| Embedding cache | Query and chunk embeddings | `hash(model, text)` | Redis + Postgres |
+| Embedding cache | Query and chunk embeddings | `hash(platform, model, dimensions, input type, text)` | Redis, 30-day expiry |
 | Retrieval cache | Search results | `tenant, kb_version, normalized query` | Invalidated on KB version change |
 | Answer cache (semantic) | Answers to **general KB questions only** | `tenant, kb_version, query embedding` (similarity ≥ threshold) | Only for responses with no tool calls and no personal data; disabled by default, enabled per tenant after eval |
+
+**Embedding cache in Redis:** entries are written when an embedding is first computed (chunks at ingestion, queries at search) and expire 30 days after they're written; reads don't extend that. Locally, Redis has no memory limit (`noeviction`). In production, set `maxmemory` with `volatile-lru`, so a full cache evicts the least recently used embeddings instead of rejecting writes (a rejected write is logged and the call still succeeds, but nothing new is cached). Losing the cache is harmless: the next calls embed again.
 
 ### 6.6 Budgets, rate limits, metering
 

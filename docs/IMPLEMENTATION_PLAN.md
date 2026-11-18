@@ -324,7 +324,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 
 **Scope:** DESIGN.md §7, ADR-006: the knowledge base built from each brand's help center, and the search the agent's `search_knowledge_base` tool will call (1.5).
 
-**Delivered** (`feat/knowledge-base`, merged 2026-11-17):
+**Delivered** (`feat/knowledge-base`, merged 2026-11-17, `413ca00`):
 - Gateway:
   - `POST /v1/embed`: input type `query` or `document`, at most 128 texts per call. An embedding cache in Redis sits in front: keyed by model, dimension, input type, and text, kept 30 days. Only texts not already cached are sent to the provider, and the response reports the cache hits.
   - `POST /v1/rerank`: documents ordered by relevance to a query.

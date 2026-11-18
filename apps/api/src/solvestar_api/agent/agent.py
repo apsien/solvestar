@@ -1,8 +1,8 @@
 """The support agent: triage, then the resolution tool-use loop (DESIGN.md §5, ADR-001).
 
-`Agent.handle_message` takes one customer message and yields events as the turn
-progresses (triage result, text deltas, tool calls, escalation, done), so a channel can
-stream them (item 1.6) and the terminal chat can print them.
+`Agent.handle_message` takes one customer message, as a channel's InboundMessage, and
+yields events as the turn progresses (triage result, text deltas, tool calls, escalation,
+done), so the chat endpoint can stream them and the terminal chat can print them.
 
 A turn:
 1. Record the message. If the conversation is already with a person, acknowledge only.
@@ -14,8 +14,9 @@ A turn:
 Code enforces the limits the model cannot override: tool calls per turn, the
 conversation's cost budget, repeated tool errors, and stop reasons other than a finished
 answer or a tool call. Each of them hands the conversation to a person with an
-AI-written summary (a template if that call fails too). So does the third failed order
-verification.
+AI-written summary (a template if that call fails too). So do the third failed order
+verification in a conversation, too many failed verifications of one order across
+conversations, and the customer choosing "talk to a person".
 
 Order tools work only for an order verified in this conversation, checked here in code.
 Every handoff creates a ticket in the tenant's helpdesk, with the summary and transcript;
@@ -39,8 +40,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from solvestar_api.agent.citations import filter_links
 from solvestar_api.agent.orders import (
+    MAX_ORDER_VERIFICATION_FAILURES,
     MAX_VERIFICATION_FAILURES,
     NOT_VERIFIED,
+    ORDER_VERIFICATION_WINDOW,
     Systems,
     normalize_email,
     normalize_order_id,
@@ -60,6 +63,7 @@ from solvestar_api.agent.tools import (
     search_result_content,
 )
 from solvestar_api.agent.triage import (
+    PERSON_REQUESTED,
     Triage,
     TriageError,
     classify,
@@ -71,6 +75,7 @@ from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_db.models import Conversation
+from solvestar_domain.channels import InboundMessage
 from solvestar_domain.errors import UpstreamError
 
 logger = logging.getLogger(__name__)
@@ -88,6 +93,7 @@ ASK_FOR_EMAIL = "So they can reply, please share the email address you'd like th
 ESCALATED_REPLY = "Thanks, I've added your message for our support team."
 ORDER_SYSTEM_DOWN = "The order system is unavailable right now. Try again shortly."
 VERIFICATION_LOCKED = "Repeated failed order verification."
+ORDER_LOCKED = "Repeated failed verification of this order, across conversations."
 
 
 @dataclass(frozen=True)
@@ -157,12 +163,13 @@ class Agent:
         self._settings = settings
         self._prompts: dict[tuple[str, str], Prompt] = {}
 
-    async def handle_message(
-        self, tenant_id: str, channel: str, external_ref: str, text: str
-    ) -> AsyncIterator[AgentEvent]:
+    async def handle_message(self, message: InboundMessage) -> AsyncIterator[AgentEvent]:
+        tenant_id, text = message.tenant_id, message.text
         if tenant_id not in self._tenants:
             raise ValueError(f"Unknown tenant {tenant_id!r}")
-        conversation = await self._store.conversation(tenant_id, channel, external_ref)
+        conversation = await self._store.conversation(
+            tenant_id, message.channel, message.conversation_ref
+        )
         await self._store.add_message(conversation, "customer", text)
 
         if conversation.status == "escalated":
@@ -171,6 +178,11 @@ class Agent:
             await self._store.add_message(conversation, "assistant", ESCALATED_REPLY)
             yield TextDelta(ESCALATED_REPLY)
             yield TurnDone(conversation.id, ESCALATED_REPLY, [], escalated=True)
+            return
+
+        if message.wants_person:
+            async for event in self._escalate_by_code(conversation, PERSON_REQUESTED):
+                yield event
             return
 
         try:
@@ -377,6 +389,17 @@ class Agent:
             content = "Not verified: too many failed attempts in this conversation."
             return _ToolOutcome(
                 name, _tool_result(block["id"], content), False, "locked", None, VERIFICATION_LOCKED
+            )
+        # Also per order, across conversations: a new chat must not mean three new guesses.
+        if (
+            await self._store.order_verification_failures(
+                conversation.tenant_id, order_id, ORDER_VERIFICATION_WINDOW
+            )
+            >= MAX_ORDER_VERIFICATION_FAILURES
+        ):
+            content = "Not verified: too many failed attempts for this order."
+            return _ToolOutcome(
+                name, _tool_result(block["id"], content), False, "locked", None, ORDER_LOCKED
             )
         commerce = self._systems.commerce(conversation.tenant_id)
         try:

@@ -1,0 +1,370 @@
+"""The chat endpoint: widget keys, sessions, streamed replies, history, limits, and failures.
+Model replies are scripted; rate limits and locks use the local Redis (skipped if it is
+not running, like the database tests)."""
+
+import asyncio
+import json
+import os
+import uuid
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any
+
+import httpx2
+import pytest
+import redis.asyncio as redis
+from agent_fakes import FakeSystems, ScriptedGateway, answer, calls, tool_use
+from alembic import command
+from alembic.config import Config
+from kb_fakes import FakeGateway, StaticHelpCenter, load_articles
+from sqlalchemy import create_engine
+from sqlalchemy import text as sql
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+
+from solvestar_api.agent.agent import Agent
+from solvestar_api.agent.store import AgentStore
+from solvestar_api.chat.guard import ChatGuard
+from solvestar_api.chat.routes import (
+    ERROR_MESSAGE,
+    TALK_TO_PERSON,
+    WIDGET_KEY_HEADER,
+    ChatService,
+    _run_turn,
+    _stream,
+)
+from solvestar_api.main import create_app
+from solvestar_api.retrieval.ingest import ingest
+from solvestar_api.retrieval.search import Retriever
+from solvestar_api.settings import Settings
+from solvestar_api.tenants.config import load_tenant_configs
+from solvestar_domain.channels import InboundMessage
+
+pytestmark = pytest.mark.anyio
+
+REPO_ROOT = Path(__file__).parents[3]
+ALEMBIC_INI = Path(__file__).parents[1] / "alembic.ini"
+REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/0")
+TENANTS = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
+OUTDOOR_KEY = TENANTS["eastwind-outdoor"].chat.widget_key  # type: ignore[union-attr]
+HOME_KEY = TENANTS["eastwind-home"].chat.widget_key  # type: ignore[union-attr]
+RETURN_POLICY = "https://help.eastwind-outdoor.example/articles/return-policy"
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture(scope="module")
+def database_url(make_database: Callable[[str], str]) -> str:
+    url = make_database("solvestar_chat_test")
+    config = Config(ALEMBIC_INI)
+    config.attributes["database_url"] = url
+    command.upgrade(config, "head")
+    sync_engine = create_engine(url)
+    with sync_engine.begin() as conn:
+        for tenant_id in TENANTS:
+            conn.execute(
+                sql("INSERT INTO tenants (id, name, config_version) VALUES (:id, :id, 1)"),
+                {"id": tenant_id},
+            )
+    sync_engine.dispose()
+
+    async def build() -> None:
+        engine = create_async_engine(url)
+        help_center = StaticHelpCenter(load_articles("outdoor"))
+        await ingest(engine, FakeGateway().client(), help_center, "eastwind-outdoor")
+        await engine.dispose()
+
+    asyncio.run(build())
+    return url
+
+
+@pytest.fixture
+async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
+    engine = create_async_engine(database_url)
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+async def guard() -> AsyncIterator[ChatGuard]:
+    client = redis.Redis.from_url(REDIS_URL)
+    try:
+        await client.ping()
+    except redis.ConnectionError:
+        await client.aclose()
+        if os.environ.get("CI"):
+            raise
+        pytest.skip("Redis is not running; start it with `make up`")
+    prefix = f"test-chat-{uuid.uuid4().hex[:8]}:"
+    yield ChatGuard(client, prefix)
+    keys = [key async for key in client.scan_iter(f"{prefix}*")]
+    if keys:
+        await client.delete(*keys)
+    await client.aclose()
+
+
+def _service(
+    engine: AsyncEngine, gateway: ScriptedGateway, guard: ChatGuard, **settings: Any
+) -> ChatService:
+    client = gateway.client()
+    config = Settings(prompts_dir=REPO_ROOT / "config" / "prompts", **settings)
+    agent = Agent(
+        engine,
+        client,
+        Retriever(engine, client, min_relevance=0.3),
+        FakeSystems(),
+        TENANTS,
+        config,
+    )
+    store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
+    return ChatService(agent, store, guard, TENANTS, config)
+
+
+def _client(service: ChatService) -> httpx2.AsyncClient:
+    app = create_app(service.settings, chat=service)
+    return httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://api.test")
+
+
+async def _session(client: httpx2.AsyncClient, key: str = OUTDOOR_KEY) -> str:
+    response = await client.post("/chat/sessions", headers={WIDGET_KEY_HEADER: key})
+    assert response.status_code == 200
+    ref: str = response.json()["conversation"]
+    return ref
+
+
+async def _send(
+    client: httpx2.AsyncClient, ref: str, text: str = "", key: str = OUTDOOR_KEY, **extra: Any
+) -> httpx2.Response:
+    return await client.post(
+        "/chat/messages",
+        json={"conversation": ref, "text": text, **extra},
+        headers={WIDGET_KEY_HEADER: key},
+    )
+
+
+def _events(response: httpx2.Response) -> list[tuple[str, dict[str, Any]]]:
+    events = []
+    for block in response.text.strip().split("\n\n"):
+        if block.startswith(":"):
+            continue  # keepalive
+        fields = dict(line.split(": ", 1) for line in block.split("\n"))
+        events.append((fields["event"], json.loads(fields["data"])))
+    return events
+
+
+async def test_unknown_or_missing_widget_key_is_rejected(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    async with _client(_service(engine, ScriptedGateway(), guard)) as client:
+        unknown = await client.post("/chat/sessions", headers={WIDGET_KEY_HEADER: "wk_nope"})
+        missing = await client.post("/chat/sessions")
+
+    assert unknown.status_code == 401
+    assert missing.status_code == 422
+
+
+async def test_session_and_a_streamed_reply_with_citations(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(tool_use("search_knowledge_base", {"query": "return a used tent"})),
+            answer(f"Yes, within 60 days. See [Return policy]({RETURN_POLICY})."),
+        ]
+    )
+    async with _client(_service(engine, gateway, guard)) as client:
+        started = await client.post("/chat/sessions", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY})
+        ref = started.json()["conversation"]
+        response = await _send(client, ref, "Can I return a tent I used once?")
+
+    assert started.json()["brand"] == "Eastwind Outdoor"
+    assert "AI assistant" in started.json()["disclosure"]
+    assert ref.startswith("chat_") and len(ref) > 20
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = _events(response)
+    names = [name for name, _ in events]
+    assert names[0] == "status" and events[0][1] == {"text": "Searching the help center…"}
+    assert set(names[1:-1]) == {"delta"} and names[-1] == "done"
+    streamed = "".join(data["text"] for name, data in events if name == "delta")
+    done = events[-1][1]
+    assert done["text"] == streamed
+    assert done["escalated"] is False
+    assert done["citations"] == [{"url": RETURN_POLICY, "title": "Return policy"}]
+    # Nothing internal reaches the browser.
+    for internal in ("search_knowledge_base", "return a used tent", "triage", "cost"):
+        assert internal not in response.text
+
+
+async def test_history_has_the_conversation_for_a_reloaded_page(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    gateway = ScriptedGateway(replies=[answer("Hello! How can I help?")])
+    async with _client(_service(engine, gateway, guard)) as client:
+        ref = await _session(client)
+        await _send(client, ref, "Hi")
+        history = await client.get(
+            f"/chat/conversations/{ref}/messages", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY}
+        )
+
+    assert history.json() == {
+        "messages": [
+            {"role": "customer", "text": "Hi"},
+            {"role": "assistant", "text": "Hello! How can I help?"},
+        ],
+        "escalated": False,
+    }
+
+
+async def test_talk_to_person_hands_over(engine: AsyncEngine, guard: ChatGuard) -> None:
+    gateway = ScriptedGateway()
+    async with _client(_service(engine, gateway, guard)) as client:
+        ref = await _session(client)
+        response = await _send(client, ref, action="talk_to_person")
+        history = await client.get(
+            f"/chat/conversations/{ref}/messages", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY}
+        )
+
+    names = [name for name, _ in _events(response)]
+    assert names[0] == "escalated" and names[-1] == "done"
+    assert _events(response)[-1][1]["escalated"] is True
+    assert "customer asked" not in response.text  # the reason stays internal
+    assert gateway.routes() == ["handoff_summary"]
+    body = history.json()
+    assert body["escalated"] is True
+    assert body["messages"][0] == {"role": "customer", "text": TALK_TO_PERSON}
+    assert [m["role"] for m in body["messages"]] == ["customer", "assistant"]  # no notice
+
+
+async def test_conversations_belong_to_their_store(engine: AsyncEngine, guard: ChatGuard) -> None:
+    async with _client(_service(engine, ScriptedGateway(), guard)) as client:
+        ref = await _session(client, OUTDOOR_KEY)
+        other_store = await _send(client, ref, "Hi", key=HOME_KEY)
+        made_up = await _send(client, "chat_madeup", "Hi")
+        history = await client.get(
+            f"/chat/conversations/{ref}/messages", headers={WIDGET_KEY_HEADER: HOME_KEY}
+        )
+
+    assert other_store.status_code == 404
+    assert made_up.status_code == 404
+    assert history.status_code == 404
+
+
+@pytest.mark.parametrize("text", ["", "   ", "x" * 2001])
+async def test_empty_or_long_messages_are_rejected(
+    engine: AsyncEngine, guard: ChatGuard, text: str
+) -> None:
+    async with _client(_service(engine, ScriptedGateway(), guard)) as client:
+        response = await _send(client, await _session(client), text)
+
+    assert response.status_code == 422
+
+
+async def test_rate_limits(engine: AsyncEngine, guard: ChatGuard) -> None:
+    gateway = ScriptedGateway(replies=[answer("Hello!")])
+    service = _service(
+        engine,
+        gateway,
+        guard,
+        chat_sessions_per_ip_per_hour=1,
+        chat_messages_per_conversation_per_hour=1,
+    )
+    async with _client(service) as client:
+        ref = await _session(client)
+        second_session = await client.post(
+            "/chat/sessions", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY}
+        )
+        first = await _send(client, ref, "Hi")
+        second = await _send(client, ref, "Hi again")
+
+    assert second_session.status_code == 429
+    assert first.status_code == 200
+    assert second.status_code == 429
+
+
+async def test_one_turn_at_a_time(engine: AsyncEngine, guard: ChatGuard) -> None:
+    service = _service(engine, ScriptedGateway(replies=[answer("Hello!")]), guard)
+    async with _client(service) as client:
+        ref = await _session(client)
+        conversation = await service.store.find("eastwind-outdoor", "chat", ref)
+        assert conversation is not None
+        await guard.lock(f"turn:{conversation.id}", 60)  # a reply in progress
+
+        response = await _send(client, ref, "Hello?", client_message_id="m1")
+        await guard.unlock(f"turn:{conversation.id}")
+        retried = await _send(client, ref, "Hello?", client_message_id="m1")
+
+    assert response.status_code == 409
+    assert retried.status_code == 200  # the rejected message was not marked as seen
+
+
+async def test_a_repeated_client_message_id_is_not_answered_twice(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    gateway = ScriptedGateway(replies=[answer("Hello!"), answer("Hello again!")])
+    async with _client(_service(engine, gateway, guard)) as client:
+        ref = await _session(client)
+        first = await _send(client, ref, "Hi", client_message_id="m1")
+        repeat = await _send(client, ref, "Hi", client_message_id="m1")
+        next_message = await _send(client, ref, "Hi again", client_message_id="m2")
+
+    assert first.status_code == 200
+    assert repeat.status_code == 409 and repeat.json()["detail"] == "Duplicate message"
+    assert next_message.status_code == 200
+    assert gateway.routes().count("resolution") == 2
+
+
+async def test_failed_turn_sends_an_error_and_releases_the_lock(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    gateway = ScriptedGateway(replies=[])  # the resolution call finds no reply and raises
+    service = _service(engine, gateway, guard)
+    async with _client(service) as client:
+        ref = await _session(client)
+        response = await _send(client, ref, "Hi")
+
+    assert _events(response)[-1] == ("error", {"message": ERROR_MESSAGE})
+    conversation = await service.store.find("eastwind-outdoor", "chat", ref)
+    assert conversation is not None
+    assert await guard.lock(f"turn:{conversation.id}", 60)
+
+
+async def test_turn_finishes_when_the_browser_disconnects(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(tool_use("search_knowledge_base", {"query": "returns"})),
+            answer("Returns are free within 60 days."),
+        ]
+    )
+    service = _service(engine, gateway, guard)
+    ref = f"chat_{uuid.uuid4().hex}"
+    await service.store.conversation("eastwind-outdoor", "chat", ref)
+    message = InboundMessage(
+        tenant_id="eastwind-outdoor", channel="chat", conversation_ref=ref, text="Returns?"
+    )
+    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    turn = asyncio.create_task(_run_turn(service, message, queue, "turn:test"))
+
+    stream = _stream(queue)
+    assert (await anext(stream)).startswith("event: status")
+    await stream.aclose()  # the browser goes away mid-reply
+    await turn
+
+    conversation = await service.store.find("eastwind-outdoor", "chat", ref)
+    assert conversation is not None
+    history = await service.store.history(conversation.id)
+    assert history[-1] == ("assistant", "Returns are free within 60 days.")
+
+
+async def test_guard_lets_requests_through_when_redis_is_down() -> None:
+    client = redis.Redis.from_url("redis://localhost:1/0", socket_connect_timeout=0.2)
+    guard = ChatGuard(client)
+    try:
+        assert await guard.allow("anything", 1, 60)
+        assert await guard.lock("anything", 60)
+        await guard.unlock("anything")
+    finally:
+        await client.aclose()

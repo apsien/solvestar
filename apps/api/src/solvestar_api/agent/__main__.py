@@ -22,6 +22,7 @@ from solvestar_api.agent.agent import (
     TurnDone,
 )
 from solvestar_api.services import build_services
+from solvestar_domain.channels import InboundMessage
 
 CHANNEL = "chat"
 DIM, RESET = "\033[2m", "\033[0m"
@@ -53,7 +54,10 @@ async def chat(tenant_id: str, conversation: str) -> None:
             if not text:
                 continue
             started = False
-            async for event in agent.handle_message(tenant_id, CHANNEL, conversation, text):
+            inbound = InboundMessage(
+                tenant_id=tenant_id, channel=CHANNEL, conversation_ref=conversation, text=text
+            )
+            async for event in agent.handle_message(inbound):
                 match event:
                     case Triaged(triage=t):
                         _note(

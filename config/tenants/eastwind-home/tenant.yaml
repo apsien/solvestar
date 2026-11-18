@@ -10,5 +10,7 @@ help_center:
 helpdesk:
   adapter: eastwind
   store: home
+chat:
+  widget_key: wk_TnowuC4p9R2f1Q1wvtt4SBTj
 brand:
   description: "home goods: bedding, bath, cookware, kitchen, lighting, rugs, furniture, and decor"

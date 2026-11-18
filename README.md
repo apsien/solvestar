@@ -29,7 +29,7 @@ make check                # lint, type-check, test
 Run a service locally (each in its own terminal):
 
 ```bash
-make run-api              # SolveStar API on :8000
+make run-api              # SolveStar API on :8000 (chat endpoints; needs the gateway and Redis)
 make run-gateway          # LLM gateway on :8001
 make run-eastwind         # simulated Eastwind Commerce API on :8002
 ```
@@ -41,11 +41,22 @@ make kb-ingest
 make kb-search Q="Can I return a tent I used once?"
 ```
 
-Chat with the agent in the terminal (needs the gateway running and the knowledge base built):
+Chat with the agent in the terminal (needs the gateway and the Eastwind API running, and the knowledge base built):
 
 ```bash
 make chat                 # Eastwind Outdoor; TENANT=eastwind-home for the other store
 ```
+
+Or through the chat endpoints that the web widget uses (needs `make run-api` as well). The reply streams back as Server-Sent Events:
+
+```bash
+KEY=$(awk '/widget_key/ {print $2}' config/tenants/eastwind-outdoor/tenant.yaml)
+REF=$(curl -s -X POST localhost:8000/chat/sessions -H "X-Widget-Key: $KEY" | python3 -c 'import sys, json; print(json.load(sys.stdin)["conversation"])')
+curl -N -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY" -H 'Content-Type: application/json' \
+  -d "{\"conversation\": \"$REF\", \"text\": \"Can I return a tent I used once?\"}"
+```
+
+The endpoints and their events are described in `apps/api/src/solvestar_api/chat/routes.py`. More examples (order questions, "talk to a person", duplicate sends, another store's key) are in "How to test (part A)" under 1.6 in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 
 ## Local services
 

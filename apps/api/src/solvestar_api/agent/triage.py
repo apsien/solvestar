@@ -19,6 +19,7 @@ from solvestar_api.gateway import GatewayCallError, GatewayClient
 ROUTE = "triage"
 HISTORY_MESSAGES = 10  # earlier messages given as context
 MAX_MESSAGE_CHARS = 2000
+PERSON_REQUESTED = "The customer asked for a person."
 
 Intent = Literal[
     "order_status",
@@ -82,7 +83,7 @@ class Triaged:
 def escalation_reason(triage: Triage) -> str | None:
     """Why this message goes straight to a person, if it does (DESIGN.md §5.5)."""
     if triage.needs_human:
-        return "The customer asked for a person."
+        return PERSON_REQUESTED
     if triage.abusive:
         return "The customer's messages are abusive."
     if triage.risk == "high" and triage.sentiment == "negative":

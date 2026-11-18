@@ -17,6 +17,7 @@ package = false
 
 [tool.uv.workspace]
 members = ["apps/*", "libs/*"]
+exclude = ["apps/web"]  # the Next.js app (pnpm)
 
 [tool.uv.sources]
 eastwind-mock = { workspace = true }

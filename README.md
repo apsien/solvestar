@@ -15,15 +15,16 @@ AI customer support platform: resolves routine support requests end to end, take
 
 - Docker with Docker Compose
 - [uv](https://docs.astral.sh/uv/) (installs Python 3.12 automatically)
+- Node.js 20.9 or later and [pnpm](https://pnpm.io/) 12, for the web app (`apps/web`)
 
 ## Quick start
 
 ```bash
 cp .env.example .env      # then fill in API keys
-make install              # create the Python environment
+make install              # create the Python environment, install the web app and its test browser
 make up                   # start local infrastructure
 make seed                 # migrate the SolveStar database, load tenants and synthetic Eastwind data
-make check                # lint, type-check, test
+make check                # lint, type-check, test (Python and the web app)
 ```
 
 Run a service locally (each in its own terminal):
@@ -32,6 +33,7 @@ Run a service locally (each in its own terminal):
 make run-api              # SolveStar API on :8000 (chat endpoints; needs the gateway and Redis)
 make run-gateway          # LLM gateway on :8001
 make run-eastwind         # simulated Eastwind Commerce API on :8002
+make run-web              # web app on :3000: demo storefronts with the chat widget
 ```
 
 Build the knowledge base from the help-center articles (needs the gateway and the Eastwind API running) and search it:
@@ -47,7 +49,9 @@ Chat with the agent in the terminal (needs the gateway and the Eastwind API runn
 make chat                 # Eastwind Outdoor; TENANT=eastwind-home for the other store
 ```
 
-Or through the chat endpoints that the web widget uses (needs `make run-api` as well). The reply streams back as Server-Sent Events:
+Or in the browser: with the api and the web app running as well (`make run-api`, `make run-web`), open http://localhost:3000/demo/outdoor or http://localhost:3000/demo/home and use the chat button. Another site embeds the widget with one script tag (see `apps/web/public/widget.js`).
+
+Or through the chat endpoints that the widget uses (needs `make run-api` as well). The reply streams back as Server-Sent Events:
 
 ```bash
 KEY=$(awk '/widget_key/ {print $2}' config/tenants/eastwind-outdoor/tenant.yaml)
@@ -86,6 +90,7 @@ apps/
   api/            API service: agent, knowledge-base ingestion and search (SolveStar database migrations)
   gateway/        LLM gateway: routes, retries, fallbacks, metering, embeddings and reranking
   eastwind-mock/  simulated Eastwind Commerce systems and help-center content
+  web/            Next.js web app: the chat widget and its loader script, demo storefronts
 libs/
   domain/         domain models and ports (interfaces to customer systems)
   adapters/       adapters implementing the ports (Eastwind)
@@ -110,7 +115,10 @@ docs/             plan, design, ADRs
 | `make migrate` | Apply SolveStar database migrations |
 | `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |
 | `make fmt` | Auto-fix lint and formatting |
-| `make check` | Lint, type-check, and test (database tests need `make up`) |
+| `make check` | Lint, type-check, and test, Python and web (database and chat tests need `make up`) |
+| `make run-web` | Web app on :3000 (demo storefronts at `/demo/outdoor` and `/demo/home`) |
+| `make web-check` | The web app only: lint, type-check, and the widget's browser tests against canned api responses |
+| `make e2e-live` | One real conversation per brand in the browser, against the running api, gateway, and Eastwind API (a few cents) |
 | `make smoke-llm` | Call the real Anthropic and Voyage APIs through the gateway's routes (needs `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` in `.env`; costs well under a cent) |
 | `make kb-ingest [TENANT=…]` | Build and activate a new knowledge-base version from the help-center articles |
 | `make kb-search Q="…" [TENANT=…]` | Search a tenant's knowledge base (default `eastwind-outdoor`) |

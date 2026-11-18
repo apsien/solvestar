@@ -1,10 +1,14 @@
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
 
-.PHONY: install up down logs migrate seed run-api run-gateway run-eastwind lint fmt typecheck test check smoke-llm \
-	kb-ingest kb-search eval-retrieval clear-embedding-cache chat agent-scenarios
+.PHONY: install up down logs migrate seed run-api run-gateway run-eastwind run-web lint fmt typecheck test check smoke-llm \
+	kb-ingest kb-search eval-retrieval clear-embedding-cache chat agent-scenarios web-install web-check e2e-live
 
-install:
+install: web-install
 	uv sync
+
+# The web app (apps/web): pnpm packages and the browser for its Playwright tests.
+web-install:
+	cd apps/web && pnpm install --frozen-lockfile && pnpm exec playwright install chromium
 
 up:
 	$(COMPOSE) up -d
@@ -31,6 +35,10 @@ run-gateway:
 run-eastwind:
 	uv run uvicorn eastwind_mock.main:app --reload --port 8002
 
+# Demo storefronts with the chat widget: http://localhost:3000/demo/outdoor and /demo/home.
+run-web:
+	cd apps/web && pnpm dev
+
 lint:
 	uv run ruff check .
 	uv run ruff format --check .
@@ -45,7 +53,11 @@ typecheck:
 test:
 	uv run pytest
 
-check: lint typecheck test
+check: lint typecheck test web-check
+
+# The web app: lint, types, and the widget's Playwright tests against canned api responses.
+web-check:
+	cd apps/web && pnpm lint && pnpm typecheck && pnpm test
 
 # Calls the real Anthropic and Voyage APIs (costs well under a cent); needs ANTHROPIC_API_KEY
 # and VOYAGE_API_KEY in .env.
@@ -81,3 +93,9 @@ agent-scenarios:
 # chunk again.
 clear-embedding-cache:
 	$(COMPOSE) exec -T redis sh -c "redis-cli --scan --pattern 'emb:v1:*' | xargs -r redis-cli del"
+
+# The widget in a browser, one real conversation per brand. Needs the api, the gateway, and the
+# Eastwind API running and both knowledge bases ingested; uses `make run-web` if it is running.
+# Calls the real models (a few cents).
+e2e-live:
+	cd apps/web && pnpm test:live

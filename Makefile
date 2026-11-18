@@ -1,7 +1,7 @@
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
 
 .PHONY: install up down logs migrate seed run-api run-gateway run-eastwind lint fmt typecheck test check smoke-llm \
-	kb-ingest kb-search eval-retrieval
+	kb-ingest kb-search eval-retrieval clear-embedding-cache
 
 install:
 	uv sync
@@ -64,3 +64,8 @@ kb-search:
 # Retrieval quality on evals/datasets/retrieval/eastwind.yaml (calls Voyage; about a cent per run).
 eval-retrieval:
 	uv run python -m solvestar_api.retrieval.evaluate
+
+# Deletes the gateway's cached embeddings (Redis keys emb:v1:*); the next ingest embeds every
+# chunk again.
+clear-embedding-cache:
+	$(COMPOSE) exec -T redis sh -c "redis-cli --scan --pattern 'emb:v1:*' | xargs -r redis-cli del"

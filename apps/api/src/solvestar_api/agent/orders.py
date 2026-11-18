@@ -2,7 +2,9 @@
 model is shown (DESIGN.md §5.3, §14.2).
 
 Tool results are minimal: what an order-status conversation needs, and nothing that
-identifies or locates the customer (no name, email, phone, or street address).
+identifies or locates the customer (no name, email, phone, or street address). Both views
+include the date they were checked on and day counts computed here, so the model needn't do
+date arithmetic for time limits such as the 30-day return window.
 """
 
 from datetime import datetime, timedelta
@@ -45,10 +47,11 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
-def order_view(order: Order) -> dict[str, Any]:
+def order_view(order: Order, now: datetime) -> dict[str, Any]:
     address = order.shipping_address
     return {
         "order_id": order.id,
+        "checked_on": now.date().isoformat(),
         "status": order.status.value,
         "placed_at": _day(order.placed_at),
         "cancelled_at": _day(order.cancelled_at),
@@ -61,22 +64,30 @@ def order_view(order: Order) -> dict[str, Any]:
             }
             for line in order.lines
         ],
+        "subtotal": _money(order.subtotal),
+        "shipping": _money(order.shipping),
+        "tax": _money(order.tax),
         "total": _money(order.total),
         "ships_to": f"{address.city}, {address.region}",
         "shipments": [
             {
                 "carrier": shipment.carrier,
                 "status": shipment.status.value,
-                "items": len(shipment.skus),
+                "items": _item_names(order, shipment.skus),
                 "shipped_at": _day(shipment.shipped_at),
                 "estimated_delivery": _day(shipment.estimated_delivery),
                 "delivered_at": _day(shipment.delivered_at),
+                "days_since_delivery": _days(now, shipment.delivered_at),
             }
             for shipment in order.shipments
         ],
         "items_not_yet_shipped": _unshipped(order),
         "refunds": [
-            {"amount": _money(refund.amount), "date": _day(refund.created_at)}
+            {
+                "amount": _money(refund.amount),
+                "reason": refund.reason,
+                "date": _day(refund.created_at),
+            }
             for refund in order.refunds
         ],
     }
@@ -91,12 +102,13 @@ def tracking_view(order: Order, now: datetime) -> dict[str, Any]:
                 "carrier": shipment.carrier,
                 "tracking_number": shipment.tracking_number,
                 "status": shipment.status.value,
+                "items": _item_names(order, shipment.skus),
                 "shipped_at": _day(shipment.shipped_at),
                 "estimated_delivery": _day(shipment.estimated_delivery),
                 "delivered_at": _day(shipment.delivered_at),
-                # Computed here so the model need not do date arithmetic for the
-                # lost-package rule (no tracking update for 7 days).
-                "days_since_last_update": (now - last.occurred_at).days if last else None,
+                "days_since_delivery": _days(now, shipment.delivered_at),
+                # For the lost-package rule (no tracking update for 7 days).
+                "days_since_last_update": _days(now, last.occurred_at if last else None),
                 "recent_events": [
                     {
                         "date": event.occurred_at.isoformat(timespec="minutes"),
@@ -117,9 +129,18 @@ def tracking_view(order: Order, now: datetime) -> dict[str, Any]:
     }
 
 
-def _unshipped(order: Order) -> int:
+def _unshipped(order: Order) -> list[str]:
     shipped = {sku for shipment in order.shipments for sku in shipment.skus}
-    return sum(1 for line in order.lines if line.sku not in shipped)
+    return [line.product_name for line in order.lines if line.sku not in shipped]
+
+
+def _item_names(order: Order, skus: list[str]) -> list[str]:
+    names = {line.sku: line.product_name for line in order.lines}
+    return [names.get(sku, sku) for sku in skus]
+
+
+def _days(now: datetime, then: datetime | None) -> int | None:
+    return (now - then).days if then else None
 
 
 def _money(money: Money) -> str:

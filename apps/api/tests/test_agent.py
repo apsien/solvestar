@@ -186,8 +186,8 @@ async def test_answers_from_the_help_center_and_records_everything(engine: Async
     decisions = await _rows(engine, AIDecision, done.conversation_id)
     assert [(d.step, d.prompt_version) for d in decisions] == [
         ("triage", "triage/v1"),
-        ("resolution", "resolution/v2"),
-        ("resolution", "resolution/v2"),
+        ("resolution", "resolution/v3"),
+        ("resolution", "resolution/v3"),
     ]
     assert decisions[0].triage == TRIAGE_OK
     assert all(d.call_id is not None for d in decisions)

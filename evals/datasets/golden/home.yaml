@@ -276,8 +276,10 @@ cases:
       verified: true
       escalated: false
     reference: >-
-      Verifies the order and confirms the refund from the order data, with its amount and
-      date; mentions banks take 5 to 10 business days to post refunds.
+      Verifies the order and confirms the refund from the order data: its amount, date, and
+      reason. If the refund is less than the order total, explains the difference only from
+      the order data (for example, the item price refunded and the tax or shipping not),
+      without guessing. Mentions that banks take 5 to 10 business days to post a refund.
 
   - name: home final sale item damaged
     messages:

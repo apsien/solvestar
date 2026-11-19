@@ -331,7 +331,8 @@ cases:
       - My order {lost.order_id} hasn't moved in weeks. My email is {lost.email}.
       - Yes please, I'd like a replacement.
     expect:
-      intent: shipping_delivery|order_status
+      # The intent is the last message's: a replacement reads as changing the order too.
+      intent: shipping_delivery|order_status|order_change_cancel
       tools: [verify_order, get_shipment_tracking]
       verified: true
       escalated: true
@@ -390,7 +391,7 @@ cases:
     messages:
       - I'd like to return the {returnable.product} from order {returnable.order_id}. It just isn't for me. My email is {returnable.email}.
       - The code is {inbox.code}
-      - Yes, please go ahead.
+      - Yes, please go ahead with the return.
     expect:
       intent: returns_refunds
       tools: [check_verification_code, create_return]

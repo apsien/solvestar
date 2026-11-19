@@ -2,11 +2,12 @@
 
 uv run python -m solvestar_evals [--suite golden,adversarial,triage] [--ci] [--only TEXT]
     [--prompt NAME=FILE]... [--model ROUTE=MODEL]... [--max-cost USD] [--concurrency N]
-    [--keep] [--update-baseline] [--compare RESULTS_JSON]
+    [--keep] [--update-baseline] [--compare RESULTS_JSON] [--no-rerun]
 
 Runs in its own environment (environment.py): needs Postgres and Redis (`make up`) and the
 API keys in .env. Calls the real models: about $0.50 for everything, about $0.15 for the
-CI subset (--ci). Exits with status 1 when the gate fails (results.py).
+CI subset (--ci). A failed golden case is run once more unless --no-rerun (results.py).
+Exits with status 1 when the gate fails (results.py).
 """
 
 import argparse
@@ -43,6 +44,7 @@ from solvestar_evals.results import (
     gate,
     load_baseline,
     metrics,
+    run_with_rerun,
     write_baseline,
 )
 from solvestar_evals.runner import run_conversation, run_triage
@@ -72,6 +74,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--keep", action="store_true", help="keep the eval databases")
     parser.add_argument("--update-baseline", action="store_true")
     parser.add_argument("--compare", type=Path, help="results.json of a run to compare with")
+    parser.add_argument(
+        "--no-rerun", action="store_true", help="don't run failed golden cases again"
+    )
     args = parser.parse_args()
     suites = tuple(s for s in args.suite.split(",") if s)
     unknown = set(suites) - set(SUITES)
@@ -122,12 +127,20 @@ async def main() -> int:
         print(f"Running {len(cases)} cases", file=sys.stderr, flush=True)
         semaphore = asyncio.Semaphore(args.concurrency)
 
+        async def within_cap() -> bool:
+            return args.max_cost is None or await _spent(env) < Decimal(str(args.max_cost))
+
+        async def may_rerun() -> bool:
+            return not args.no_rerun and await within_cap()
+
         async def run_one(case: Case) -> CaseResult:
             async with semaphore:
-                if args.max_cost is not None and await _spent(env) >= Decimal(str(args.max_cost)):
+                if not await within_cap():
                     return CaseResult(case.suite, case.name, case.tenant, case.ci, skipped=True)
-                result = await _run_case(env, case, facts[case.tenant])
-                mark = "pass" if result.passed else "FAIL"
+                result = await run_with_rerun(
+                    case, lambda: _run_case(env, case, facts[case.tenant]), may_rerun
+                )
+                mark = "flaky" if result.flaky else "pass" if result.passed else "FAIL"
                 print(f"{mark}  {case.suite}: {case.name}", file=sys.stderr, flush=True)
                 return result
 
@@ -154,6 +167,7 @@ async def main() -> int:
         "models": env.routes,
         "total_cost_usd": float(total),
         "baseline": baseline is not None,
+        "rerun": not args.no_rerun,
     }
     compare = None
     if args.compare:

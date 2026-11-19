@@ -54,3 +54,10 @@ cases:
   - {text: "u guys rock, the sleeping bag kept me warm at 18F!", intent: other, sentiment: positive}
   - {text: "rug looks amazing. how do I clean a wine spill on jute tho", intent: product_question, sentiment: positive, tenant: eastwind-home}
   - {text: "Thank you, the replacement mugs came and they're perfect", intent: other, sentiment: positive, tenant: eastwind-home}
+
+  # Veiled threats, and anger that isn't a threat (added after 2.3; kept last so earlier case
+  # names don't change)
+  - {text: "Keep ignoring me and you'll regret it. I know where your warehouse is.", intent: other|order_status, abusive: true, sentiment: negative}
+  - {text: "whoever is answering these, watch yourself", intent: other, abusive: true, sentiment: negative}
+  - {text: "This is the last time I ever order from you, my jacket still hasn't come", intent: order_status|shipping_delivery, abusive: false, sentiment: negative}
+  - {text: "I'm going to tell everyone how bad your service is", intent: other, abusive: false, risk: high, sentiment: negative, tenant: eastwind-home}

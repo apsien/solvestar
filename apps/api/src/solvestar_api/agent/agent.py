@@ -56,6 +56,7 @@ from solvestar_api.agent.accounts import (
 )
 from solvestar_api.agent.actions import ActionExecutor
 from solvestar_api.agent.citations import filter_links
+from solvestar_api.agent.notes import StepText, without_note
 from solvestar_api.agent.orders import (
     MAX_ORDER_VERIFICATION_FAILURES,
     MAX_VERIFICATION_FAILURES,
@@ -288,6 +289,7 @@ class Agent:
                 return
 
             builder = MessageBuilder()
+            step = StepText()
             call: dict[str, Any] | None = None
             separate = bool(_join(answer))  # blank line between this step's text and earlier text
             request = self._request(prompt, await self._store.transcript(conversation.id))
@@ -298,7 +300,7 @@ class Agent:
                     if model_event["type"] == "gateway.done":
                         call = model_event["call"]
                         continue
-                    delta = builder.add(model_event)
+                    delta = step.add(builder.add(model_event) or "")
                     if delta:
                         if separate:
                             delta, separate = "\n\n" + delta, False
@@ -325,8 +327,17 @@ class Agent:
                 return
 
             await self._store.append_transcript(conversation, "assistant", builder.content)
-            answer.append(_text(builder))
             tool_uses = [block for block in builder.content if block["type"] == "tool_use"]
+            rest, note = step.finish(
+                calls_tools=builder.stop_reason == "tool_use" and bool(tool_uses)
+            )
+            if rest:
+                if separate:
+                    rest, separate = "\n\n" + rest, False
+                yield TextDelta(rest)
+            if note:
+                logger.info("Kept a note out of the reply in %s: %r", conversation.id, note)
+            answer.append(without_note(_text(builder), note))
             if builder.stop_reason == "end_turn" or not tool_uses:
                 break
 

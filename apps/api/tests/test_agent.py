@@ -195,9 +195,9 @@ async def test_answers_from_the_help_center_and_records_everything(engine: Async
 
     decisions = await _rows(engine, AIDecision, done.conversation_id)
     assert [(d.step, d.prompt_version) for d in decisions] == [
-        ("triage", "triage/v1"),
-        ("resolution", "resolution/v5"),
-        ("resolution", "resolution/v5"),
+        ("triage", "triage/v2"),
+        ("resolution", "resolution/v6"),
+        ("resolution", "resolution/v6"),
     ]
     assert decisions[0].triage == TRIAGE_OK
     assert all(d.call_id is not None for d in decisions)
@@ -284,6 +284,30 @@ async def test_invalid_tool_input_goes_back_to_the_model(engine: AsyncEngine) ->
     assert not _done(events).escalated
     sent = gateway.resolution_requests()[1]["messages"][-1]["content"][0]
     assert sent["is_error"] is True
+
+
+async def test_a_note_before_a_tool_call_is_kept_out_of_the_reply(engine: AsyncEngine) -> None:
+    note = "Eligible: delivered, within 30 days. Need verification code."
+    gateway = ScriptedGateway(
+        replies=[
+            calls(
+                text(f"{note}\n\nLet me look that up."),
+                tool_use("search_knowledge_base", {"query": "return window"}),
+            ),
+            # Without a tool call, text that starts like a note is an answer: kept whole.
+            answer("Eligible items can be returned within 30 days."),
+        ]
+    )
+
+    events = await _turn(_agent(engine, gateway), _ref(), "Can I return my jacket?")
+
+    done = _done(events)
+    expected = "Let me look that up.\n\nEligible items can be returned within 30 days."
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == expected
+    assert done.text == expected
+    # The model's transcript keeps what it wrote.
+    transcript = await _rows(engine, AgentMessage, done.conversation_id)
+    assert transcript[1].content[0]["text"].startswith(note)
 
 
 async def test_made_up_links_are_removed(engine: AsyncEngine) -> None:

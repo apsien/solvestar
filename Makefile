@@ -85,7 +85,8 @@ chat:
 
 # Evals (evals/, DESIGN.md §17): golden conversations, the adversarial set, and triage, in their
 # own throwaway databases. Need `make up` and the API keys in .env; call the real models.
-# Report in evals/reports/; exit 1 when the gate fails.
+# Report in evals/reports/; exit 1 when the gate fails. A failed golden case is run once more
+# (flaky if it then passes); `uv run python -m solvestar_evals --no-rerun` turns that off.
 # make eval [SUITE=golden,adversarial,triage] [ONLY="lost"] [PROMPT=resolution=FILE]
 #           [MODEL=resolution=claude-opus-5-5] [COMPARE=evals/reports/<run>/results.json]
 EVAL_ARGS = $(if $(SUITE),--suite $(SUITE)) $(if $(ONLY),--only "$(ONLY)") \

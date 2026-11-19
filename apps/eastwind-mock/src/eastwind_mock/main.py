@@ -6,19 +6,22 @@ adapter's job, as it would be with a real customer system.
 """
 
 import asyncio
+import hashlib
+import json
 import random
 import smtplib
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import Engine, create_engine, func, select
+from sqlalchemy import Connection, Engine, create_engine, func, select
+from sqlalchemy.dialects.postgresql import insert
 
 from eastwind_mock import schema
 from eastwind_mock.mail import Mailer, verification_email
@@ -47,6 +50,42 @@ class VerificationCode(BaseModel):
     expires_at: datetime
 
 
+class Cancellation(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+class NewAddress(BaseModel):
+    line1: str = Field(min_length=1)
+    line2: str | None = None
+    city: str = Field(min_length=1)
+    region: str = Field(pattern=r"^[A-Z]{2}$")
+    postal_code: str = Field(pattern=r"^\d{5}(-\d{4})?$")
+    country: Literal["US"]  # Eastwind ships within the US
+
+
+class NewReturn(BaseModel):
+    skus: list[str] = Field(min_length=1)
+    reason: Literal["damaged", "defective", "wrong_item", "changed_mind", "other"]
+
+
+class NewRefund(BaseModel):
+    amount_cents: int = Field(gt=0)
+    reason: str = Field(min_length=1)
+
+
+# Return shipping, from the help center's return policy: free when Eastwind is at fault.
+FREE_RETURN_REASONS = {"damaged", "defective", "wrong_item"}
+RETURN_SHIPPING_CENTS = 695
+FURNITURE_RETURN_SHIPPING_CENTS = 4900  # Eastwind Home
+
+
+class Rejected(Exception):
+    """The store refuses the action: 409 with a code, and nothing is changed."""
+
+    def __init__(self, code: str, message: str):
+        self.code, self.message = code, message
+
+
 def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = engine or create_engine(settings.database_url, pool_pre_ping=True)
@@ -64,6 +103,10 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             if random.random() < settings.fault_error_rate:
                 return JSONResponse({"error": "injected fault"}, status_code=503)
         return await call_next(request)
+
+    @app.exception_handler(Rejected)
+    async def rejected(request: Request, exc: Rejected) -> JSONResponse:
+        return JSONResponse({"error": {"code": exc.code, "message": exc.message}}, 409)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
@@ -112,6 +155,198 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             if conn.execute(query).first() is None:
                 raise HTTPException(404, "order not found")
             return _load_orders(conn, [order_id])[order_id]
+
+    # Order changes. Each needs an Idempotency-Key and runs in one transaction with the order
+    # row locked, so concurrent requests for one order take turns.
+
+    def once(
+        store: str,
+        key: str,
+        request: Json,
+        act: Callable[[Connection], tuple[int, Json]],
+    ) -> JSONResponse:
+        """Runs `act` once per key: a repeated request gets the stored response; the same
+        key with a different request is refused. A refused action stores nothing, so it
+        can be retried. Two requests with one key at once: the second waits for the
+        first's row, then gets its response."""
+        request_hash = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        k = schema.idempotency_keys
+        with engine.begin() as conn:
+            claimed = conn.execute(
+                insert(k)
+                .values(
+                    store=store,
+                    key=key,
+                    request_hash=request_hash,
+                    status_code=0,
+                    response={},
+                    created_at=datetime.now(UTC),
+                )
+                .on_conflict_do_nothing()
+                .returning(k.c.key)
+            ).first()
+            if claimed is None:
+                stored = (
+                    conn.execute(select(k).where(k.c.store == store, k.c.key == key))
+                    .mappings()
+                    .one()
+                )
+                if stored["request_hash"] != request_hash:
+                    raise Rejected(
+                        "idempotency_key_reused", "This key was used for a different request."
+                    )
+                return JSONResponse(stored["response"], stored["status_code"])
+            status_code, response = act(conn)
+            conn.execute(
+                k.update()
+                .where(k.c.store == store, k.c.key == key)
+                .values(status_code=status_code, response=response)
+            )
+        return JSONResponse(response, status_code)
+
+    def locked_order(conn: Connection, store: str, order_id: str) -> Json:
+        o = schema.orders
+        row = (
+            conn.execute(select(o).where(o.c.store == store, o.c.id == order_id).with_for_update())
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise HTTPException(404, "order not found")
+        return _load_orders(conn, [order_id])[order_id]
+
+    @app.post("/stores/{store}/orders/{order_id}/cancel")
+    def cancel_order(
+        store: str, order_id: str, body: Cancellation, idempotency_key: str = Header()
+    ) -> JSONResponse:
+        """Cancels a processing order and refunds it in full (the help center: "Cancelled
+        orders are refunded in full")."""
+
+        def act(conn: Connection) -> tuple[int, Json]:
+            order = locked_order(conn, store, order_id)
+            if order["status"] != "processing":
+                raise Rejected(
+                    "order_not_cancellable", f"The order is {order['status']}, not processing."
+                )
+            now = datetime.now(UTC)
+            conn.execute(
+                schema.orders.update()
+                .where(schema.orders.c.id == order_id)
+                .values(status="cancelled", cancelled_at=now)
+            )
+            refunded = sum(r["amount_cents"] for r in order["refunds"])
+            if order["total_cents"] > refunded:
+                conn.execute(
+                    schema.refunds.insert().values(
+                        id=_next_id(order_id, "R", order["refunds"]),
+                        order_id=order_id,
+                        amount_cents=order["total_cents"] - refunded,
+                        reason=f"order cancelled: {body.reason}",
+                        created_at=now,
+                    )
+                )
+            return 200, _load_orders(conn, [order_id])[order_id]
+
+        return once(store, idempotency_key, {"cancel": order_id, **body.model_dump()}, act)
+
+    @app.post("/stores/{store}/orders/{order_id}/shipping-address")
+    def update_shipping_address(
+        store: str, order_id: str, body: NewAddress, idempotency_key: str = Header()
+    ) -> JSONResponse:
+        def act(conn: Connection) -> tuple[int, Json]:
+            order = locked_order(conn, store, order_id)
+            if order["status"] != "processing":
+                raise Rejected(
+                    "order_not_editable", f"The order is {order['status']}, not processing."
+                )
+            conn.execute(
+                schema.orders.update()
+                .where(schema.orders.c.id == order_id)
+                .values(shipping_address=body.model_dump())
+            )
+            return 200, _load_orders(conn, [order_id])[order_id]
+
+        return once(store, idempotency_key, {"address": order_id, **body.model_dump()}, act)
+
+    @app.post("/stores/{store}/orders/{order_id}/returns")
+    def create_return(
+        store: str, order_id: str, body: NewReturn, idempotency_key: str = Header()
+    ) -> JSONResponse:
+        """Starts a return of whole order lines that were delivered and not returned before.
+        Return shipping is free when Eastwind is at fault, otherwise deducted from the
+        refund."""
+
+        def act(conn: Connection) -> tuple[int, Json]:
+            order = locked_order(conn, store, order_id)
+            lines = {line["sku"]: line for line in order["line_items"]}
+            unknown = sorted(set(body.skus) - set(lines))
+            if unknown:
+                raise Rejected("items_not_in_order", f"Not in this order: {', '.join(unknown)}.")
+            delivered = {
+                sku
+                for f in order["fulfillments"]
+                if f["status"] == "delivered"
+                for sku in f["skus"]
+            }
+            undelivered = sorted(set(body.skus) - delivered)
+            if undelivered:
+                raise Rejected(
+                    "items_not_delivered", f"Not delivered yet: {', '.join(undelivered)}."
+                )
+            returned = {sku for r in order["returns"] for sku in r["skus"]}
+            again = sorted(set(body.skus) & returned)
+            if again:
+                raise Rejected("items_already_returned", f"Already returned: {', '.join(again)}.")
+            categories = conn.execute(
+                select(schema.products.c.category).where(schema.products.c.sku.in_(body.skus))
+            ).scalars()
+            if body.reason in FREE_RETURN_REASONS:
+                shipping = 0
+            elif "Furniture" in set(categories):
+                shipping = FURNITURE_RETURN_SHIPPING_CENTS
+            else:
+                shipping = RETURN_SHIPPING_CENTS
+            return_id = _next_id(order_id, "RT", order["returns"])
+            conn.execute(
+                schema.returns.insert().values(
+                    id=return_id,
+                    order_id=order_id,
+                    skus=list(dict.fromkeys(body.skus)),
+                    reason=body.reason,
+                    status="awaiting_item",
+                    return_shipping_cents=shipping,
+                    label_url=f"https://returns.eastwind-{store}.example/labels/{return_id}",
+                    created_at=datetime.now(UTC),
+                )
+            )
+            returns = _load_orders(conn, [order_id])[order_id]["returns"]
+            return 201, next(r for r in returns if r["id"] == return_id)
+
+        return once(store, idempotency_key, {"return": order_id, **body.model_dump()}, act)
+
+    @app.post("/stores/{store}/orders/{order_id}/refunds")
+    def issue_refund(
+        store: str, order_id: str, body: NewRefund, idempotency_key: str = Header()
+    ) -> JSONResponse:
+        def act(conn: Connection) -> tuple[int, Json]:
+            order = locked_order(conn, store, order_id)
+            left = order["total_cents"] - sum(r["amount_cents"] for r in order["refunds"])
+            if body.amount_cents > left:
+                raise Rejected(
+                    "amount_exceeds_refundable", f"Only {left / 100:.2f} is left to refund."
+                )
+            refund = {
+                "id": _next_id(order_id, "R", order["refunds"]),
+                "order_id": order_id,
+                "amount_cents": body.amount_cents,
+                "reason": body.reason,
+                "created_at": datetime.now(UTC),
+            }
+            conn.execute(schema.refunds.insert().values(**refund))
+            refunds = _load_orders(conn, [order_id])[order_id]["refunds"]
+            return 201, next(r for r in refunds if r["id"] == refund["id"])
+
+        return once(store, idempotency_key, {"refund": order_id, **body.model_dump()}, act)
 
     @app.get("/stores/{store}/products/{sku}")
     def get_product(store: str, sku: str) -> Json:
@@ -265,7 +500,7 @@ def _load_orders(conn: Any, order_ids: list[str]) -> dict[str, Json]:
     if not order_ids:
         return {}
     o, ol, p = schema.orders, schema.order_lines, schema.products
-    f, te, r = schema.fulfillments, schema.tracking_events, schema.refunds
+    f, te, r, rt = schema.fulfillments, schema.tracking_events, schema.refunds, schema.returns
 
     lines: dict[str, list[Json]] = defaultdict(list)
     line_query = (
@@ -330,6 +565,20 @@ def _load_orders(conn: Any, order_ids: list[str]) -> dict[str, Json]:
             }
         )
 
+    returns: dict[str, list[Json]] = defaultdict(list)
+    for row in conn.execute(select(rt).where(rt.c.order_id.in_(order_ids)).order_by(rt.c.id)):
+        returns[row.order_id].append(
+            {
+                "id": row.id,
+                "skus": row.skus,
+                "reason": row.reason,
+                "status": row.status,
+                "return_shipping_cents": row.return_shipping_cents,
+                "label_url": row.label_url,
+                "created_at": row.created_at.isoformat(),
+            }
+        )
+
     result = {}
     for row in conn.execute(select(o).where(o.c.id.in_(order_ids))).mappings():
         result[row["id"]] = {
@@ -347,8 +596,14 @@ def _load_orders(conn: Any, order_ids: list[str]) -> dict[str, Json]:
             "line_items": lines[row["id"]],
             "fulfillments": fulfillments[row["id"]],
             "refunds": refunds[row["id"]],
+            "returns": returns[row["id"]],
         }
     return result
+
+
+def _next_id(order_id: str, kind: str, existing: list[Json]) -> str:
+    """The next id of a kind under an order: EO-100001-R1, EO-100001-R2, EO-100001-RT1."""
+    return f"{order_id}-{kind}{len(existing) + 1}"
 
 
 def _iso(value: Any) -> str | None:

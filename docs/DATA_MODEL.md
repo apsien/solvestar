@@ -552,6 +552,7 @@ erDiagram
     orders ||--o{ fulfillments : "shipped in"
     fulfillments ||--|{ tracking_events : "tracked by"
     orders ||--o{ refunds : "refunded by"
+    orders ||--o{ returns : "returned in"
     tickets ||--o{ ticket_comments : "has"
 
     products {
@@ -619,6 +620,24 @@ erDiagram
         string reason
         timestamptz created_at
     }
+    returns {
+        string id PK "EO-100034-RT1"
+        string order_id FK "indexed"
+        text_array skus
+        string reason
+        string status "awaiting_item"
+        int return_shipping_cents
+        string label_url
+        timestamptz created_at
+    }
+    idempotency_keys {
+        string store PK
+        string key PK
+        string request_hash
+        int status_code
+        jsonb response
+        timestamptz created_at
+    }
     tickets {
         int id PK "identity, from 5001"
         string store
@@ -644,6 +663,8 @@ erDiagram
 - `fulfillments.skus` lists which products a shipment carries. It is an array rather than a link table, matching how many commerce systems expose it.
 - `tracking_events` are ordered by `seq` within a fulfillment.
 - `tickets` and `ticket_comments` are Eastwind's helpdesk (item 1.5), empty after seeding. SolveStar creates a ticket when it hands a conversation to a person and adds the customer's later messages as comments. A repeated `idempotency_key` returns the existing ticket.
+- `returns` (item 2.3) are returns started through the API, empty after seeding. Return shipping follows the return policy: free for damaged, defective, or wrong items, otherwise 695 (4900 when furniture is returned at Home).
+- `idempotency_keys` (item 2.3) holds the stored response of each order change by its `Idempotency-Key`, per store: a repeated request gets that response instead of acting again, and the same key with a different request (by `request_hash`) is refused. A refused change stores nothing.
 - Order status values: `processing`, `partially_shipped`, `shipped`, `delivered`, `cancelled`. Shipment and tracking status values: `label_created`, `in_transit`, `out_for_delivery`, `delivered`, `exception`.
 
 ### 4.2 Example: a lost-shipment order (planted scenario)
@@ -670,8 +691,9 @@ The mock API returns Eastwind's own JSON shape. The adapter (`libs/adapters/src/
 | `fulfillments` → `fulfillments[]` | `Shipment` | Renamed; status mapped to `ShipmentStatus` |
 | `tracking_events` → `fulfillments[].tracking_events[]` | `TrackingEvent` | |
 | `refunds` → `refunds[]` | `Refund` | `amount_cents` → `amount: Money` |
+| `returns` → `returns[]` | `Return` | `return_shipping_cents` → `return_shipping: Money`; status mapped to `ReturnStatus` |
 
-Error handling at the boundary: a missing record (HTTP 404) becomes `None`; timeouts, connection errors, other non-200 responses, invalid JSON, and payloads that do not match the expected shape all become `UpstreamError`, which the agent turns into a graceful escalation ([FLOWS.md F7](FLOWS.md#f7-degraded-dependencies)).
+Error handling at the boundary: a missing record (HTTP 404) becomes `None` for reads; for order changes, the store's refusals (404, 409, 422) become `ActionRejected` with Eastwind's code, such as `order_not_cancellable`. Timeouts, connection errors, other non-200 responses, invalid JSON, and payloads that do not match the expected shape all become `UpstreamError`, which the agent turns into a graceful escalation ([FLOWS.md F7](FLOWS.md#f7-degraded-dependencies)).
 
 Each tenant is configured with its adapter and store (`config/tenants/eastwind-outdoor/tenant.yaml`: `commerce: {adapter: eastwind, store: outdoor}`), and the adapter prefixes every request with `/stores/<store>`, so one tenant can never read another store's records.
 

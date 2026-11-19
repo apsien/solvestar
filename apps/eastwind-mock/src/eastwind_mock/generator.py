@@ -56,6 +56,7 @@ SCENARIO_COUNTS = {
     "lost_shipment": 6,
     "delayed_shipment": 8,
     "partial_shipment": 10,
+    "processing": 6,  # placed in the last few hours, not shipped: can be cancelled or changed
     "frequent_refunder": 4,  # customers, each with 3 refunds in the last 90 days
 }
 FREQUENT_REFUNDER_REFUNDS = 3
@@ -174,6 +175,7 @@ class _Generator:
             "lost_shipment": (14, 25),
             "delayed_shipment": (7, 9),
             "partial_shipment": (4, 10),
+            "processing": (0.02, 0.3),
         }
         for scenario, (low, high) in windows.items():
             for _ in range(SCENARIO_COUNTS[scenario]):
@@ -236,6 +238,8 @@ class _Generator:
             case "partial_shipment":
                 self._ship(order, skus[:1], shipped_at, transit_days=2)
                 order["status"] = "partially_shipped"
+            case "processing":
+                pass  # not shipped yet
             case "refund_full":
                 fulfillment = self._ship(order, skus, shipped_at, self.rng.randint(2, 6))
                 order["status"] = "delivered"

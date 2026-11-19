@@ -8,7 +8,16 @@ the customer system cannot answer.
 from datetime import datetime
 from typing import Protocol
 
-from solvestar_domain.models import Article, Customer, Order, Product
+from solvestar_domain.models import (
+    Address,
+    Article,
+    Customer,
+    Money,
+    Order,
+    Product,
+    Refund,
+    Return,
+)
 
 
 class CustomerService(Protocol):
@@ -23,6 +32,36 @@ class OrderService(Protocol):
     async def list_orders(self, customer_id: str, limit: int = 10) -> list[Order]:
         """Most recent first."""
         ...
+
+
+class OrderActions(Protocol):
+    """Changes to orders in the customer's commerce system. Each call carries an idempotency
+    key: repeating a call with the same key returns the first call's result without acting
+    again. Raises ActionRejected when the system refuses (the order has shipped, the items
+    weren't delivered, more than is left to refund), and UpstreamError when it can't answer;
+    after an UpstreamError the action may or may not have happened, so callers retry with
+    the same key."""
+
+    async def cancel_order(self, order_id: str, reason: str, idempotency_key: str) -> Order:
+        """Cancels a processing order and refunds it in full."""
+        ...
+
+    async def update_shipping_address(
+        self, order_id: str, address: Address, idempotency_key: str
+    ) -> Order:
+        """Changes where a processing order ships."""
+        ...
+
+    async def create_return(
+        self, order_id: str, skus: list[str], reason: str, idempotency_key: str
+    ) -> Return:
+        """Starts a return of delivered items. `reason`: damaged, defective, wrong_item,
+        changed_mind, or other."""
+        ...
+
+    async def issue_refund(
+        self, order_id: str, amount: Money, reason: str, idempotency_key: str
+    ) -> Refund: ...
 
 
 class ProductService(Protocol):

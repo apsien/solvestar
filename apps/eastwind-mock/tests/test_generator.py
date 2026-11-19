@@ -112,6 +112,10 @@ def test_planted_scenarios(dataset: Dataset) -> None:
         assert fulfillment["estimated_delivery"] < NOW.date()
         assert events[fulfillment["id"]][-1]["description"].startswith("Delayed")
 
+    for order_id in dataset.scenarios["processing"]:
+        assert orders[order_id]["status"] == "processing"
+        assert order_id not in fulfillments
+
     for order_id in dataset.scenarios["partial_shipment"]:
         assert orders[order_id]["status"] == "partially_shipped"
         assert len(fulfillments[order_id]["skus"]) < len(lines[order_id])

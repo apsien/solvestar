@@ -235,7 +235,7 @@ flowchart TB
 | `tenants` | Load tenant config files; sync to the `tenants` table | Config files are the source of truth |
 | `admin` | Console and admin APIs: conversations, approvals, KB, policies, rollout | Role checks per endpoint and tenant |
 
-**Ports and adapters** (`libs/domain`, `libs/adapters`, ADR-008): the core depends only on the ports (`CustomerService`, `OrderService`, `ProductService`, `HelpdeskService`, `NotificationService`, and later write methods). Each tenant is wired to adapters for its own systems. Replacing the Eastwind adapter with one for another commerce platform changes nothing else.
+**Ports and adapters** (`libs/domain`, `libs/adapters`, ADR-008): the core depends only on the ports (`CustomerService`, `OrderService`, `OrderActions`, `ProductService`, `HelpdeskService`, `NotificationService`). Each tenant is wired to adapters for its own systems. Replacing the Eastwind adapter with one for another commerce platform changes nothing else.
 
 ---
 
@@ -252,7 +252,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 5 | gateway → Anthropic API | HTTPS (Anthropic SDK), streaming | Sync | API key (`.env` locally; Secrets Manager or identity federation in AWS) | Backoff with jitter on 429/5xx, honour `retry-after`; circuit breaker | Fall back per route (another model now, Bedrock from 4.4), then `unavailable` | ✅ 1.3 |
 | 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ⏳ 4.4 |
 | 7 | gateway → Voyage AI (embeddings, rerank) | HTTPS REST | Sync | API key (`.env` locally) | Per-attempt timeout; backoff on 429/5xx honouring `retry-after`; circuit breaker; embedding cache in front | Search degrades: keyword-only without embeddings, fused order without the reranker | ✅ 1.4 |
-| 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4); writes ⏳ 2.3 |
+| 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4), writes with `Idempotency-Key` and contract tests (2.3 part A); called by the executor ⏳ 2.3 part B |
 | 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ✅ 1.5 (simulated; retried on the next message); durable retry ⏳ 2.4 |
 | 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
 | 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); chat rate limits and locks let requests through | ✅ gateway embedding cache (1.4); chat rate limits, turn locks, client message ids (1.6) |

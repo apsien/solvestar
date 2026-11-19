@@ -10,6 +10,7 @@ import pytest
 from agent_fakes import NOW, TRIAGE_OK, Reply, make_order, stream_events, text, thinking, tool_use
 
 from solvestar_api.agent.citations import filter_links
+from solvestar_api.agent.notes import HOLD_LIMIT, StepText, without_note
 from solvestar_api.agent.orders import order_view, tracking_view
 from solvestar_api.agent.prompts import PROMPT_VERSIONS, load_prompt, policy_text
 from solvestar_api.agent.streaming import MessageBuilder
@@ -157,3 +158,58 @@ def test_order_views_give_dates_items_and_refunds() -> None:
     )
     assert tracking["shipments"][0]["items"] == ["Ridgeline 2P Tent - Sage"]
     assert tracking["shipments"][0]["days_since_delivery"] == 12
+
+
+def _stream(step: StepText, *deltas: str) -> list[str]:
+    return [step.add(delta) for delta in deltas]
+
+
+def test_a_steps_text_streams_once_its_first_sentence_ends() -> None:
+    step = StepText()
+    assert _stream(step, "Let me ", "check that. ", "One ", "moment") == [
+        "",
+        "Let me check that. ",
+        "One ",
+        "moment",
+    ]
+    assert step.finish(calls_tools=True) == ("", "")
+
+    long = StepText()
+    assert long.add("x" * HOLD_LIMIT) == ""
+    assert long.add("x") == "x" * (HOLD_LIMIT + 1)  # no sentence end: released at the limit
+
+    short = StepText()
+    assert short.add("Checking") == ""
+    assert short.finish(calls_tools=True) == ("Checking", "")
+
+
+def test_a_note_is_dropped_only_before_a_tool_call() -> None:
+    note = "Eligible: delivered, within 30 days. Need verification code."
+    step = StepText()
+    assert _stream(
+        step, "Eligible: deliv", "ered, within 30 days. Need ", "verification code."
+    ) == [
+        "",
+        "",
+        "",
+    ]
+    assert step.finish(calls_tools=True) == ("", note)
+
+    with_message = StepText()
+    with_message.add("Need code.\n\nI'll send you a code now.")
+    assert with_message.finish(calls_tools=True) == ("I'll send you a code now.", "Need code.")
+    assert without_note("Need code.\n\nI'll send you a code now.", "Need code.") == (
+        "I'll send you a code now."
+    )
+
+    answer = StepText()
+    answer.add("Eligible items can be returned within 30 days.")
+    assert answer.finish(calls_tools=False) == (
+        "Eligible items can be returned within 30 days.",
+        "",
+    )
+
+    fine = StepText()
+    assert fine.add("I need to verify your account first. ") == (
+        "I need to verify your account first. "
+    )

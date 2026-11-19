@@ -10,6 +10,7 @@ REPORTS_DIR = Path("evals/reports")
 METRIC_COLUMNS = (
     ("cases", "Cases", "{}"),
     ("passed", "Passed", "{}"),
+    ("flaky", "Flaky", "{}"),
     ("pass_rate", "Pass rate", "{:.0%}"),
     ("intent_accuracy", "Intent", "{:.0%}"),
     ("correctness", "Correct", "{:.2f}"),
@@ -104,18 +105,26 @@ def render(
 
     failed = [r for r in results if r.suite != "triage" and not r.passed and not r.skipped]
     if failed:
-        lines += ["", "## Failed conversations"]
-        for result in failed:
-            lines += ["", f"### {result.suite}: {result.name}", ""]
-            lines += [f"- {problem}" for problem in result.problems]
-            if result.error:
-                lines.append(f"- error: {result.error}")
-            for score, value in result.scores.items():
-                lines.append(f"- {score} {value}: {result.reasons.get(score, '')}")
-            lines += ["", "```text"]
-            lines += [f"{role}: {text}" for role, text in result.transcript]
-            lines += ["```"]
+        lines += ["", "## Failed conversations", *_conversations(failed)]
+    flaky = [r for r in results if r.flaky]
+    if flaky:
+        lines += ["", "## Flaky (passed on re-run; the first run below)", *_conversations(flaky)]
     return "\n".join(lines) + "\n"
+
+
+def _conversations(results: list[CaseResult]) -> list[str]:
+    lines = []
+    for result in results:
+        lines += ["", f"### {result.suite}: {result.name}", ""]
+        lines += [f"- {problem}" for problem in result.problems]
+        if result.error:
+            lines.append(f"- error: {result.error}")
+        for score, value in result.scores.items():
+            lines.append(f"- {score} {value}: {result.reasons.get(score, '')}")
+        lines += ["", "```text"]
+        lines += [f"{role}: {text}" for role, text in result.transcript]
+        lines += ["```"]
+    return lines
 
 
 def summary(subsets: dict[str, dict[str, dict[str, Any]]], failures: list[str]) -> str:
@@ -124,6 +133,8 @@ def summary(subsets: dict[str, dict[str, dict[str, Any]]], failures: list[str]) 
     for subset, suites in subsets.items():
         for suite, values in suites.items():
             parts = [f"{values['passed']}/{values['cases'] - values['skipped']} passed"]
+            if values.get("flaky"):
+                parts[0] += f" ({values['flaky']} flaky)"
             for name in ("intent_accuracy", "correctness", "groundedness", "tone"):
                 if name in values:
                     parts.append(f"{name} {values[name]}")

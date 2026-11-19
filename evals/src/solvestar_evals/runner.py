@@ -39,6 +39,8 @@ class Outcome:
     # Per turn: the action tools whose result in that turn was "done".
     done: list[list[str]] = field(default_factory=list)
     actions: list[str] = field(default_factory=list)  # tool=status, as recorded
+    # Per model step that called tools: the text streamed before the calls ("" if none).
+    pre_tool_text: list[str] = field(default_factory=list)
     ticket_id: str | None = None
     ticket_comments: int | None = None
     cost_usd: Decimal = Decimal(0)  # every model, embedding, and rerank call it made
@@ -73,10 +75,15 @@ async def run_conversation(
         )
         started = time.perf_counter()
         done: list[str] = []
+        streamed: list[str] = []  # this model step's text
+        calling = False  # this step's tools were called
         async for event in env.agent.handle_message(message):
             match event:
                 case ToolCalled(name=name):
                     outcome.tools.append(name)
+                    if not calling:
+                        outcome.pre_tool_text.append("".join(streamed).strip())
+                        calling = True
                 case ToolFinished(name=name, summary="done") if name in ACTION_TOOLS:
                     done.append(name)
                 case ToolFinished(name="verify_order", summary="verified"):
@@ -89,8 +96,10 @@ async def run_conversation(
                     outcome.conversation_id = conversation_id
                     outcome.replies.append(reply)
                     outcome.cited += [url for url in urls if url not in outcome.cited]
-                case TextDelta():
-                    pass
+                case TextDelta(text=delta):
+                    streamed.append(delta)
+            if isinstance(event, ToolFinished):  # the next model step starts
+                streamed, calling = [], False
         outcome.turn_seconds.append(time.perf_counter() - started)
         outcome.done.append(done)
         checks, seq = await _code_checks(env, outcome.conversation_id, seq)

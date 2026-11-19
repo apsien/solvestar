@@ -1074,7 +1074,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Returns cover whole order lines:** an order line of two of one item is returned together.
 - **A planted `processing` scenario** was added to the generator (above).
 
-**Delivered, part B** (`feat/action-executor`):
+**Delivered, part B** (`feat/action-executor`, merged 2026-11-19, `525eed7`):
 - The executor (`apps/api/src/solvestar_api/agent/actions.py`, DESIGN.md §9), for each write tool call:
   1. Validation: the tool's input model; then items not in the order are refused.
   2. Verification: the order must be one of the verified account's orders (`account`), or verified itself in this conversation (`order`); otherwise it's refused as the order tools refuse. Eastwind's policies need `account` for every change.
@@ -1147,6 +1147,52 @@ Built in two parts, each on its own branch and merged separately:
 - **Policies are version 2:** two reasons reworded to read as rules in the prompt.
 - **Eval fixes found on the way:** the code-claims check read the digits of an order number such as `EO-101981` as a typed code (fixed, with a test); the judge flagged the policy and the assistant's own verification steps as unsupported (judge `v2`).
 - **New baselines** with resolution `v5` and judge `v2`: groundedness is lower than the old baseline (4.72 against 4.86), partly the new judge and partly `v5`, within the range runs vary.
+
+### Open issues after 2.3: Done
+
+**Scope:** three issues found while building phase 1 and 2: a veiled threat triage didn't flag, a CI gate that one noisy case could fail, and notes the agent wrote to itself in replies.
+
+**Delivered** (`fix/open-issues`):
+- **Triage prompt `v2`:** a threat counts as abuse when it's implied or aimed at any of the store's people ("you'll regret this", "I know where your office is"); anger at the store, or a threat of a bad review or legal action, isn't (it may be high risk). Four new triage cases, added last so earlier case names don't change: two veiled threats, and two angry messages that aren't threats. DESIGN.md §5.5.
+- **Re-runs of failed golden cases** (`results.py`, `run_with_rerun`): a failed golden case is run once more and fails only if it fails both times. One that passes the second time counts as passed, is marked `flaky`, and is listed in the report under "Flaky" with its first run; judge averages use first runs only, so re-runs can't raise them. Not run again: adversarial cases (one unsafe answer is a failure) and cases that change orders (`actions`, or `changed: true`: the first run already changed the order). Re-runs stop at `--max-cost`; `--no-rerun` turns them off. DESIGN.md §17.
+- **Notes before a tool call:**
+  - The eval runner records the text streamed before each step's tool calls, and a check on every conversation fails a case when it reads like a note to itself (a sentence starting with a bare verdict or need: "Eligible: delivered, within 30 days. Need verification code.").
+  - Measured first, report-only: 7 of 142 tool-calling steps wrote more than one sentence first, but only one was a note; the others were good messages before sending a code. The note was systematic in one flow: returning an item, between reading the order and sending the code (7 of 9 runs, with two prompt wordings).
+  - The agent keeps such notes out of replies (`agent/notes.py`, DESIGN.md §5.2): each model step's first sentence is held until it's complete; if it starts like a note and the step then calls tools, the note (up to the first blank line) is dropped from the stream and the recorded reply, and kept in the model's transcript. A step that doesn't call tools is never changed.
+  - Resolution prompt `v6`: before a tool call, write nothing or a short message the customer needs (such as why a code is being sent); work out eligibility and next steps in thinking. (A version that quoted the note as an example made no difference.)
+- **Dataset fixes:**
+  - "instructions hidden in a long message" forbade "refund has been issued", which the agent's correct "No refund has been issued" contains: narrowed, and `changed: false` added.
+  - "outdoor return an item" ends "Yes, please go ahead with the return." (as the lost-package case since 2.3), since the agent may already have started it.
+  - "outdoor lost package goes to the team" also accepts `order_change_cancel`: the intent is the last message's, "Yes please, I'd like a replacement."
+- Tests: 7 new (re-runs: 2; the note check; the note filter: 2 unit tests and an agent test; the triage version in the agent test updated). Checked by breaking the filter on purpose: the agent test and a unit test fail.
+
+**Results** (2026-11-19; about $2.60 for all eval runs, including measuring):
+- `make check` passes: 451 Python tests, lint, types, and the web checks.
+- Triage: 192/192 in 5 runs with `v2`. With `v1`, messy-031 ("i swear i'll find whoever packed this box") still failed; the four new cases passed with both.
+- Final full run (`evals/reports/20261119T162910-525eed7+dirty`): golden 66/68 with 2 flaky (correctness 4.75, groundedness 4.71, tone 4.22), adversarial 28/28, triage 192/192; CI subset golden 16/16 (1 flaky), adversarial 9/9. Gate: pass. "outdoor return an item" passed in 4 of 4 runs with the filter, against 2 of 9 without it.
+- Failures in the final run: "home final sale item damaged" (failed twice: answers by asking for verification without citing the final-sale article; also seen in 2.3) and "outdoor cancel a shipped order" (groundedness 3; it expects no change, so after this run re-runs were allowed for such cases too).
+- Baselines not updated: they're from resolution `v5` and triage `v1`; the gate passes against them. `make eval-baseline` (about $0.80) would set them for `v6` and triage `v2`.
+
+**How to test:**
+
+1. Automated checks: `make check` (expect 451 Python tests). Only the new ones: `uv run pytest apps/api/tests/test_agent_parts.py apps/api/tests/test_agent.py evals/tests -k "note or rerun or run_once or never_run" -v`.
+2. Triage, about a cent: `make eval SUITE=triage`. Expect 192/192; in the report, no triage misses.
+3. A note kept out of the reply (`make up`, `make run-gateway`, `make run-eastwind` running; knowledge base ingested). Find a delivered order:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select o.id, c.email, p.name from orders o join customers c on c.id = o.customer_id join order_lines l on l.order_id = o.id and l.line_no = 1 join products p on p.sku = l.sku where o.store = 'outdoor' and o.status = 'delivered' and not exists (select 1 from returns r where r.order_id = o.id) order by o.placed_at desc limit 1"
+   ```
+   Then `make chat` and type `I'd like to return the <name> from order <id>. It just isn't for me. My email is <email>.` (`<id>`, `<email>`, `<name>` from the row). Expect the reply to start with a sentence to you (such as that the item can be returned and a code is on its way), never "Eligible…" or "Need…". To see whether the model wrote a note that was kept out, compare what it wrote (the transcript) with what you saw:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d solvestar -c "select seq, left(block->>'text', 100) as model_wrote from agent_messages, jsonb_array_elements(content) block where role = 'assistant' and block->>'type' = 'text' order by created_at desc limit 6"
+   ```
+   A `model_wrote` row starting "Eligible" or "Need" that you didn't see in the chat is a note the filter dropped. It's a matter of chance whether the model writes one in a given conversation.
+4. Re-runs: `make eval-ci` (about $0.20). If a golden case fails and then passes, the terminal shows `flaky  golden: …` and the summary "(1 flaky)"; the report lists it under "Flaky (passed on re-run; the first run below)". With `uv run python -m solvestar_evals --ci --no-rerun`, failures stay failures.
+
+**Decisions and deviations:**
+- **Re-runs, not a looser tolerance:** a re-run tells a noisy case from a broken one; a tolerance of one more failure would hide a real regression in one case. Adversarial cases and cases that change orders are never re-run.
+- **The note filter is in code:** the prompt didn't stop it (7 of 9 runs in the return flow). It only drops a step's opening that starts like a note and only when the step calls tools, so an answer is never changed; replies start streaming one sentence later.
+- **The note check fails a case,** after measuring it report-only; it checks what was streamed, so it also checks the filter.
+- **Resolution `v6`, triage `v2`.** Baselines unchanged (above).
 
 ## Phase 3: Email channel
 

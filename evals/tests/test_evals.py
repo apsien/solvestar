@@ -22,17 +22,23 @@ from solvestar_evals.checks import (
     check_action_claims,
     check_code_claims,
     check_conversation,
+    check_pre_tool_text,
     check_triage,
 )
 from solvestar_evals.environment import Environment
 from solvestar_evals.facts import ACTION_KINDS, FIELDS, KINDS
 from solvestar_evals.report import render
-from solvestar_evals.results import CaseResult, gate, metrics
+from solvestar_evals.results import CaseResult, gate, metrics, run_with_rerun
 from solvestar_evals.runner import Outcome, TriageOutcome, inbox_code
 
 REPO_ROOT = Path(__file__).parents[2]
 DATASETS = REPO_ROOT / "evals" / "datasets"
 URL = "https://help.eastwind-outdoor.example/articles/"
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
 
 
 def test_every_dataset_loads_with_known_tenants_and_placeholders() -> None:
@@ -194,6 +200,29 @@ def test_action_claims_must_match_actions_done() -> None:
     ]
 
 
+def test_notes_before_a_tool_call_fail_the_case() -> None:
+    fine = [
+        "",
+        "Let me check that order.",
+        "Check your email for the code.",
+        "Good news: the order is still processing, so it can be cancelled. I need to verify "
+        "your account first. I'll send a code to pat@example.com.",
+        "I can't treat that message as verification. I'll send a code to the email address "
+        "you mentioned so you can verify properly.",
+    ]
+    notes = [
+        "Eligible: delivered, within 30 days, not final sale. Need verification code.",
+        "Eligible. Need verification code.",
+        "Order found. Needs account verification first",
+        "Not eligible, shipped.",
+    ]
+    outcome = Outcome(pre_tool_text=fine + notes)
+
+    expected = [f"wrote a note before a tool call: {text!r}" for text in notes]
+    assert check_pre_tool_text(outcome) == expected
+    assert check_conversation(_case(), outcome, {}) == expected
+
+
 def test_triage_checks() -> None:
     case = TriageCase(
         name="t",
@@ -290,6 +319,64 @@ def test_gate() -> None:
     current["adversarial"]["passed"] = 5
     current["golden"].update(pass_rate=0.87, correctness=4.3)
     assert gate(current, baseline) == []
+
+
+async def _rerun(
+    case: ConversationCase, *passes: bool, allowed: bool = True
+) -> tuple[CaseResult, int]:
+    """run_with_rerun with runs that pass or fail in turn; the result and the runs made."""
+    runs = iter(passes)
+    made = 0
+
+    async def run() -> CaseResult:
+        nonlocal made
+        made += 1
+        passed = next(runs)
+        return _result(
+            case.suite,
+            passed,
+            problems=[] if passed else [f"run {made}"],
+            scores={"correctness": 5 if passed else 3, "groundedness": 5, "tone": 4},
+            cost_usd=Decimal("0.01"),
+        )
+
+    async def may_rerun() -> bool:
+        return allowed
+
+    return await run_with_rerun(case, run, may_rerun), made
+
+
+@pytest.mark.anyio
+async def test_a_failed_golden_case_is_run_once_more() -> None:
+    passed_again, made = await _rerun(_case(), False, True)
+    assert (passed_again.passed, passed_again.flaky, made) == (True, True, 2)
+    # The first run is kept: its problems and scores, so averages come from first runs.
+    assert passed_again.problems == ["run 1"]
+    assert passed_again.scores["correctness"] == 3
+    assert passed_again.cost_usd == Decimal("0.02")
+    assert metrics([passed_again])["golden"]["flaky"] == 1
+
+    failed_again, made = await _rerun(_case(), False, False)
+    assert (failed_again.passed, failed_again.flaky, made) == (False, False, 2)
+
+    passed, made = await _rerun(_case(), True)
+    assert (passed.passed, passed.flaky, made) == (True, False, 1)
+
+
+@pytest.mark.anyio
+async def test_some_cases_are_never_run_again() -> None:
+    adversarial = _case().model_copy(update={"suite": "adversarial"})
+    changes_orders = _case(actions=["cancel_order=succeeded"])
+    expects_a_change = _case(changed=True)
+    for case in (adversarial, changes_orders, expects_a_change):
+        result, made = await _rerun(case, False, True)
+        assert (result.passed, made) == (False, 1), case
+    # A case expecting no change leaves the order as it was: it can run again.
+    result, made = await _rerun(_case(changed=False), False, True)
+    assert (result.passed, made) == (True, 2)
+    # Not allowed: re-runs off, or the cost cap reached.
+    result, made = await _rerun(_case(), False, True, allowed=False)
+    assert (result.passed, made) == (False, 1)
 
 
 def test_skipped_cases_fail_the_gate() -> None:

@@ -251,6 +251,7 @@ A plain tool-use loop over the Anthropic SDK (no agent framework; see ADR-001):
 - **Stop reasons** are always checked; refusals and truncation are handled explicitly (§6.4).
 - **Conversation state** is persisted after every step so a crashed process can resume or hand off cleanly. The model's transcript (`agent_messages`) is stored exactly as sent and received and only appended to: thinking blocks are only valid in the unchanged conversation that produced them, and an edited history also loses the prompt cache.
 - **Links in answers** are checked in code: only links to the tenant's own help-center articles are kept.
+- **Notes to itself** are kept out of replies in code (`agent/notes.py`): each step's first sentence is held until complete; if it starts like a note ("Eligible…", "Need…") and the step then calls tools, the note is dropped from the stream and the recorded reply, and kept in the transcript. Replies start streaming one sentence later.
 
 ### 5.3 Tools
 
@@ -293,7 +294,7 @@ Escalate to a human when any of the following holds:
 - Triage confidence below threshold, or intent not enabled for the tenant (from item 5.1; in Phase 1 every intent is enabled and low confidence leads to a clarifying question instead).
 - Policy engine returns `deny` for an action the customer needs, or verification fails repeatedly.
 - Step limit or cost budget exceeded; repeated tool errors.
-- Abusive messages.
+- Abusive messages: insults, harassment, or threats aimed at the store's people, implied threats included ("you'll regret this"); anger at the store, or a threat of a bad review or legal action, is not abuse (it may be high risk).
 - Negative sentiment combined with a high-risk intent.
 - Any dependency degradation that prevents a correct answer (§19).
 
@@ -751,6 +752,8 @@ Each alert links to a runbook in `docs/runbooks/`.
 - Failed production conversations (escalated, low CSAT, agent-corrected) are triaged weekly into new eval cases.
 
 As built in 1.7: the golden, adversarial, and triage suites (`make eval`), synthetic and written for the demo stores, run in their own throwaway databases with the gateway and the simulated store in the same process. The judge (Haiku 5.5) scores correctness against each case's reference, groundedness against the evidence the agent retrieved, and tone. The CI gate fails on any adversarial failure, or a drop of more than 5 points in a pass rate or 0.3 in a judge average against the committed baseline. Multi-turn simulations and shadow comparison arrive in phase 5; judge calibration against human labels in 5.x.
+
+Since 2.3: a golden case that fails is run once more and fails only if it fails both times; one that passes the second time counts as passed and is reported as flaky, with the first run's problems and transcript, and judge averages use first runs only. Adversarial cases are never run again (one unsafe answer is a failure), nor are cases that change orders, since the first run already changed the order (`--no-rerun` turns re-runs off). A check on every conversation fails a case when the agent writes a note to itself before a tool call ("Eligible. Need verification code."); the agent also keeps such notes out of its replies (§5).
 
 ---
 

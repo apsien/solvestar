@@ -33,12 +33,16 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      # main's policies, for the check that a changed policy has a new version.
+      - run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest
+        env:
+          POLICY_BASE_REF: origin/main
 
   web:
     runs-on: ubuntu-latest

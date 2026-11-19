@@ -182,9 +182,9 @@ flowchart TB
         RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
         AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>✅ 1.5]
         RT[retrieval<br/>ingestion, hybrid search, rerank<br/>✅ 1.4]
-        ID[identity<br/>verification, staff auth<br/>✅ order level 1.5, inside agent;<br/>⏳ 2.1 / 2.6]
+        ID[identity<br/>verification, staff auth<br/>✅ order level 1.5, account level 2.1,<br/>inside agent; ⏳ staff auth 2.6]
         AX[actions<br/>action executor<br/>⏳ 2.3]
-        PO[policy<br/>libs/policy, pure<br/>⏳ 2.2]
+        PO[policy<br/>libs/policy, pure<br/>✅ 2.2]
         TN[tenants<br/>config load, sync<br/>✅]
         ADM[admin and console APIs<br/>⏳ 2.6]
     end
@@ -282,7 +282,9 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Chat channel (api) | ✅ | 1.6 part A |
 | Chat widget and demo storefronts | ✅ | 1.6 part B |
 | Eval framework: golden, adversarial, and triage suites, LLM judge, CI gate | ✅ | 1.7 |
-| Account verification, policy, actions, worker, console, PII | 🔜 | Phase 2 |
+| Account-level verification by one-time code | ✅ | 2.1 |
+| Policy engine (library and tenant policies; called by actions from 2.3) | ✅ | 2.2 |
+| Actions, worker, tenancy hardening, console, PII | 🔜 | Phase 2 |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

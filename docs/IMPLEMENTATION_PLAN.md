@@ -36,7 +36,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 1 | 6. Chat channel and chat widget | Done |
 | 1 | 7. Evaluation framework | Done |
 | 2 | 1. Account-level verification | Done |
-| 2 | Policy engine, actions, workflows, tenancy, console, PII | Next |
+| 2 | 2. Policy engine | Done |
+| 2 | Actions, workflows, tenancy, console, PII | Next |
 | 3 | Email channel | Planned |
 | 4 | Observability, AWS deployment, load tests | Planned |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
@@ -857,11 +858,11 @@ Built in two parts, each on its own branch and merged separately:
 | Item | Scope | Acceptance criteria |
 |---|---|---|
 | 2.1 Account-level verification | One-time codes by email (Mailpit locally), `verifications` table, rate limits and audit (DESIGN.md §14.2, ADR-014); `list_recent_orders` tool (moved from 1.5). Signing in from the brand's site is a per-customer integration (open decisions) | Account actions impossible without account-level verification; attempts limited and audited |
-| 2.2 Policy engine | Pure library `libs/policy`, per-tenant versioned YAML policies, facts computed by code from adapter data (DESIGN.md §8, ADR-005) | Table-driven tests for every rule; policy files validated in CI |
-| 2.3 Write actions and action executor | Write methods on ports and the mock API with `Idempotency-Key`; executor pipeline (validation → verification → policy → mode → idempotency → adapter → audit); `actions` table; adapter contract tests (DESIGN.md §9) | Every side effect passes the executor; duplicate requests never repeat an action |
+| 2.2 Policy engine | Pure library `libs/policy`, per-tenant versioned YAML policies, facts computed by code from adapter data (DESIGN.md §8, ADR-005); the `policies` table moved to 2.6 | Table-driven tests for every rule; policy files validated in CI |
+| 2.3 Write actions and action executor | Write methods on ports and the mock API with `Idempotency-Key`; executor pipeline (validation → verification → policy → mode → idempotency → adapter → audit); `actions` table; adapter contract tests (DESIGN.md §9); tenant policies loaded with the tenant config, and the prompt's account of the policy built from the policy file, so a YAML change can't leave the prompt out of date (from 2.2) | Every side effect passes the executor; duplicate requests never repeat an action |
 | 2.4 Durable workflows | `worker` service on Temporal: `ApprovalWorkflow`, `EscalationWorkflow`, `KbIngestionWorkflow` (DESIGN.md §11, ADR-004); durable retry of helpdesk ticket creation; AI-resolved conversations (idle timeout, reopen window, solved ticket) (moved from 1.5) | Approvals survive restarts; SLA timers escalate; ingestion switches versions atomically |
 | 2.5 Tenancy hardening | Tenant context required by the repository layer; per-tenant tools, routes, budgets; gateway budgets and rate limits; service authentication to the gateway; cross-tenant isolation tests (DESIGN.md §13, ADR-007) | Isolation tests cover every API and retrieval path |
-| 2.6 Console and access | OIDC login (Keycloak locally), roles (agent, supervisor, admin); agent console: conversations, escalations, approvals; admin basics (DESIGN.md §14.1); ticket status back from the helpdesk (moved from 1.5) | Role checks enforced per endpoint and tenant; approvals completed from the console |
+| 2.6 Console and access | OIDC login (Keycloak locally), roles (agent, supervisor, admin); agent console: conversations, escalations, approvals; admin basics (DESIGN.md §14.1); ticket status back from the helpdesk (moved from 1.5); `policies` table for policies edited from the console (moved from 2.2) | Role checks enforced per endpoint and tenant; approvals completed from the console |
 | 2.7 PII protection | Detection and masking (Presidio plus custom recognizers), prohibited data never stored or sent to a model, encrypted PII tokens, masked logs (DESIGN.md §15, ADR-015); covers messages, agent transcripts, audit details, and content gaps, stored unmasked until then | Test corpus of PII never reaches storage, logs, or model calls in prohibited classes |
 | 2.8 Evals for actions | Golden and adversarial cases for actions, policy, and verification | Zero policy violations in the suite |
 
@@ -876,7 +877,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Account actions impossible without account-level verification: `list_recent_orders` and the account path of the order tools check a verified code in this conversation in code (the actions themselves arrive in 2.3, behind the same check).
 - ✅ Attempts limited and audited: 5 attempts per code, 3 codes per conversation, 3 per email address per hour; sends, failures, and successes audited without the code or the address.
 
-**Delivered** (`feat/account-verification`):
+**Delivered** (`feat/account-verification`, merged 2026-11-18, `141b1d6`):
 - Tools (`agent/tools.py`, `agent/accounts.py`, `agent/agent.py`):
   - `send_verification_code(email)`: if the address is on an account, emails a 6-digit code to it, valid for 10 minutes. The model gets the same answer either way ("If that email address is on an account, a code has been sent to it"), so the chat can't be used to find out who has an account. No order needs to be verified first.
   - `check_verification_code(code)`: checks the latest code sent in this conversation (spaces and dashes ignored). A match verifies the account for this conversation; the fifth wrong code hands the conversation to a person ("Repeated wrong one-time codes."), and the reply first tells the customer why ("…that was the last of the 5 attempts, so I can't verify your account in this chat."); an expired code asks for a new one.
@@ -944,6 +945,73 @@ Built in two parts, each on its own branch and merged separately:
 - **Resolution prompt `v4` also says a direct request already means "go ahead"** with a handoff (above): a regression the evals caught, fixed in the same prompt version since `v4` hadn't been merged.
 - **Codes typed by the customer stay in messages and the transcript** until PII masking (2.7).
 - **The per-address limit counts across conversations without a lock**, so two conversations at the same instant could each send one code over the limit. It limits inbox flooding, not guessing (each code has its own 5 attempts), so it doesn't need to be exact.
+
+### 2.2 Policy engine: Done
+
+**Scope:** DESIGN.md §8, ADR-005.
+- A pure library, `libs/policy`: rules, validation, evaluation, and the facts it decides on, computed from the store's data.
+- Each tenant's policy, versioned YAML, written from its help-center articles.
+- Not in 2.2: nothing calls the engine yet. The write tools, the action executor that calls it, and the prompt's account of the policy are 2.3; their evals 2.8.
+
+**Acceptance criteria:**
+- ✅ Table-driven tests for every rule: 32 cases run against each Eastwind policy, and a test fails if a rule in either file has no case.
+- ✅ Policy files validated in CI: a test loads every `config/tenants/*/policy.yaml`, and loading rejects unknown actions and facts, operators and values that don't fit a fact, duplicate rule ids, and a missing default or version.
+
+**Delivered** (`feat/policy-engine`):
+- `libs/policy` (package `solvestar-policy`; depends only on `solvestar-domain`):
+  - `rules.py`: `Policy` and `Rule` (validated when loaded), `load_policy(path)`, and `evaluate(policy, action, facts) -> PolicyDecision` (outcome, rule ids, reason, policy version). Any `deny` wins, then any `require_approval`, then the action's default; an action with no default is denied. Conditions in a rule must all hold; operators `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `not_in`, by kind of fact; verification levels compare in order (`none` < `order` < `account`).
+  - A rule that would fire but depends on a fact not known for this order (the days since delivery of an undelivered item, a reason the customer didn't give) requires approval, with "Couldn't check …" in the reason; if another of its conditions fails, it doesn't fire.
+  - `facts.py`: `compute_facts(action, order, customer_orders, verification_level, now)`. The facts and which actions have them are in DESIGN.md §8. Only the refund amount and the customer's reason (`claimed_reason`) come from the model's request. Days since delivery count from the earliest delivery among the items asked about; a shipment counts as lost after 7 days without a tracking update or 5 business days past its estimate, the help center's rule. A request naming items not in the order, an unknown reason, or a refund without a positive amount is an error.
+- Policies, `config/tenants/eastwind-{outdoor,home}/policy.yaml` (version 1, the same rules for both stores today):
+  - All four actions (`cancel_order`, `update_shipping_address`, `create_return`, `issue_refund`) need a verified account.
+  - Cancel and change the address only while the order is processing.
+  - Returns only for delivered items, within 30 days of delivery; final sale only if damaged, defective, or wrong.
+  - Refunds the agent issues directly: damaged, defective, or wrong items (within 30 days of delivery) and lost packages (only when the shipment counts as lost); other refunds follow a return. None on cancelled orders (refunded automatically), and never more than is left to refund.
+  - Approval for refunds over $100, damage claims over $50, and customers with 3 or more refunds in 90 days (the help center: "high-value orders or accounts with several recent refunds are reviewed").
+- Version check: a test compares each tenant's policy with its copy on `main` and fails if the policy changed (comments and layout aside) but its `version` didn't go up, or if the version went down; a new policy file can have any version. CI fetches `main` for it (`POLICY_BASE_REF=origin/main`); locally it compares with the `main` branch, and fails if there is none to compare with.
+- Tests (147): the version check, the rule language (22 invalid policies, precedence, levels, exact numbers, unknown facts), the facts (each action's facts, delivery, refundable amount, refunds across orders, lost shipments including business days), and every Eastwind rule for both stores.
+- Docs: DESIGN.md §8 (the engine, the facts, the operators, unknown facts) and §8.1 (why rules decide rather than the model); ADR-005 update; ARCHITECTURE.md status, including account-level verification from 2.1, which it still showed as planned; DATA_MODEL.md (`policies` table moved to 2.6); README layout.
+
+**Results:** no model calls, so no eval run ($0). `make check` passes: 392 Python tests (147 new), lint, types, and the web checks.
+
+**How to test:**
+
+1. Automated checks: `make check` (expect 147 more Python tests than in 2.1, all under `libs/policy`). Only the policy tests: `uv run pytest libs/policy -v`.
+2. Try a decision by hand: an outdoor refund of $140 for a damaged item, for a verified customer, delivered 12 days ago:
+   ```bash
+   uv run python -c "
+   from pathlib import Path
+   from solvestar_policy.rules import load_policy, evaluate
+   policy = load_policy(Path('config/tenants/eastwind-outdoor/policy.yaml'))
+   facts = {'verification_level': 'account', 'order_status': 'delivered', 'delivered': True,
+            'days_since_delivery': 12, 'includes_final_sale': False, 'claimed_reason': 'damaged',
+            'amount': 140, 'amount_exceeds_refundable': False, 'customer_refunds_last_90d': 0,
+            'shipment_lost': False}
+   print(evaluate(policy, 'issue_refund', facts))
+   print(evaluate(policy, 'issue_refund', facts | {'days_since_delivery': 31}))
+   print(evaluate(policy, 'issue_refund', facts | {'amount': 30, 'claimed_reason': None}))
+   "
+   ```
+   Expect `require_approval` with `refund-approval-amount` and `refund-approval-damage-claim`; then `deny` with `refund-damage-window` (a deny wins over the approvals); then `require_approval` with `refund-reason` and `refund-lost-not-lost`, each reason starting "Couldn't check claimed_reason".
+3. A bad policy is rejected: copy the outdoor policy, break it, and load it:
+   ```bash
+   sed 's/gt: 100/gt: lots/' config/tenants/eastwind-outdoor/policy.yaml > /tmp/bad-policy.yaml
+   uv run python -c "from pathlib import Path; from solvestar_policy.rules import load_policy; load_policy(Path('/tmp/bad-policy.yaml'))"
+   rm /tmp/bad-policy.yaml
+   ```
+   Expect a `ValidationError` with "rule refund-approval-amount: amount gt: expects a number". The same change in the real file fails `make check`.
+4. A changed policy needs a new version (after this branch is merged, since the check compares with `main`): change `gt: 100` to `gt: 150` in `config/tenants/eastwind-home/policy.yaml` and run `uv run pytest libs/policy -k changed_policy`. Expect a failure, "eastwind-home: the policy changed, but its version is still 1 (compared with main)". Change `version: 1` to `version: 2` and it passes (the rule cases for $100 then fail until updated, as intended). Undo both with `git checkout config/tenants/eastwind-home/policy.yaml`.
+5. Read the policies: `config/tenants/eastwind-outdoor/policy.yaml` and the home one; each rule's reason is what the agent will be told.
+
+**Decisions and deviations:**
+- **A rule that can't be checked requires approval,** rather than denying or being skipped: an unknown fact never allows an action quietly, and a person decides.
+- **The verification level an action needs is in each tenant's policy,** not fixed in code, so each tenant sets it. The executor (2.3) will still check, in code, that the order belongs to the verified customer.
+- **The `policies` table moved to 2.6,** where admins edit policies: in 2.2 nothing would read it. The files are the source, and every decision carries the policy version for the audit records of 2.3.
+- **`evaluate(policy, action, facts)`** instead of DESIGN's `evaluate(action, ctx)`: the policy is passed in, and the facts are a flat mapping, which keeps the tests table-driven. DESIGN.md §8 updated.
+- **Facts that compare two values are computed as one** (`amount_exceeds_refundable`), so conditions only ever compare a fact with a constant.
+- **Policy files aren't loaded by the api yet:** nothing would use them before the executor; 2.3 loads them with the tenant config.
+
+**Changing a policy:** thresholds, rules, outcomes, defaults, required verification level, and reasons change in the YAML alone; a new fact, action, or kind of condition (OR, comparing two facts) needs code. A changed rule also fails its cases in `test_tenant_policies.py` until they are updated, so policy changes are reviewed with their tests. The store's help-center articles are its own content: a policy change should come with the matching article change.
 
 ## Phase 3: Email channel
 

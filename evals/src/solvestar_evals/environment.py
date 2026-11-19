@@ -14,7 +14,7 @@ import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +31,7 @@ from eastwind_mock.main import create_app as create_eastwind_app
 from eastwind_mock.seed import load
 from eastwind_mock.settings import Settings as EastwindSettings
 from solvestar_api.agent.agent import Agent
+from solvestar_api.agent.approvals import TemporalApprovals
 from solvestar_api.gateway import GatewayClient
 from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
@@ -38,6 +39,7 @@ from solvestar_api.services import Services
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import load_tenant_configs
 from solvestar_api.tenants.sync import sync_tenants
+from solvestar_db.models import Approval
 from solvestar_gateway.main import create_app as create_gateway_app
 from solvestar_gateway.settings import Settings as GatewaySettings
 
@@ -112,11 +114,18 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
                 gateway=gateway,
                 retriever=Retriever(engine, gateway, settings.kb_min_relevance),
                 eastwind=eastwind_http,
+                approvals=TemporalApprovals(
+                    settings.temporal_address,
+                    settings.temporal_namespace,
+                    settings.temporal_task_queue,
+                ),
             )
             for tenant_id in tenants:
                 _note(f"Ingesting the {tenant_id} help center")
                 await ingest(engine, gateway, services.help_center(tenant_id), tenant_id)
-            agent = Agent(engine, gateway, services.retriever, services, tenants, settings)
+            agent = Agent(
+                engine, gateway, services.retriever, services, tenants, settings, _Waiting()
+            )
             try:
                 mail = eastwind_app.state.mailer.sent
                 yield Environment(services, agent, mail, eastwind_engine, stores, routes)
@@ -183,3 +192,11 @@ def _routes(routes_file: Path, options: Options, tmp: Path) -> tuple[Path, dict[
 
 def _note(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
+
+
+class _Waiting:
+    """Approvals in evals: started, with no worker to decide, so they stay pending as they
+    would while a person decides."""
+
+    async def start(self, approval: Approval, sla: timedelta) -> None:
+        pass

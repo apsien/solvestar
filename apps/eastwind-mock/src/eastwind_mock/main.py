@@ -24,7 +24,7 @@ from sqlalchemy import Connection, Engine, create_engine, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from eastwind_mock import schema
-from eastwind_mock.mail import Mailer, verification_email
+from eastwind_mock.mail import Mailer, customer_email, verification_email
 from eastwind_mock.settings import Settings
 
 Json = dict[str, Any]
@@ -48,6 +48,12 @@ class VerificationCode(BaseModel):
     customer_id: str = Field(min_length=1)
     code: str = Field(pattern=r"^\d{6}$")
     expires_at: datetime
+
+
+class CustomerMessage(BaseModel):
+    customer_id: str = Field(min_length=1)
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=5000)
 
 
 class Cancellation(BaseModel):
@@ -415,30 +421,47 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             )
             return _ticket(conn, store, ticket_id)
 
-    @app.post("/stores/{store}/notifications/verification-code", status_code=202)
-    def send_verification_code(store: str, request: VerificationCode) -> Json:
-        """Emails a one-time code to the customer's address on file, with the store's
-        template. 404 if the customer isn't this store's; 502 if the email can't be sent."""
+    def customer(store: str, customer_id: str) -> Any:
         query = select(schema.customers).where(
-            schema.customers.c.store == store, schema.customers.c.id == request.customer_id
+            schema.customers.c.store == store, schema.customers.c.id == customer_id
         )
         with engine.connect() as conn:
             row = conn.execute(query).mappings().first()
         if row is None:
             raise HTTPException(404, "customer not found")
-        message = verification_email(
-            store,
-            row["email"],
-            row["first_name"],
-            request.code,
-            request.expires_at,
-            datetime.now(UTC),
-        )
+        return row
+
+    def send(message: Any) -> Json:
         try:
             mailer.send(message)
         except (OSError, smtplib.SMTPException) as exc:
             raise HTTPException(502, "email could not be sent") from exc
         return {"status": "sent"}
+
+    @app.post("/stores/{store}/notifications/verification-code", status_code=202)
+    def send_verification_code(store: str, request: VerificationCode) -> Json:
+        """Emails a one-time code to the customer's address on file, with the store's
+        template. 404 if the customer isn't this store's; 502 if the email can't be sent."""
+        row = customer(store, request.customer_id)
+        return send(
+            verification_email(
+                store,
+                row["email"],
+                row["first_name"],
+                request.code,
+                request.expires_at,
+                datetime.now(UTC),
+            )
+        )
+
+    @app.post("/stores/{store}/notifications/message", status_code=202)
+    def send_message(store: str, request: CustomerMessage) -> Json:
+        """Emails the customer at their address on file about their request, with the
+        store's template. 404 if the customer isn't this store's; 502 if it can't be sent."""
+        row = customer(store, request.customer_id)
+        return send(
+            customer_email(store, row["email"], row["first_name"], request.subject, request.body)
+        )
 
     @app.get("/stores/{store}/helpdesk/tickets/{ticket_id}")
     def get_ticket(store: str, ticket_id: int) -> Json:

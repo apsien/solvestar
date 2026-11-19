@@ -59,13 +59,13 @@ flowchart TD
 
 ## 2. Conversation lifecycle
 
-Status values (open point 1, decided in item 1.5). `active` and `escalated` are used from item 1.5; the others arrive in Phase 2.
+Status values (open point 1, decided in item 1.5). `active` and `escalated` are used from item 1.5, `pending_approval` from 2.4 part A; `resolved` and `closed` arrive with 2.4 part B.
 
 ```mermaid
 stateDiagram-v2
     [*] --> active: first message
     active --> active: AI replies
-    active --> pending_approval: action needs approval (Phase 2)
+    active --> pending_approval: action needs approval (2.4)
     pending_approval --> active: approved or rejected, customer informed
     pending_approval --> escalated: approval SLA missed
     active --> escalated: escalation rule fires
@@ -79,7 +79,7 @@ stateDiagram-v2
 | Status | Meaning | Who replies |
 |---|---|---|
 | `active` | AI is handling the conversation | AI |
-| `pending_approval` | A proposed action awaits a supervisor (Phase 2) | AI (status questions only) |
+| `pending_approval` | A proposed action awaits a supervisor (from 2.4) | AI: answers questions; makes no other changes until the customer hears back |
 | `escalated` | Handed to a human; `assigned_to` holds the queue or agent | Human only; the AI no longer replies (open point 3) |
 | `resolved` | Issue resolved by AI or human; can reopen | AI, if reopened |
 | `closed` | Final; a new message starts a new conversation | n/a |
@@ -373,7 +373,7 @@ sequenceDiagram
 
 Other policy outcomes: **allow** executes immediately through the adapter (with idempotency key and audit) and the agent confirms in the same turn; **deny** returns the rule's reason to the model, which explains it and may escalate (F4). In `shadow` or `dry_run` mode the executor records the action instead of calling the adapter (F8).
 
-**As built in 2.3, until the approval workflow (2.4):** `require_approval`, and an allowed action in `dry_run`, record the action (`pending_approval` or `handed_over`) and hand the conversation to the support team with a helpdesk ticket whose summary names the change, its arguments, and the policy rules; the team makes or declines the change and replies by email. Each change needs account-level verification, so the order-level verification above is followed by a one-time code.
+**As built (2.4 part A):** as above, with three differences: until the console (2.6), the supervisor decides with `make approve` or `make reject` in a terminal, which signals the workflow; there is no reminder or reassignment, so a missed SLA hands the conversation to the support team with a ticket, and the customer is told; and the customer hears the outcome as a templated message in the conversation (seen when they return to it) and by email through the store's own email system. If Temporal can't be reached, the conversation goes to the support team with a ticket instead, as it did in 2.3. An allowed action in `dry_run` still goes to the support team with a ticket. Each change needs account-level verification, so the order-level verification above is followed by a one-time code.
 
 ### F6. Email conversation
 

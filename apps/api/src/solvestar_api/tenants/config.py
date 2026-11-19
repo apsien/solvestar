@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from solvestar_policy.rules import Policy, load_policy
 
@@ -62,6 +62,14 @@ class ActionsConfig(BaseModel):
     mode: Literal["live", "dry_run"] = "live"
 
 
+class ApprovalsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # Hours a person has to decide on an action the policy sends for approval; after that
+    # the conversation goes to the support team (DESIGN.md §11).
+    sla_hours: float = Field(default=24, gt=0)
+
+
 class TenantConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -77,6 +85,7 @@ class TenantConfig(BaseModel):
     )
     brand: BrandConfig | None = None
     actions: ActionsConfig = ActionsConfig()
+    approvals: ApprovalsConfig = ApprovalsConfig()
     policy: Policy  # from policy.yaml, not tenant.yaml
 
 

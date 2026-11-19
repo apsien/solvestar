@@ -54,7 +54,7 @@ from solvestar_api.agent.accounts import (
     new_code,
     normalize_code,
 )
-from solvestar_api.agent.actions import ActionExecutor
+from solvestar_api.agent.actions import ActionExecutor, ApprovalStarter
 from solvestar_api.agent.citations import filter_links
 from solvestar_api.agent.notes import StepText, without_note
 from solvestar_api.agent.orders import (
@@ -103,7 +103,7 @@ from solvestar_api.gateway import GatewayCallError, GatewayClient
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
-from solvestar_db.models import Conversation
+from solvestar_db.models import Action, Conversation
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.errors import UpstreamError
 
@@ -120,6 +120,12 @@ HANDOFF_REPLY = (
 REPLY_BY_EMAIL = "They'll reply to you by email."
 ASK_FOR_EMAIL = "So they can reply, please share the email address you'd like them to use."
 ESCALATED_REPLY = "Thanks, I've added your message for our support team."
+# Before the customer's message in the model's transcript: an outcome they were told since
+# the model's last turn.
+OUTCOME_NOTICE = (
+    "[Not from the customer: since your last reply, the store's team decided a request "
+    "that was waiting for approval, and the customer was told:]"
+)
 VERIFICATION_LOCKED = "Repeated failed order verification."
 ORDER_LOCKED = "Repeated failed verification of this order, across conversations."
 CODE_LOCKED = "Repeated wrong one-time codes."
@@ -204,9 +210,10 @@ class Agent:
         systems: Systems,
         tenants: dict[str, TenantConfig],
         settings: Settings,
+        approvals: ApprovalStarter | None = None,  # None: approvals go to the support team
     ):
         self._store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
-        self._actions = ActionExecutor(self._store, systems, tenants)
+        self._actions = ActionExecutor(self._store, systems, tenants, approvals)
         self._gateway = gateway
         self._retriever = retriever
         self._systems = systems
@@ -265,7 +272,15 @@ class Agent:
                     yield event
                 return
 
-        await self._store.append_transcript(conversation, "user", [{"type": "text", "text": text}])
+        # What the customer was told since the model's last turn (an approval's outcome),
+        # which its transcript can't hold as a turn of its own.
+        told = [
+            {"type": "text", "text": f"{OUTCOME_NOTICE} {message}"}
+            for message in await self._store.outcomes_for_the_model(conversation.id)
+        ]
+        await self._store.append_transcript(
+            conversation, "user", [*told, {"type": "text", "text": text}]
+        )
         async for event in self._resolve(conversation):
             yield event
 
@@ -704,6 +719,18 @@ class Agent:
         )
         await self._store.add_message(conversation, "assistant", reply.text)
         yield TurnDone(conversation.id, reply.text, reply.cited, escalated=True)
+
+    async def hand_over(
+        self, conversation: Conversation, actor: str, reason: str, summary: str
+    ) -> str | None:
+        """Hands the conversation to the support team (for the worker's workflows)."""
+        return await self._hand_over(conversation, actor, reason, summary)
+
+    async def execute_approved(
+        self, action: Action, conversation: Conversation, approved_by: str
+    ) -> dict[str, Any]:
+        """Makes an approved change once (for the worker's ApprovalWorkflow)."""
+        return await self._actions.execute_approved(action, conversation, approved_by)
 
     async def _hand_over(
         self, conversation: Conversation, actor: str, reason: str, summary: str

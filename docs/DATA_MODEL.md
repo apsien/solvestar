@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), and `0007_actions` (item 2.3). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), and `0008_approvals` (item 2.4). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -64,6 +64,7 @@ erDiagram
     conversations ||--o{ order_verifications : "proves orders"
     conversations ||--o{ verifications : "one-time codes"
     conversations ||--o{ actions : "requests"
+    actions ||--o| approvals : "may need"
     ai_decisions |o--o| metering : "call_id"
 
     tenants {
@@ -142,8 +143,24 @@ erDiagram
         jsonb result "nullable"
         string error_code "nullable"
         int attempts
+        string approved_by "nullable"
         timestamptz created_at
         timestamptz updated_at
+    }
+    approvals {
+        uuid id PK
+        uuid action_id FK "UK"
+        uuid conversation_id FK
+        string tenant_id FK
+        string workflow_id
+        string status
+        string decided_by "nullable"
+        timestamptz decided_at "nullable"
+        string note "nullable"
+        timestamptz due_at
+        string outcome_message "nullable"
+        timestamptz model_told_at "nullable"
+        timestamptz created_at
     }
     agent_messages {
         uuid id PK
@@ -331,9 +348,30 @@ One row per change the agent asked the tenant's systems to make (item 2.3, DESIG
 | `result` | jsonb, nullable | What the system returned (the order, return, or refund), for `succeeded` |
 | `error_code` | text, nullable | The system's refusal code, or `no_answer` |
 | `attempts` | integer, default 0 | Calls to the system, across every run of this key |
+| `approved_by` | text, nullable | Who approved it, for an action that needed approval (item 2.4) |
 | `created_at`, `updated_at` | timestamptz | |
 
 A key that succeeded returns its stored result without calling the system again; any other status is checked again when the request is repeated, since verification or the order may have changed. Every run is also an audit event, `action.<status>`, with the tool, order, key, mode, policy outcome, rule ids, policy version, error code, and attempts.
+
+#### `approvals`
+A person's decision on an action the policy sends for approval, one per action (item 2.4, DESIGN.md §11). The action's `ApprovalWorkflow` waits for it, makes an approved change, and tells the customer; while it's `pending`, the conversation is `pending_approval`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `action_id` | uuid, FK, unique | |
+| `conversation_id` | uuid, FK, indexed | |
+| `tenant_id` | text, FK, indexed | |
+| `workflow_id` | text | `approval-<id>`, the Temporal workflow |
+| `status` | text | `pending`; `approved`, `rejected` (by a person); `expired` (no decision within the SLA); `not_started` (Temporal couldn't be reached, so it went to the support team) |
+| `decided_by`, `decided_at` | text, timestamptz, nullable | `system` for `expired` |
+| `note` | text, nullable | The person's note, told to the customer when rejected |
+| `due_at` | timestamptz | When the SLA ends (`approvals.sla_hours` in `tenant.yaml`) |
+| `outcome_message` | text, nullable | What the customer was told of the outcome (also a message in the conversation) |
+| `model_told_at` | timestamptz, nullable | When the model was told the outcome, with the customer's next message |
+| `created_at` | timestamptz | |
+
+Audit events: `approval.requested`, `approval.approved`, `approval.rejected`, `approval.expired`, and `approval.email_failed`.
 
 #### `agent_messages`
 The resolution model's transcript (item 1.5): one row per model turn, as the Messages API `messages` list. `messages` holds what the customer saw; this holds what the model saw, including tool calls, tool results, and thinking blocks.
@@ -537,21 +575,13 @@ From DESIGN.md §12, with the implementation item that adds each. Columns are in
 
 ```mermaid
 erDiagram
-    actions ||--o| approvals : "may need"
     conversations ||--o{ feedback : "receives"
     conversations ||--o{ shadow_messages : "shadow of messages"
     conversations ||--o{ shadow_actions : "shadow of actions"
     eval_runs ||--o{ eval_results : "contains"
 
-    actions {
+    conversations {
         uuid id PK
-    }
-    approvals {
-        uuid id PK
-        uuid action_id FK
-        string workflow_id
-        string status
-        string decided_by
     }
 ```
 
@@ -559,7 +589,6 @@ erDiagram
 |---|---|---|
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version. **Decided (1.7):** files for now (`evals/reports/<run>/results.json`, git-ignored; baselines committed in `evals/baselines/`); tables when the console shows eval history | 5.x |
 | `policies` | Active policy version per tenant (policy content lives in versioned YAML). **Decided (2.2):** not needed until policies are edited from the admin console; until then the files in `config/tenants/<tenant>/policy.yaml` are the source, and each decision records the policy version | 2.6 |
-| `approvals` | Human approval for an action, linked to its Temporal workflow | 2.4 |
 | `outbox_emails` | Demo and test email outbox | 3.2 |
 | `rollout_stages`, `feature_flags` | Stage and canary % per tenant × intent; feature flags | 5.1 |
 | `shadow_messages`, `shadow_actions` | What the AI would have said and done in shadow stage | 5.2 |

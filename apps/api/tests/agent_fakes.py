@@ -422,6 +422,7 @@ class FakeHelpdesk:
 class FakeNotifications:
     down: bool = False
     sent: list[tuple[str, str, datetime]] = field(default_factory=list)  # customer, code, expiry
+    messages: list[tuple[str, str, str]] = field(default_factory=list)  # customer, subject, body
 
     async def send_verification_code(
         self, customer_id: str, code: str, expires_at: datetime
@@ -429,6 +430,11 @@ class FakeNotifications:
         if self.down:
             raise UpstreamError("Eastwind API returned 502")
         self.sent.append((customer_id, code, expires_at))
+
+    async def send_message(self, customer_id: str, subject: str, body: str) -> None:
+        if self.down:
+            raise UpstreamError("Eastwind API returned 502")
+        self.messages.append((customer_id, subject, body))
 
 
 @dataclass

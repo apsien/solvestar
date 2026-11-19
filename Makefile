@@ -1,6 +1,7 @@
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
 
-.PHONY: install up down logs migrate seed run-api run-gateway run-eastwind run-web lint fmt typecheck test check smoke-llm \
+.PHONY: install up down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
+	approvals approve reject \
 	kb-ingest kb-search eval-retrieval clear-embedding-cache chat eval eval-ci eval-baseline web-install web-check e2e-live
 
 install: web-install
@@ -34,6 +35,21 @@ run-gateway:
 
 run-eastwind:
 	uv run uvicorn eastwind_mock.main:app --reload --port 8002
+
+# The worker: workflows on Temporal (`make up`), such as approvals (DESIGN.md §11).
+run-worker:
+	uv run python -m solvestar_worker
+
+# Approvals waiting for a decision, and deciding one (until the console, item 2.6):
+# make approve ID=<approval id> BY=<name> [NOTE="..."]; make reject ID=<id> BY=<name> NOTE="..."
+approvals:
+	uv run python -m solvestar_worker.approvals list
+
+approve:
+	uv run python -m solvestar_worker.approvals approve $(ID) --by "$(BY)" $(if $(NOTE),--note "$(NOTE)")
+
+reject:
+	uv run python -m solvestar_worker.approvals reject $(ID) --by "$(BY)" --note "$(NOTE)"
 
 # Demo storefronts with the chat widget: http://localhost:3000/demo/outdoor and /demo/home.
 run-web:

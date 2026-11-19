@@ -86,7 +86,7 @@ flowchart LR
         WEB[web<br/>Next.js<br/>✅ widget 1.6 · ⏳ console 2.6]
         API[api<br/>FastAPI<br/>✅ agent 1.5]
         GW[gateway<br/>FastAPI<br/>✅ 1.3]
-        WK[worker<br/>Temporal workers<br/>⏳ 2.4]
+        WK[worker<br/>Temporal workers<br/>✅ approvals 2.4]
         PG[(Postgres + pgvector<br/>solvestar DB<br/>✅)]
         RD[(Redis<br/>✅ embedding cache)]
         TP[Temporal server<br/>✅ running, unused]
@@ -136,7 +136,7 @@ flowchart LR
 |---|---|---|
 | `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoints with SSE (1.6 part A); account verification (2.1); the action executor and write tools (2.3) |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); budgets 2.5 |
-| `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ⏳ 2.4 |
+| `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ✅ approvals (2.4 part A); ⏳ the others |
 | `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ✅ chat widget, `widget.js` loader, demo storefronts (1.6); ⏳ console 2.6 |
 | `simulator` | Synthetic customer traffic with human-baseline labels, for shadow mode and demos | ⏳ 5.3 |
 | `eastwind-mock` | **Not part of SolveStar.** Stands in for the customer's commerce system in development and demos | ✅ |
@@ -147,10 +147,10 @@ flowchart LR
 
 | Store | Holds | Used by | Status |
 |---|---|---|---|
-| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, knowledge base (versions, chunks, vectors), verifications, actions, and later approvals, rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0007 |
+| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, knowledge base (versions, chunks, vectors), verifications, actions, approvals, and later rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0008 |
 | Postgres (Temporal's DBs) | Workflow state | Temporal server | ✅ running |
 | Redis | Caches (embeddings, retrieval, rollout state), rate-limit buckets. Never the only copy of anything | api, gateway | ✅ gateway embedding cache (1.4) |
-| Temporal server | Durable workflow execution | api (starts and signals), worker (executes) | ✅ running, first used in 2.4 |
+| Temporal server | Durable workflow execution | api (starts and signals), worker (executes) | ✅ approvals (2.4) |
 
 ### 2.4 Local development
 
@@ -256,8 +256,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ✅ 1.5 (simulated; retried on the next message); durable retry ⏳ 2.4 |
 | 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
 | 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); chat rate limits and locks let requests through | ✅ gateway embedding cache (1.4); chat rate limits, turn locks, client message ids (1.6) |
-| 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries | Chat unaffected; approvals and email queue and resume | ⏳ 2.4 |
-| 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ⏳ 2.4 |
+| 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries; 3 s timeout to start a workflow | Chat unaffected; an approval goes to the support team instead | ✅ approvals (2.4); signals from `make approve` until the console (2.6) |
+| 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ✅ 2.4 |
 | 14 | worker → SES | HTTPS (AWS SDK) / SMTP to Mailpit locally | Async | IAM role | Workflow retries delivery | Alert after threshold | ⏳ 3.2 |
 | 15 | web → IdP | OIDC | Sync | OIDC client | Standard | Staff cannot sign in; customer chat unaffected | ⏳ 2.6 |
 | 16 | All services → telemetry (OTel collector, Langfuse) | OTLP, HTTPS | Async | Internal | Buffered, dropped under pressure | Never blocks a request | ⏳ 4.1 |
@@ -285,7 +285,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Account-level verification by one-time code | ✅ | 2.1 |
 | Policy engine (library and tenant policies; called by actions from 2.3) | ✅ | 2.2 |
 | Write actions: store side, action executor, the agent's write tools, `live` and `dry_run` per tenant | ✅ | 2.3 |
-| Worker, tenancy hardening, console, PII | 🔜 | Phase 2 |
+| Worker and approvals on Temporal | ✅ | 2.4 part A |
+| Escalation and lifecycle workflows, ingestion workflow (2.4 part B), tenancy hardening, console, PII | 🔜 | Phase 2 |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

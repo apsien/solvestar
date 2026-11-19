@@ -140,6 +140,24 @@ def test_verification_code_needs_this_stores_customer(
     assert (other_store.status_code, bad_code.status_code) == (404, 422)
 
 
+def test_a_message_is_emailed_to_the_customer_with_the_store_template(
+    client: TestClient, datasets: dict[str, Dataset]
+) -> None:
+    customer = datasets["home"].customers[3]
+    body = {"customer_id": customer["id"], "subject": "About your order", "body": "Approved."}
+
+    response = client.post("/stores/home/notifications/message", json=body)
+    other_store = client.post("/stores/outdoor/notifications/message", json=body)
+    empty = client.post("/stores/home/notifications/message", json={**body, "body": ""})
+
+    assert (response.status_code, other_store.status_code, empty.status_code) == (202, 404, 422)
+    message = client.app.state.mailer.sent[-1]  # type: ignore[attr-defined]
+    assert message["To"] == customer["email"]
+    assert message["From"] == "Eastwind Home <support@eastwind-home.example>"
+    assert message["Subject"] == "About your order"
+    assert message.get_content().startswith(f"Hi {customer['first_name']},\n\nApproved.")
+
+
 def test_verification_code_mail_server_down(engine: Engine, datasets: dict[str, Dataset]) -> None:
     client = TestClient(create_app(Settings(smtp_host="localhost", smtp_port=1), engine))
 

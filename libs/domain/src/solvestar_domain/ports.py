@@ -100,3 +100,7 @@ class NotificationService(Protocol):
     async def send_verification_code(
         self, customer_id: str, code: str, expires_at: datetime
     ) -> None: ...
+
+    async def send_message(self, customer_id: str, subject: str, body: str) -> None:
+        """A message about the customer's request, such as the outcome of an approval."""
+        ...

@@ -27,3 +27,8 @@ class Settings(BaseSettings):
     chat_sessions_per_ip_per_hour: int = 20
     chat_messages_per_ip_per_minute: int = 10
     chat_messages_per_conversation_per_hour: int = 60
+    # Temporal (DESIGN.md §11), where the worker runs approvals. Without it, actions that
+    # need approval are handed to the support team instead.
+    temporal_address: str = "localhost:7233"
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "solvestar"

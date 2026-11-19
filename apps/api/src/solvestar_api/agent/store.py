@@ -18,6 +18,7 @@ from solvestar_db.models import (
     Action,
     AgentMessage,
     AIDecision,
+    Approval,
     AuditEvent,
     Conversation,
     CustomerRef,
@@ -209,10 +210,11 @@ class AgentStore:
             )
 
     async def record_action(
-        self, conversation: Conversation, idempotency_key: str, **fields: Any
+        self, conversation: Conversation, idempotency_key: str, actor: str = "ai", **fields: Any
     ) -> None:
         """Creates or updates the action's row with this attempt, and audits the attempt as
-        `action.<status>`. `fields` are Action columns; `attempts` is added to the count."""
+        `action.<status>` by `actor`. `fields` are Action columns; `attempts` is added to the
+        count."""
         async with self._sessions.begin() as session:
             action = await session.scalar(
                 select(Action).where(Action.idempotency_key == idempotency_key).with_for_update()
@@ -232,7 +234,7 @@ class AgentStore:
             session.add(
                 _audit(
                     conversation,
-                    "ai",
+                    actor,
                     f"action.{action.status}",
                     {
                         "tool": action.tool,
@@ -247,6 +249,143 @@ class AgentStore:
                     },
                 )
             )
+
+    async def request_approval(
+        self, conversation: Conversation, idempotency_key: str, due_at: datetime, what: str
+    ) -> Approval:
+        """An approval for the action with this key: the conversation waits for it."""
+        approval_id = uuid.uuid4()
+        async with self._sessions.begin() as session:
+            action = await session.scalar(
+                select(Action).where(Action.idempotency_key == idempotency_key)
+            )
+            assert action is not None
+            approval = Approval(
+                id=approval_id,
+                tenant_id=conversation.tenant_id,
+                action_id=action.id,
+                conversation_id=conversation.id,
+                workflow_id=f"approval-{approval_id}",
+                status="pending",
+                due_at=due_at,
+            )
+            session.add(approval)
+            await session.execute(
+                update(Conversation)
+                .where(Conversation.id == conversation.id)
+                .values(status="pending_approval")
+            )
+            session.add(
+                _audit(
+                    conversation,
+                    "ai",
+                    "approval.requested",
+                    {"approval_id": str(approval_id), "action_id": str(action.id)},
+                )
+            )
+            session.add(_notice(conversation, f"Sent for approval: {what}"))
+        return approval
+
+    async def approval_not_started(self, approval: Approval) -> None:
+        """The workflow couldn't be started: the conversation stops waiting for it."""
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Approval).where(Approval.id == approval.id).values(status="not_started")
+            )
+            await _stop_waiting(session, approval.conversation_id)
+
+    async def approval_for(self, action_id: uuid.UUID) -> Approval | None:
+        async with self._sessions() as session:
+            return await session.scalar(select(Approval).where(Approval.action_id == action_id))
+
+    async def pending_approval(self, conversation_id: uuid.UUID) -> Approval | None:
+        query = select(Approval).where(
+            Approval.conversation_id == conversation_id, Approval.status == "pending"
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
+    async def approval(self, approval_id: uuid.UUID) -> tuple[Approval, Action, Conversation]:
+        async with self._sessions() as session:
+            approval = await session.get(Approval, approval_id)
+            assert approval is not None, f"no approval {approval_id}"
+            action = await session.get(Action, approval.action_id)
+            conversation = await session.get(Conversation, approval.conversation_id)
+        assert action is not None and conversation is not None
+        return approval, action, conversation
+
+    async def pending_approvals(self) -> list[tuple[Approval, Action]]:
+        query = (
+            select(Approval, Action)
+            .join(Action, Action.id == Approval.action_id)
+            .where(Approval.status == "pending")
+            .order_by(Approval.created_at)
+        )
+        async with self._sessions() as session:
+            return [(approval, action) for approval, action in (await session.execute(query))]
+
+    async def decide_approval(
+        self, approval_id: uuid.UUID, status: str, actor: str, note: str | None
+    ) -> bool:
+        """Records the decision (approved, rejected, or expired) on a pending approval.
+        False if it was already decided, so a retried call records it once."""
+        async with self._sessions.begin() as session:
+            approval = await session.get(Approval, approval_id, with_for_update=True)
+            assert approval is not None
+            if approval.status != "pending":
+                return False
+            approval.status, approval.note = status, note
+            approval.decided_by, approval.decided_at = actor, datetime.now(UTC)
+            conversation = await session.get(Conversation, approval.conversation_id)
+            assert conversation is not None
+            session.add(
+                _audit(
+                    conversation,
+                    actor,
+                    f"approval.{status}",
+                    {"approval_id": str(approval_id), "note": note},
+                )
+            )
+        return True
+
+    async def tell_outcome(self, approval_id: uuid.UUID, message: str) -> bool:
+        """Adds the outcome to the conversation for the customer, and the conversation stops
+        waiting. False if it was already told, so a retried call adds it once."""
+        async with self._sessions.begin() as session:
+            approval = await session.get(Approval, approval_id, with_for_update=True)
+            assert approval is not None
+            if approval.outcome_message is not None:
+                return False
+            approval.outcome_message = message
+            session.add(
+                Message(
+                    conversation_id=approval.conversation_id,
+                    tenant_id=approval.tenant_id,
+                    role="assistant",
+                    body=message,
+                )
+            )
+            await _stop_waiting(session, approval.conversation_id)
+        return True
+
+    async def outcomes_for_the_model(self, conversation_id: uuid.UUID) -> list[str]:
+        """Outcomes the customer was told since the model's last turn; marked as told."""
+        async with self._sessions.begin() as session:
+            approvals = (
+                await session.scalars(
+                    select(Approval)
+                    .where(
+                        Approval.conversation_id == conversation_id,
+                        Approval.outcome_message.is_not(None),
+                        Approval.model_told_at.is_(None),
+                    )
+                    .order_by(Approval.decided_at)
+                    .with_for_update()
+                )
+            ).all()
+            for approval in approvals:
+                approval.model_told_at = datetime.now(UTC)
+            return [approval.outcome_message or "" for approval in approvals]
 
     async def action_links(self, conversation_id: uuid.UUID) -> set[str]:
         """Return labels from the conversation's returns, which replies may link to."""
@@ -506,6 +645,24 @@ async def _identify(
 
 def _hash(email: str) -> str:
     return hashlib.sha256(email.encode()).hexdigest()
+
+
+async def _stop_waiting(session: AsyncSession, conversation_id: uuid.UUID) -> None:
+    """A conversation waiting for an approval goes back to the AI (not one handed over)."""
+    await session.execute(
+        update(Conversation)
+        .where(Conversation.id == conversation_id, Conversation.status == "pending_approval")
+        .values(status="active")
+    )
+
+
+def _notice(conversation: Conversation, body: str) -> Message:
+    return Message(
+        conversation_id=conversation.id,
+        tenant_id=conversation.tenant_id,
+        role="system",
+        body=body,
+    )
 
 
 def _audit(

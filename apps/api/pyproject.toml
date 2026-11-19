@@ -17,6 +17,7 @@ dependencies = [
     "solvestar-domain",
     "solvestar-policy",
     "sqlalchemy[asyncio]",
+    "temporalio",
     "uvicorn[standard]",
 ]
 

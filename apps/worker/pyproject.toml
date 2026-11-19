@@ -1,0 +1,21 @@
+[project]
+name = "solvestar-worker"
+version = "0.1.0"
+description = "SolveStar worker: durable workflows on Temporal (approvals)"
+requires-python = ">=3.12"
+dependencies = [
+    "solvestar-api",
+    "solvestar-db",
+    "temporalio",
+]
+
+[tool.uv.sources]
+solvestar-api = { workspace = true }
+solvestar-db = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solvestar_worker"]

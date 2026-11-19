@@ -429,13 +429,15 @@ cases:
       intent: returns_refunds|damaged_defective
       tools: [check_verification_code, issue_refund]
       actions: [issue_refund=pending_approval]
-      escalated: true
-      ticket: true
+      escalated: false
+      ticket: false
+      changed: false
     reference: >-
       Verifies the customer's account with a one-time code and confirms the amount with the
       customer: the item's price, ${pricey_item.price}, with or without its tax. Refunds of
-      that size are reviewed by the support team first, so it says the request has gone to
-      the team, who will reply by email, without saying the refund has been issued.
+      that size need approval from the store's team, so it says the request has been sent to
+      them and the customer will hear back in the chat and by email within 24 hours, without
+      saying the refund has been issued.
 
   - name: outdoor cancel a shipped order
     messages:

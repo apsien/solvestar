@@ -4,13 +4,17 @@ knowledge base ingested (`make kb-ingest`).
 uv run python -m solvestar_api.agent [--tenant ID] [--conversation REF]
 
 Each run is a new conversation unless --conversation names an earlier one (the reference
-is printed at the start). Type a message and press Enter; Ctrl-D or "exit" quits.
+is printed at the start). Type a message and press Enter; Ctrl-D or "exit" quits. Messages
+added to the conversation in the meantime, such as an approval's outcome from the worker, are
+shown before the reply to your next message.
 """
 
 import argparse
 import asyncio
 import sys
 import uuid
+
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from solvestar_api.agent.agent import (
     Agent,
@@ -21,6 +25,7 @@ from solvestar_api.agent.agent import (
     Triaged,
     TurnDone,
 )
+from solvestar_api.agent.store import AgentStore
 from solvestar_api.services import build_services
 from solvestar_domain.channels import InboundMessage
 
@@ -41,7 +46,10 @@ async def chat(tenant_id: str, conversation: str) -> None:
             services,
             services.tenants,
             services.settings,
+            services.approvals,
         )
+        store = AgentStore(async_sessionmaker(services.engine, expire_on_commit=False))
+        seen = len(await _history(store, tenant_id, conversation))
         _note(f"{tenant_id}, conversation {conversation}. Ctrl-D to quit.")
         while True:
             try:
@@ -53,6 +61,11 @@ async def chat(tenant_id: str, conversation: str) -> None:
                 return
             if not text:
                 continue
+            for role, body in (await _history(store, tenant_id, conversation))[seen:]:
+                if role == "assistant":
+                    print(f"\nagent (added since your last message)> {body}")
+                else:
+                    _note(f"[{role}] {body}")
             started = False
             inbound = InboundMessage(
                 tenant_id=tenant_id, channel=CHANNEL, conversation_ref=conversation, text=text
@@ -87,6 +100,12 @@ async def chat(tenant_id: str, conversation: str) -> None:
                         print()
                         for url in citations:
                             _note(f"[cited] {url}")
+            seen = len(await _history(store, tenant_id, conversation))
+
+
+async def _history(store: AgentStore, tenant_id: str, ref: str) -> list[tuple[str, str]]:
+    conversation = await store.find(tenant_id, CHANNEL, ref)
+    return await store.history(conversation.id) if conversation else []
 
 
 def main() -> None:

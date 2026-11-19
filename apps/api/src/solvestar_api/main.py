@@ -36,6 +36,7 @@ def create_app(settings: Settings | None = None, chat: ChatService | None = None
                 services,
                 services.tenants,
                 settings,
+                services.approvals,
             )
             app.state.chat = ChatService(
                 agent,

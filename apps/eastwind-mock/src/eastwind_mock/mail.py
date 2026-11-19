@@ -32,6 +32,17 @@ def verification_email(
     return message
 
 
+def customer_email(store: str, to: str, first_name: str, subject: str, body: str) -> EmailMessage:
+    """A message to a customer about their request, in the store's template."""
+    name = STORE_NAMES[store]
+    message = EmailMessage()
+    message["From"] = f"{name} <support@eastwind-{store}.example>"
+    message["To"] = to
+    message["Subject"] = subject
+    message.set_content(f"Hi {first_name},\n\n{body}\n\n{name}")
+    return message
+
+
 class Mailer:
     def __init__(self, host: str, port: int):
         self._host, self._port = host, port

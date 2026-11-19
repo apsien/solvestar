@@ -169,6 +169,21 @@ async def test_verification_code_goes_to_the_address_on_file(
 
 
 @pytest.mark.anyio
+async def test_a_message_goes_to_the_address_on_file(engine: Engine, outdoor: Dataset) -> None:
+    customer = outdoor.customers[8]
+    app = create_app(Settings(smtp_host=""), engine)
+    async with _client(httpx2.ASGITransport(app=app)) as client:
+        adapter = EastwindAdapter(client, store="outdoor")
+        await adapter.send_message(customer["id"], "Your refund", "It was approved.")
+        with pytest.raises(UpstreamError):
+            await adapter.send_message("EO-C999999", "Your refund", "It was approved.")
+
+    (message,) = app.state.mailer.sent
+    assert (message["To"], message["Subject"]) == (customer["email"], "Your refund")
+    assert "It was approved." in message.get_content()
+
+
+@pytest.mark.anyio
 async def test_helpdesk_failures_raise_upstream_error(engine: Engine) -> None:
     app = create_app(Settings(fault_error_rate=1.0), engine)
     async with _client(httpx2.ASGITransport(app=app)) as client:

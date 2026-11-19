@@ -96,6 +96,12 @@ class EastwindAdapter:
             {"customer_id": customer_id, "code": code, "expires_at": expires_at.isoformat()},
         )
 
+    async def send_message(self, customer_id: str, subject: str, body: str) -> None:
+        await self._post(
+            "/notifications/message",
+            {"customer_id": customer_id, "subject": subject, "body": body},
+        )
+
     async def cancel_order(self, order_id: str, reason: str, idempotency_key: str) -> Order:
         data = await self._act(f"/orders/{order_id}/cancel", {"reason": reason}, idempotency_key)
         return _parse(_order, data)

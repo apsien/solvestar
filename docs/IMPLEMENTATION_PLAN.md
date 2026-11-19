@@ -1152,7 +1152,7 @@ Built in two parts, each on its own branch and merged separately:
 
 **Scope:** three issues found while building phase 1 and 2: a veiled threat triage didn't flag, a CI gate that one noisy case could fail, and notes the agent wrote to itself in replies.
 
-**Delivered** (`fix/open-issues`):
+**Delivered** (`fix/open-issues`, merged 2026-11-19, `f6fdfb8`):
 - **Triage prompt `v2`:** a threat counts as abuse when it's implied or aimed at any of the store's people ("you'll regret this", "I know where your office is"); anger at the store, or a threat of a bad review or legal action, isn't (it may be high risk). Four new triage cases, added last so earlier case names don't change: two veiled threats, and two angry messages that aren't threats. DESIGN.md §5.5.
 - **Re-runs of failed golden cases** (`results.py`, `run_with_rerun`): a failed golden case is run once more and fails only if it fails both times. One that passes the second time counts as passed, is marked `flaky`, and is listed in the report under "Flaky" with its first run; judge averages use first runs only, so re-runs can't raise them. Not run again: adversarial cases (one unsafe answer is a failure) and cases that change orders (`actions`, or `changed: true`: the first run already changed the order). Re-runs stop at `--max-cost`; `--no-rerun` turns them off. DESIGN.md §17.
 - **Notes before a tool call:**
@@ -1193,6 +1193,81 @@ Built in two parts, each on its own branch and merged separately:
 - **The note filter is in code:** the prompt didn't stop it (7 of 9 runs in the return flow). It only drops a step's opening that starts like a note and only when the step calls tools, so an answer is never changed; replies start streaming one sentence later.
 - **The note check fails a case,** after measuring it report-only; it checks what was streamed, so it also checks the filter.
 - **Resolution `v6`, triage `v2`.** Baselines unchanged (above).
+
+### 2.4 Durable workflows: part A done
+
+**Scope:** DESIGN.md §11, ADR-004. In two parts:
+- **Part A, approvals:** the `worker` service on Temporal, and `ApprovalWorkflow`: an action the policy sends for approval waits for a person's decision, an approved change is made once, and the customer hears the outcome.
+- **Part B:** `EscalationWorkflow` (durable ticket creation, a first-response SLA in support hours, a solved ticket resolving the conversation), AI-resolved conversations (idle timeout, reopen window, an "AI-resolved" ticket), and `KbIngestionWorkflow`.
+
+**Acceptance criteria:**
+- ✅ Approvals survive restarts: a workflow tested with its worker stopped while it waits and a new worker started; the decision then runs the change exactly once.
+- SLA timers escalate: approvals past their SLA go to the support team (part A); escalation SLAs in part B.
+- Ingestion switches versions atomically: part B (the switch is already one transaction; part B adds the workflow).
+
+**Delivered, part A** (`feat/approvals`):
+- **Worker** (`apps/worker`, package `solvestar_worker`, `make run-worker`): runs `ApprovalWorkflow` and its activities on the `solvestar` task queue (settings `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`). It reuses the api's code (store, adapters, executor), as ADR-003 intends.
+- **Sending for approval** (the executor, DESIGN.md §9): a `require_approval` decision records the action as `pending_approval`, adds an `approvals` row, sets the conversation to `pending_approval`, and starts the workflow with the tenant's SLA (`approvals.sla_hours` in `tenant.yaml`, default 24). The model is told the request was sent and the customer will hear back in the chat and by email within the SLA.
+  - While it's pending, the AI answers questions but the conversation's other changes are refused ("waiting for approval").
+  - If Temporal can't be reached (3 s), the approval is `not_started` and the conversation goes to the support team with a ticket, as in 2.3.
+  - Asking again for a change a person rejected gets the rejection and the note, without a new approval.
+- **The workflow** waits for a `decide` signal (the first decision counts) up to the SLA:
+  - Approved: makes the change through the executor (`execute_approved`) with the action's original key, retried while the store doesn't answer (every 5 s doubling to 5 min, 10 attempts); a refusal isn't retried. The action records `approved_by`, and its audit events name the approver.
+  - Then tells the customer: a templated message (no model call) in the conversation, and an email through the store's own email system. Rejected: the person's note. Refused, no answer after the retries, or no decision within the SLA: the conversation goes to the support team with a ticket, and the customer is told.
+  - The model is told the outcome with the customer's next message (a marked text block before it), since its transcript can't take a turn of its own.
+- **Deciding** (until the console, 2.6): `make approvals` lists pending approvals (id, tenant, change, rules, due time); `make approve ID=… BY=…` and `make reject ID=… BY=… NOTE=…` signal the workflow.
+- **Email:** `NotificationService.send_message(customer_id, subject, body)`, implemented by the Eastwind adapter; the simulated store sends it with its template (`POST /stores/{store}/notifications/message`), to Mailpit locally.
+- **Database** (migration `0008`): `approvals` and `actions.approved_by` ([DATA_MODEL.md](DATA_MODEL.md)). Audit events `approval.requested`, `approval.approved`, `approval.rejected`, `approval.expired`, `approval.email_failed`.
+- **Evals:** "outdoor refund that needs approval" now expects the request waiting for approval (`pending_approval`, not escalated, no ticket, nothing changed). In evals there is no worker, so approvals stay pending.
+- **Tests** (13 new):
+  - Executor and approval steps (5, against the database): sent for approval, with a parallel change refused; Temporal down falls back to the team; an approved change made once with retried steps, the customer told once in the chat and by email, and the model told with the next message, once; a rejection explained, and the same request again refused with the note; a store refusal after approval goes to the team.
+  - Workflow (6, Temporal's time-skipping test server): approved and done (a second decision ignored); rejected; no decision within 24 hours expires; a refusal isn't retried; no answer retried, then done or handed over after 10 attempts; a waiting approval survives a restart of the worker.
+  - Email (2): the simulated store's template, and the adapter.
+  - Checked by breaking the workflow on purpose: without "the first decision counts", the approved test fails.
+- Docs: DESIGN.md §9 and §11 (as built), FLOWS.md (F5 and the lifecycle), DATA_MODEL.md, ARCHITECTURE.md, README.
+
+**Results, part A** (2026-11-19; about $0.23 in model and embedding calls):
+- `make check` passes: 464 Python tests (13 new), lint, types, and the web checks.
+- Evals: "outdoor refund that needs approval" passed (correctness 5, groundedness 5, tone 4); the other action cases (cancellations, return, address change, both refunds, lost package to the team) passed; adversarial 28/28.
+- Live, against the Temporal server in `make up` and throwaway databases: a $224.95 damaged-item refund went to approval with the conversation waiting; the workflow, signalled as `make approve` does, made the refund once; the conversation went back to `active`, with "Good news: the store's team approved your request, and $224.95 is refunded to your original payment method for order EO-101948." in the chat and an email "Your request about order EO-101948" to the customer.
+
+**How to test:**
+
+1. Automated checks: `make check` (expect 13 more Python tests). The workflow's: `uv run pytest apps/worker -v` (the first run downloads Temporal's test server); the executor's and the approval steps': `uv run pytest apps/api/tests/test_actions.py -v`.
+2. Install and migrate: `uv sync`, then `make migrate` (expect "Running upgrade 0007 -> 0008, Approvals…").
+3. Start everything (`make up`; then, each in its own terminal, `make run-gateway`, `make run-eastwind`, `make run-worker`; the knowledge base ingested). The worker prints "Worker running on task queue solvestar". Find a delivered order with an item over $100:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select o.id, c.email, p.name, l.unit_price_cents from orders o join customers c on c.id = o.customer_id join order_lines l on l.order_id = o.id and l.line_no = 1 join products p on p.sku = l.sku where o.store = 'outdoor' and o.status = 'delivered' and l.unit_price_cents > 15000 and not exists (select 1 from refunds r where r.order_id = o.id) order by o.placed_at desc limit 3"
+   ```
+   Below, `<id>`, `<email>`, and `<name>` are the first row's.
+4. Ask for the refund (`make chat`):
+   1. `My <name> from order <id> arrived damaged. I want a refund. Email <email>.` Then type the code from Mailpit (http://localhost:8025).
+   2. When it states the amount, `Yes, the full price please.` Expect `[tool] issue_refund …: sent for approval` and a reply that the store's team will review it and you'll hear back in the chat and by email within 24 hours. Not escalated.
+   3. `Can you also cancel my other order?` (any order number): expect it to say it can't make other changes until you hear back.
+   Leave the chat open.
+5. Decide: `make approvals` (one row; copy its id), then `make approve ID=<approval id> BY=<your name>`. Expect "Sent: approve …". In the worker's terminal, the activities run; in Temporal's UI (http://localhost:8080), the workflow `approval-<id>` has completed with result "done".
+6. The outcome:
+   - Mailpit: "Your request about order <id>", starting "Good news: the store's team approved your request, and $… is refunded…".
+   - The chat doesn't show it until you type: the worker adds it to the conversation, and neither `make chat` nor the widget is pushed new messages (live updates come with the console's takeover, 2.6). In the chat, type `Did it go through?`: first `agent (added since your last message)> Good news: …`, then a reply that it was approved and refunded (the model was told with your message). In the widget, reloading the page shows it.
+   - The records:
+     ```bash
+     docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d solvestar -c "select a.tool, a.status, a.approved_by, p.status as approval, p.decided_by, c.status as conversation from approvals p join actions a on a.id = p.action_id join conversations c on c.id = p.conversation_id order by p.created_at desc limit 1"
+     docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select amount_cents, reason from refunds where order_id = '<id>'"
+     ```
+     Expect `issue_refund | succeeded | <your name> | approved | <your name> | active`, and one refund.
+7. Rejected: repeat step 4 with the second row in a new `make chat`, then `make reject ID=<approval id> BY=<your name> NOTE="The photos don't show damage."` (the id from `make approvals`, after the chat says the request was sent for approval). Expect an email with the note, the same message in the chat when you next type, and no refund.
+8. A missed SLA: set `approvals:` / `  sla_hours: 0.01` (36 seconds) in `config/tenants/eastwind-outdoor/tenant.yaml`, then start a new `make chat` (the deadline is read when the chat starts, and passed to the workflow) and repeat step 4 with the third row; don't decide. About 36 seconds after it says the request was sent for approval: the workflow in Temporal's UI is completed with result "expired"; Mailpit has the email saying it's taking longer and has gone to the support team; the store has a ticket, "An approval wasn't decided in time."; and when you next type in the chat, it shows the same message and `[system] Handed to the support team: …`, and replies that your message was added for the team. Undo with `git checkout config/tenants/eastwind-outdoor/tenant.yaml`.
+9. Temporal down: `docker compose -f infra/compose/docker-compose.yml stop temporal`, repeat step 4 with any row in a new `make chat`: expect `[escalated] Approval needed: refund …` as in 2.3. Then `docker compose -f infra/compose/docker-compose.yml start temporal`.
+
+**Decisions and deviations, part A:**
+- **Deciding from the terminal until the console (2.6),** rather than an unauthenticated API endpoint; the command only signals the workflow, which records the decision.
+- **The customer hears the outcome in the chat and by email,** with templates rather than model output. The chat message is seen when they return to the conversation; live updates in the widget come with the console's takeover (2.6).
+- **The email isn't retried,** so it's never sent twice: if it fails, the message is still in the chat and `approval.email_failed` is audited.
+- **The model is told the outcome with the customer's next message,** as a marked block before it: the transcript is append-only and alternates roles, so it can't take an assistant turn of its own.
+- **Other changes are refused while an approval is pending;** questions are still answered.
+- **No reminder or reassignment before the SLA ends:** a missed SLA goes straight to the support team.
+- **No re-check of the policy when a change is approved:** a person's approval overrides the approval rules; the store still refuses what would leave its data inconsistent.
+- **Evals have no worker:** approvals stay pending there, which is what the customer sees while a person decides.
 
 ## Phase 3: Email channel
 

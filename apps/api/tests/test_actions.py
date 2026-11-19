@@ -1,11 +1,12 @@
 """The action executor through the agent's action tools: verification, the tenant's policy,
-the mode, idempotency, retries, and what is recorded (DESIGN.md §9). Model replies are
-scripted; the store is the in-memory fake."""
+the mode, idempotency, retries, approvals, and what is recorded (DESIGN.md §9). Model
+replies are scripted; the store is the in-memory fake. The approval steps run here as the
+worker's activities call them; the workflow around them is tested in apps/worker."""
 
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -27,19 +28,27 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, select
 from sqlalchemy import text as sql
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from solvestar_api.agent import actions
-from solvestar_api.agent.actions import UNKNOWN_OUTCOME, WITH_THE_TEAM, action_key
-from solvestar_api.agent.agent import Agent, AgentEvent, TurnDone
+from solvestar_api.agent.actions import (
+    UNKNOWN_OUTCOME,
+    WAITING_FOR_APPROVAL,
+    WITH_THE_TEAM,
+    action_key,
+)
+from solvestar_api.agent.agent import OUTCOME_NOTICE, Agent, AgentEvent, TurnDone
+from solvestar_api.agent.approvals import ApprovalSteps
 from solvestar_api.agent.orders import NOT_VERIFIED
+from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.tools import RefundInput
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import ActionsConfig, TenantConfig, load_tenant_configs
-from solvestar_db.models import Action, AuditEvent, Conversation
+from solvestar_db.models import Action, AgentMessage, Approval, AuditEvent, Conversation, Message
 from solvestar_domain.channels import InboundMessage
-from solvestar_domain.models import Order, OrderStatus, ShipmentStatus
+from solvestar_domain.errors import ActionRejected
+from solvestar_domain.models import Money, Order, OrderStatus, Refund, ShipmentStatus
 
 pytestmark = pytest.mark.anyio
 
@@ -122,7 +131,26 @@ def delivered(order_id: str = "EO-200002", days_ago: int = 5) -> Order:
     )
 
 
-def _agent(engine: AsyncEngine, gateway: ScriptedGateway, shop: Shop, mode: str = "live") -> Agent:
+@dataclass
+class FakeApprovals:
+    """Starts no workflow: records what would start, or fails as if Temporal were down."""
+
+    down: bool = False
+    started: list[tuple[Approval, timedelta]] = field(default_factory=list)
+
+    async def start(self, approval: Approval, sla: timedelta) -> None:
+        if self.down:
+            raise ConnectionError("Temporal is down")
+        self.started.append((approval, sla))
+
+
+def _agent(
+    engine: AsyncEngine,
+    gateway: ScriptedGateway,
+    shop: Shop,
+    mode: str = "live",
+    approvals: FakeApprovals | None = None,
+) -> Agent:
     client = gateway.client()
     tenants: dict[str, TenantConfig] = {
         c.id: c.model_copy(update={"actions": ActionsConfig(mode=mode)})  # type: ignore[arg-type]
@@ -135,6 +163,7 @@ def _agent(engine: AsyncEngine, gateway: ScriptedGateway, shop: Shop, mode: str 
         shop.systems,
         tenants,
         Settings(prompts_dir=REPO_ROOT / "config" / "prompts"),
+        approvals,
     )
 
 
@@ -523,3 +552,169 @@ def test_the_key_ignores_the_order_of_items_and_trailing_zeros() -> None:
         "reason": "lost",
         "skus": ["A", "B"],
     }
+
+
+# Approvals: the executor sends the action for a decision; the worker's steps act on it.
+
+
+async def _waiting_for_approval(
+    engine: AsyncEngine, shop: Shop, approvals: FakeApprovals
+) -> tuple[Agent, ScriptedGateway, str, TurnDone]:
+    """A $120 refund sent for approval, with a cancel asked for in the same step."""
+    gateway = ScriptedGateway()
+    agent = _agent(engine, gateway, shop, approvals=approvals)
+    ref = _ref()
+    await _sign_in(agent, gateway, shop, ref)
+    gateway.replies += [
+        _check(shop),
+        calls(_refund("120"), _cancel(tool_id="toolu_b")),
+        answer("The store's team will review it."),
+    ]
+    done = await _turn(agent, ref, "123456. Refund $120 and cancel my other order")
+    return agent, gateway, ref, done
+
+
+def _steps(engine: AsyncEngine, agent: Agent, shop: Shop) -> ApprovalSteps:
+    store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
+    return ApprovalSteps(store, shop.systems, agent.execute_approved, agent.hand_over)
+
+
+async def _rows(engine: AsyncEngine, model: Any, conversation_id: uuid.UUID) -> list[Any]:
+    async with engine.connect() as conn:
+        rows = await conn.execute(select(model).where(model.conversation_id == conversation_id))
+        return list(rows.all())
+
+
+async def _status(engine: AsyncEngine, conversation_id: uuid.UUID) -> str:
+    async with engine.connect() as conn:
+        status = await conn.scalar(
+            select(Conversation.status).where(Conversation.id == conversation_id)
+        )
+    return str(status)
+
+
+async def test_an_action_needing_approval_waits_for_a_decision(engine: AsyncEngine) -> None:
+    shop = _shop(delivered(), processing())
+    approvals = FakeApprovals()
+
+    _, gateway, _, done = await _waiting_for_approval(engine, shop, approvals)
+
+    refund, cancel = _results(gateway)[-2:]
+    assert refund["content"].startswith(
+        "Not done yet: this needs approval from the store's team (Refunds over $100"
+    )
+    assert "within 24 hours" in refund["content"]
+    assert cancel["content"] == WAITING_FOR_APPROVAL
+    assert not done.escalated and shop.systems.helpdesk_system.tickets == {}
+    assert shop.store.changes == []
+    assert await _status(engine, done.conversation_id) == "pending_approval"
+    (approval,) = await _rows(engine, Approval, done.conversation_id)
+    (action,) = await _actions(engine, done.conversation_id)
+    assert (approval.status, approval.action_id) == ("pending", action.id)
+    assert approval.workflow_id == f"approval-{approval.id}"
+    ((started, sla),) = approvals.started
+    assert (started.id, sla) == (approval.id, timedelta(hours=24))
+
+
+async def test_without_temporal_an_approval_goes_to_the_team(engine: AsyncEngine) -> None:
+    shop = _shop(delivered(), processing())
+
+    _, gateway, _, done = await _waiting_for_approval(engine, shop, FakeApprovals(down=True))
+
+    assert "Approval needed" in next(iter(shop.systems.helpdesk_system.tickets.values()))["subject"]
+    assert done.escalated and await _status(engine, done.conversation_id) == "escalated"
+    assert _results(gateway)[-1]["content"] == WITH_THE_TEAM
+    (approval,) = await _rows(engine, Approval, done.conversation_id)
+    assert approval.status == "not_started"
+
+
+async def test_an_approved_change_is_made_once_and_the_customer_told(engine: AsyncEngine) -> None:
+    shop = _shop(delivered(), processing())
+    agent, gateway, ref, done = await _waiting_for_approval(engine, shop, FakeApprovals())
+    steps = _steps(engine, agent, shop)
+    (approval,) = await _rows(engine, Approval, done.conversation_id)
+    approval_id = str(approval.id)
+
+    assert await steps.decide(approval_id, "approved", "sam", None)
+    assert not await steps.decide(approval_id, "rejected", "alex", "no")  # already decided
+    await steps.execute(approval_id)
+    await steps.execute(approval_id)  # a retried activity: no second refund
+    await steps.finish(approval_id, "done")
+    await steps.finish(approval_id, "done")  # retried: told once
+
+    (change,) = shop.store.changes
+    assert change[0] == "issue_refund"
+    assert [r.amount.amount for r in shop.store.orders["EO-200002"].refunds] == [Decimal("120.00")]
+    (action,) = await _actions(engine, done.conversation_id)
+    assert (action.status, action.approved_by) == ("succeeded", "sam")
+    events = [(e.event, e.actor) for e in await _events(engine, done.conversation_id)]
+    assert events == [("action.pending_approval", "ai"), ("action.succeeded", "sam")]
+    told = "Good news: the store's team approved your request, and $120.00 is refunded"
+    messages = [m.body for m in await _rows(engine, Message, done.conversation_id)]
+    assert sum(told in body for body in messages) == 1
+    ((customer, subject, body),) = shop.systems.notifications_system.messages
+    assert (customer, subject) == (shop.customer_id, "Your request about order EO-200002")
+    assert body.startswith(told)
+    assert await _status(engine, done.conversation_id) == "active"
+
+    # The model hears the outcome with the customer's next message, once.
+    gateway.replies += [answer("Glad it's sorted."), answer("You're welcome.")]
+    await _turn(agent, ref, "Great, thanks")
+    await _turn(agent, ref, "Bye")
+    users = [
+        row.content
+        for row in sorted(await _rows(engine, AgentMessage, done.conversation_id), key=_seq)
+        if row.role == "user" and row.content[-1].get("type") == "text"
+    ]
+    assert users[-2][0]["text"].startswith(OUTCOME_NOTICE) and told in users[-2][0]["text"]
+    assert users[-2][1]["text"] == "Great, thanks"
+    assert users[-1] == [{"type": "text", "text": "Bye"}]
+
+
+def _seq(row: Any) -> int:
+    return int(row.seq)
+
+
+async def test_a_rejected_request_is_explained_and_not_retried(engine: AsyncEngine) -> None:
+    shop = _shop(delivered(), processing())
+    agent, gateway, ref, done = await _waiting_for_approval(engine, shop, FakeApprovals())
+    steps = _steps(engine, agent, shop)
+    (approval,) = await _rows(engine, Approval, done.conversation_id)
+
+    await steps.decide(str(approval.id), "rejected", "sam", "The damage photo is unclear.")
+    await steps.finish(str(approval.id), "rejected")
+
+    messages = [m.body for m in await _rows(engine, Message, done.conversation_id)]
+    assert any(
+        "couldn't approve it. Their note: The damage photo is unclear." in m for m in messages
+    )
+    assert shop.store.changes == []
+    gateway.replies += [calls(_refund("120")), answer("It wasn't approved.")]
+    await _turn(agent, ref, "Please refund the $120 anyway")
+    assert _results(gateway)[-1]["content"] == (
+        "Not done: the store's team reviewed this request and didn't approve it. Their note: "
+        "The damage photo is unclear."
+    )
+
+
+async def test_a_refusal_after_approval_goes_to_the_team(engine: AsyncEngine) -> None:
+    shop = _shop(delivered(), processing())
+    agent, _, _, done = await _waiting_for_approval(engine, shop, FakeApprovals())
+    steps = _steps(engine, agent, shop)
+    (approval,) = await _rows(engine, Approval, done.conversation_id)
+    order = shop.store.orders["EO-200002"]
+    earlier = Refund(id="R0", amount=Money(amount=Decimal(200)), reason="earlier", created_at=NOW)
+    shop.store.orders["EO-200002"] = order.model_copy(update={"refunds": [earlier]})
+
+    await steps.decide(str(approval.id), "approved", "sam", None)
+    with pytest.raises(ActionRejected) as refused:
+        await steps.execute(str(approval.id))
+    await steps.finish(str(approval.id), "refused", refused.value.message)
+
+    (action,) = await _actions(engine, done.conversation_id)
+    assert (action.status, action.error_code) == ("rejected", "amount_exceeds_refundable")
+    assert await _status(engine, done.conversation_id) == "escalated"
+    (ticket,) = shop.systems.helpdesk_system.tickets.values()
+    assert "An approved change couldn't be made" in ticket["subject"]
+    messages = [m.body for m in await _rows(engine, Message, done.conversation_id)]
+    assert any("was approved, but the store's system couldn't complete it" in m for m in messages)

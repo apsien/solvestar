@@ -190,10 +190,37 @@ class Action(Base):
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # what the system returned
     error_code: Mapped[str | None]  # the system's refusal code, or why it wasn't attempted
     attempts: Mapped[int] = mapped_column(server_default="0")  # calls to the system
+    approved_by: Mapped[str | None]  # who approved it, for an action that needed approval
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class Approval(Base):
+    """A person's decision on an action the policy sends for approval (DESIGN.md §9, §11),
+    one per action. Its ApprovalWorkflow waits for the decision, makes the change if it's
+    approved, and tells the customer."""
+
+    __tablename__ = "approvals"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = _tenant_fk()
+    action_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("actions.id"), unique=True)
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
+    workflow_id: Mapped[str]
+    # pending; approved, rejected (by a person); expired (no decision in time);
+    # not_started (the workflow couldn't be started, so it was handed to the team)
+    status: Mapped[str]
+    decided_by: Mapped[str | None]
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str | None]
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # What the customer was told of the outcome, and when the model was told it (with the
+    # customer's next message, since its transcript can't take a turn of its own).
+    outcome_message: Mapped[str | None]
+    model_told_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
 
 
 class AgentMessage(Base):

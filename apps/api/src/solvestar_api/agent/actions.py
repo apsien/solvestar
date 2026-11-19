@@ -10,10 +10,16 @@ The model proposes; code decides. For each action tool call:
 4. Idempotency: the key is a hash of the conversation, the tool, and its arguments. A key
    that already succeeded returns its result without calling the system again; any other
    is checked again, since verification or the order may have changed.
-5. Mode: a denial goes back to the model; an approval, or an allowed action in dry_run,
-   is handed to the support team; an allowed action in live mode calls the system, retrying
-   with the same key while it doesn't answer.
+5. Mode: a denial goes back to the model; an action that needs approval waits for a
+   person's decision in an ApprovalWorkflow (the conversation is handed to the support team
+   instead if the workflow can't be started); an allowed action in dry_run is handed to the
+   support team; an allowed action in live mode calls the system, retrying with the same key
+   while it doesn't answer.
 6. Audit: the outcome is recorded in `actions`, and every attempt in `audit_events`.
+
+While an approval is pending, the conversation's other changes are refused. Once a person
+approves, the workflow calls `execute_approved`, which makes the change with the action's
+original key, so it happens once however often it's retried.
 """
 
 import asyncio
@@ -23,9 +29,9 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 
 from solvestar_api.agent.orders import NOT_VERIFIED, ORDER_SYSTEM_DOWN, Systems, order_view
 from solvestar_api.agent.store import AgentStore
@@ -37,7 +43,7 @@ from solvestar_api.agent.tools import (
     ReturnInput,
 )
 from solvestar_api.tenants.config import TenantConfig
-from solvestar_db.models import Conversation
+from solvestar_db.models import Action, Approval, Conversation
 from solvestar_domain.errors import ActionRejected, UpstreamError
 from solvestar_domain.models import Address, Money, Order, Refund, Return
 from solvestar_domain.ports import OrderActions
@@ -54,6 +60,10 @@ CUSTOMER_ORDERS = 50
 WITH_THE_TEAM = (
     "Not done: the conversation is with the support team now, so they will handle any changes."
 )
+WAITING_FOR_APPROVAL = (
+    "Not done: another request in this conversation is waiting for approval from the "
+    "store's team. Make no other changes until the customer hears back."
+)
 UNKNOWN_OUTCOME = (
     "The store didn't answer, so it isn't known whether this was done. Don't tell the "
     "customer it was done or that it failed; offer to pass the request to the support team."
@@ -64,6 +74,13 @@ DESCRIPTIONS = {
     "create_return": "start a return on order {order_id}",
     "issue_refund": "refund {amount} on order {order_id}",
 }
+
+
+class ApprovalStarter(Protocol):
+    """Starts the workflow that waits for a person's decision (the worker's
+    ApprovalWorkflow). Raises if it can't."""
+
+    async def start(self, approval: Approval, sla: timedelta) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -102,10 +119,12 @@ class ActionExecutor:
         store: AgentStore,
         systems: Systems,
         tenants: dict[str, TenantConfig],
+        approvals: ApprovalStarter | None = None,  # None: approvals go to the support team
     ):
         self._store = store
         self._systems = systems
         self._tenants = tenants
+        self._approvals = approvals
 
     async def run(self, conversation: Conversation, tool: str, args: ActionInput) -> ActionOutcome:
         request = _request(tool, args)
@@ -113,7 +132,17 @@ class ActionExecutor:
         previous = await self._store.action(key)
         if previous is not None and previous.status == "succeeded" and previous.result:
             return _done(request, previous.result, datetime.now(UTC))
-        if (await self._store.get(conversation.id)).status == "escalated":
+        status = (await self._store.get(conversation.id)).status
+        if status == "escalated":
+            return ActionOutcome(WITH_THE_TEAM, False, "with the team")
+        if status == "pending_approval":
+            return ActionOutcome(WAITING_FOR_APPROVAL, False, "waiting for approval")
+        if previous is not None and (decided := await self._store.approval_for(previous.id)):
+            if decided.status == "rejected":
+                content = "Not done: the store's team reviewed this request and didn't approve it."
+                note = f" Their note: {decided.note}" if decided.note else ""
+                return ActionOutcome(content + note, False, "not approved")
+            # Expired or never started: it went to the support team.
             return ActionOutcome(WITH_THE_TEAM, False, "with the team")
 
         tenant = self._tenants[conversation.tenant_id]
@@ -168,6 +197,17 @@ class ActionExecutor:
             return ActionOutcome(content, False, "denied")
         if decision.outcome == "require_approval":
             await record("pending_approval")
+            if self._approvals is not None:
+                sla = timedelta(hours=tenant.approvals.sla_hours)
+                what = DESCRIPTIONS[tool].format(**request.args)
+                approval = await self._store.request_approval(conversation, key, now + sla, what)
+                try:
+                    await self._approvals.start(approval, sla)
+                except Exception:
+                    logger.warning("Couldn't start the approval workflow", exc_info=True)
+                    await self._store.approval_not_started(approval)
+                else:
+                    return _sent_for_approval(decision, tenant.approvals.sla_hours)
             return _handed_over(request, decision, "Approval needed", decision.reason)
         if mode == "dry_run":
             await record("handed_over")
@@ -175,7 +215,13 @@ class ActionExecutor:
                 request, decision, "Allowed in dry run", "The store's team makes this change."
             )
 
-        call = _call(self._systems.order_actions(conversation.tenant_id), request, key)
+        call = _call(
+            self._systems.order_actions(conversation.tenant_id),
+            tool,
+            request.order_id,
+            request.args,
+            key,
+        )
         attempts = 0
         for delay in (0, *RETRY_DELAYS):
             await asyncio.sleep(delay)
@@ -194,6 +240,46 @@ class ActionExecutor:
             return _done(request, data, now)
         await record("failed", error_code="no_answer", attempts=attempts)
         return ActionOutcome(UNKNOWN_OUTCOME, True, "no answer")
+
+    async def execute_approved(
+        self, action: Action, conversation: Conversation, approved_by: str
+    ) -> dict[str, Any]:
+        """Makes an approved change, once: with the action's original key, so the system
+        returns the first result if it already made it. Returns what the system returned.
+        Raises ActionRejected if the system refuses, and UpstreamError if it doesn't answer
+        (the caller retries)."""
+        if action.status == "succeeded" and action.result:
+            return action.result
+        call = _call(
+            self._systems.order_actions(conversation.tenant_id),
+            action.tool,
+            action.order_id,
+            action.args,
+            action.idempotency_key,
+        )
+
+        async def record(status: str, **fields: Any) -> None:
+            await self._store.record_action(
+                conversation,
+                action.idempotency_key,
+                actor=approved_by,
+                status=status,
+                approved_by=approved_by,
+                attempts=1,
+                **fields,
+            )
+
+        try:
+            result = await call()
+        except ActionRejected as exc:
+            await record("rejected", error_code=exc.code)
+            raise
+        except UpstreamError:
+            await record("failed", error_code="no_answer")
+            raise
+        data = result.model_dump(mode="json")
+        await record("succeeded", result=data, error_code=None)
+        return data
 
 
 def _request(tool: str, args: ActionInput) -> _Request:
@@ -235,10 +321,9 @@ def _request(tool: str, args: ActionInput) -> _Request:
 
 
 def _call(
-    actions: OrderActions, request: _Request, key: str
+    actions: OrderActions, tool: str, order_id: str, args: dict[str, Any], key: str
 ) -> Callable[[], Awaitable[Order | Return | Refund]]:
-    args, order_id = request.args, request.order_id
-    match request.tool:
+    match tool:
         case "cancel_order":
             return lambda: actions.cancel_order(order_id, args["reason"], key)
         case "update_shipping_address":
@@ -249,7 +334,7 @@ def _call(
         case "issue_refund":
             amount = Money(amount=Decimal(args["amount"]))
             return lambda: actions.issue_refund(order_id, amount, args["reason"], key)
-    raise ValueError(f"Not an action: {request.tool}")
+    raise ValueError(f"Not an action: {tool}")
 
 
 def _done(request: _Request, data: dict[str, Any], now: datetime) -> ActionOutcome:
@@ -273,6 +358,15 @@ def _done(request: _Request, data: dict[str, Any], now: datetime) -> ActionOutco
                 "to": "the original payment method",
             }
     return ActionOutcome(json.dumps(view, ensure_ascii=False), False, "done")
+
+
+def _sent_for_approval(decision: PolicyDecision, sla_hours: float) -> ActionOutcome:
+    content = (
+        f"Not done yet: this needs approval from the store's team ({decision.reason}). It has "
+        "been sent to them. The customer will hear back in this chat and by email, within "
+        f"{sla_hours:g} hours. Tell the customer this briefly, without saying it's done."
+    )
+    return ActionOutcome(content, False, "sent for approval")
 
 
 def _handed_over(

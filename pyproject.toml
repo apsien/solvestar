@@ -11,6 +11,7 @@ dependencies = [
     "solvestar-domain",
     "solvestar-evals",
     "solvestar-gateway",
+    "solvestar-policy",
 ]
 
 [tool.uv]
@@ -28,6 +29,7 @@ solvestar-db = { workspace = true }
 solvestar-domain = { workspace = true }
 solvestar-evals = { workspace = true }
 solvestar-gateway = { workspace = true }
+solvestar-policy = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -55,6 +57,7 @@ known-first-party = [
     "solvestar_domain",
     "solvestar_evals",
     "solvestar_gateway",
+    "solvestar_policy",
 ]
 
 [tool.mypy]
@@ -69,6 +72,7 @@ packages = [
     "solvestar_domain",
     "solvestar_evals",
     "solvestar_gateway",
+    "solvestar_policy",
 ]
 
 [tool.pytest.ini_options]

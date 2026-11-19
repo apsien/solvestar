@@ -15,6 +15,7 @@ All actions pass through a **deterministic policy engine**: a pure library (no I
 - **Facts are computed by code** from adapter data (e.g. `days_since_delivery`), never taken from the model's claims.
 - Precedence: any `deny` wins, then `require_approval`, else the configured default.
 - Policies are also described to the model in the prompt, so it usually proposes compliant actions, but the engine is the enforcement point.
+- **Update (item 2.2):** a rule that would fire but depends on a fact not known for this order (for example the days since delivery of an undelivered item) requires approval; it never quietly allows. The verification level an action needs is a rule in each tenant's policy, so each tenant sets it; the action executor (2.3) still checks that the order belongs to the verified customer. Policies live in `config/tenants/<tenant>/policy.yaml`; the `policies` table waits for the admin console (2.6). DESIGN.md §8 lists the facts and operators, and §8.1 explains why rules decide rather than the model.
 
 ## Alternatives considered
 - **Policies in the prompt only:** simple, but not enforceable or auditable.

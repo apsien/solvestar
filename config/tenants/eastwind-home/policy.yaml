@@ -1,0 +1,127 @@
+# Eastwind Home's policy for the agent's account actions (DESIGN.md §8). Rules follow the store's
+# help-center articles: return policy, change or cancel an order, damaged or defective items,
+# delayed or lost packages, final sale items. Any deny wins, then any require_approval, then
+# the default. Change the version with every change; decisions record it.
+version: 1
+
+rules:
+  # Verification (DESIGN.md §14.2): account actions need a verified account.
+  - id: cancel-needs-account
+    action: cancel_order
+    when: { verification_level: { lt: account } }
+    outcome: deny
+    reason: The customer's account must be verified before an order can be cancelled.
+
+  - id: address-needs-account
+    action: update_shipping_address
+    when: { verification_level: { lt: account } }
+    outcome: deny
+    reason: The customer's account must be verified before the shipping address can be changed.
+
+  - id: return-needs-account
+    action: create_return
+    when: { verification_level: { lt: account } }
+    outcome: deny
+    reason: The customer's account must be verified before a return can be started.
+
+  - id: refund-needs-account
+    action: issue_refund
+    when: { verification_level: { lt: account } }
+    outcome: deny
+    reason: The customer's account must be verified before a refund can be issued.
+
+  # Change or cancel an order: only while it is processing.
+  - id: cancel-only-processing
+    action: cancel_order
+    when: { order_status: { ne: processing } }
+    outcome: deny
+    reason: Orders can be cancelled only while they are processing, before they ship.
+
+  - id: address-only-processing
+    action: update_shipping_address
+    when: { order_status: { ne: processing } }
+    outcome: deny
+    reason: The shipping address can be changed only while the order is processing, before it ships.
+
+  # Returns: delivered items, within 30 days; final sale only if damaged, defective, or wrong.
+  - id: return-not-delivered
+    action: create_return
+    when: { delivered: { eq: false } }
+    outcome: deny
+    reason: Items can be returned only after they are delivered.
+
+  - id: return-window
+    action: create_return
+    when: { days_since_delivery: { gt: 30 } }
+    outcome: deny
+    reason: Returns are accepted within 30 days of delivery; after that, defects may be covered by the warranty.
+
+  - id: return-final-sale
+    action: create_return
+    when:
+      includes_final_sale: { eq: true }
+      claimed_reason: { not_in: [damaged, defective, wrong_item] }
+    outcome: deny
+    reason: Final sale items can be returned only if they arrived damaged, defective, or wrong.
+
+  # Refunds the agent issues directly: lost packages, and damaged, defective, or wrong items.
+  # Other refunds follow a return, once the store inspects it.
+  - id: refund-reason
+    action: issue_refund
+    when: { claimed_reason: { not_in: [damaged, defective, wrong_item, lost] } }
+    outcome: deny
+    reason: Refunds for other reasons are issued after the return arrives and is inspected.
+
+  - id: refund-cancelled-order
+    action: issue_refund
+    when: { order_status: { eq: cancelled } }
+    outcome: deny
+    reason: Cancelled orders are refunded in full automatically.
+
+  - id: refund-over-refundable
+    action: issue_refund
+    when: { amount_exceeds_refundable: { eq: true } }
+    outcome: deny
+    reason: The refund is more than what's left to refund on this order.
+
+  - id: refund-lost-not-lost
+    action: issue_refund
+    when:
+      claimed_reason: { eq: lost }
+      shipment_lost: { eq: false }
+    outcome: deny
+    reason: A package counts as lost after 7 days without a tracking update, or 5 business days past its estimated delivery.
+
+  - id: refund-damage-window
+    action: issue_refund
+    when:
+      claimed_reason: { in: [damaged, defective, wrong_item] }
+      days_since_delivery: { gt: 30 }
+    outcome: deny
+    reason: Damaged, defective, or wrong items must be reported within 30 days of delivery; after that, defects may be covered by the warranty.
+
+  - id: refund-approval-amount
+    action: issue_refund
+    when: { amount: { gt: 100 } }
+    outcome: require_approval
+    reason: Refunds over $100 are reviewed by the support team first.
+
+  - id: refund-approval-damage-claim
+    action: issue_refund
+    when:
+      claimed_reason: { in: [damaged, defective, wrong_item] }
+      amount: { gt: 50 }
+    outcome: require_approval
+    reason: Refunds over $50 for damaged, defective, or wrong items are reviewed by the support team first.
+
+  - id: refund-approval-velocity
+    action: issue_refund
+    when: { customer_refunds_last_90d: { gte: 3 } }
+    outcome: require_approval
+    reason: Customers with several recent refunds have their refunds reviewed by the support team first.
+
+defaults:
+  cancel_order: allow
+  update_shipping_address: allow
+  create_return: allow
+  issue_refund: allow

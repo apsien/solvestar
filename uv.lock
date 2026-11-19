@@ -16,6 +16,7 @@ members = [
     "solvestar-domain",
     "solvestar-evals",
     "solvestar-gateway",
+    "solvestar-policy",
 ]
 
 [[package]]
@@ -1225,6 +1226,7 @@ dependencies = [
     { name = "solvestar-domain" },
     { name = "solvestar-evals" },
     { name = "solvestar-gateway" },
+    { name = "solvestar-policy" },
 ]
 
 [package.dev-dependencies]
@@ -1245,6 +1247,7 @@ requires-dist = [
     { name = "solvestar-domain", editable = "libs/domain" },
     { name = "solvestar-evals", editable = "evals" },
     { name = "solvestar-gateway", editable = "apps/gateway" },
+    { name = "solvestar-policy", editable = "libs/policy" },
 ]
 
 [package.metadata.requires-dev]
@@ -1394,6 +1397,23 @@ requires-dist = [
     { name = "solvestar-db", editable = "libs/db" },
     { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "uvicorn", extras = ["standard"] },
+]
+
+[[package]]
+name = "solvestar-policy"
+version = "0.1.0"
+source = { editable = "libs/policy" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "solvestar-domain" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "solvestar-domain", editable = "libs/domain" },
 ]
 
 [[package]]

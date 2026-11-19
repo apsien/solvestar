@@ -525,7 +525,7 @@ erDiagram
 | Table(s) | Purpose | Item |
 |---|---|---|
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version. **Decided (1.7):** files for now (`evals/reports/<run>/results.json`, git-ignored; baselines committed in `evals/baselines/`); tables when the console shows eval history | 5.x |
-| `policies` | Active policy version per tenant (policy content lives in versioned YAML) | 2.2 |
+| `policies` | Active policy version per tenant (policy content lives in versioned YAML). **Decided (2.2):** not needed until policies are edited from the admin console; until then the files in `config/tenants/<tenant>/policy.yaml` are the source, and each decision records the policy version | 2.6 |
 | `actions` | Every side-effect attempt with idempotency key, policy outcome, mode, result | 2.3 |
 | `approvals` | Human approval for an action, linked to its Temporal workflow | 2.4 |
 | `outbox_emails` | Demo and test email outbox | 3.2 |

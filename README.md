@@ -97,8 +97,9 @@ libs/
   domain/         domain models and ports (interfaces to customer systems)
   adapters/       adapters implementing the ports (Eastwind)
   db/             SolveStar database models, shared by the services
+  policy/         policy engine: tenant rules deciding whether an agent action may run
 config/
-  tenants/        per-tenant configuration
+  tenants/        per-tenant configuration and policies
   gateway/        LLM routes and model prices
   prompts/        versioned prompt files
 evals/            evaluation framework (make eval): runner, checks, judge, reports, CI gate

@@ -441,51 +441,100 @@ Prices and model names in the table were from general knowledge; Voyage's were c
 
 ## 8. Policy Engine
 
-A **pure, deterministic library** (no I/O, no LLM) used by the action executor and by evals (ADR-005).
+A **pure, deterministic library** (`libs/policy`; no I/O, no LLM) used by the action executor and by evals (ADR-005).
 
 ```python
-def evaluate(action: ProposedAction, ctx: PolicyContext) -> PolicyDecision: ...
+def compute_facts(action: ProposedAction, order: Order, customer_orders: list[Order],
+                  verification_level: str, now: datetime) -> Facts: ...
+def evaluate(policy: Policy, action: str, facts: Facts) -> PolicyDecision: ...
 
 class PolicyDecision(BaseModel):
     outcome: Literal["allow", "require_approval", "deny"]
-    rule_ids: list[str]          # which rules fired, for audit
+    rule_ids: list[str]          # which rules decided it, for audit
     reason: str                  # human-readable, also shown to the agent
+    policy_version: int
 ```
 
-Policies are versioned YAML per tenant:
+Policies are versioned YAML per tenant, in `config/tenants/<tenant>/policy.yaml`. For example, from Eastwind's:
 
 ```yaml
-version: 7
+version: 1
 rules:
-  - id: refund-verified-only
+  - id: refund-needs-account
     action: issue_refund
     when: { verification_level: { lt: account } }
     outcome: deny
-    reason: Customer must be verified before refunds.
+    reason: The customer's account must be verified before a refund can be issued.
 
-  - id: refund-window
+  - id: refund-damage-window
     action: issue_refund
-    when: { days_since_delivery: { gt: 30 } }
+    when:
+      claimed_reason: { in: [damaged, defective, wrong_item] }
+      days_since_delivery: { gt: 30 }
     outcome: deny
-    reason: Refunds are available within 30 days of delivery.
+    reason: Damaged, defective, or wrong items must be reported within 30 days of delivery.
 
-  - id: refund-approval-threshold
+  - id: refund-approval-amount
     action: issue_refund
     when: { amount: { gt: 100 } }
     outcome: require_approval
-    reason: Refunds over $100 require supervisor approval.
+    reason: Refunds over $100 are reviewed by the support team first.
 
-  - id: refund-velocity
+  - id: refund-approval-velocity
     action: issue_refund
     when: { customer_refunds_last_90d: { gte: 3 } }
     outcome: require_approval
-    reason: Frequent refunds require review.
+    reason: Customers with several recent refunds have their refunds reviewed by the support team first.
 
 defaults:
   issue_refund: allow
+  # ... one default for every action
 ```
 
-Evaluation order: any `deny` wins, then any `require_approval`, else the default. Policy files are validated in CI and covered by table-driven tests. The engine also produces the **policy context facts** it needs (e.g. `days_since_delivery`) from adapter data, so facts are computed by code, never asserted by the model.
+- **Actions:** `cancel_order`, `update_shipping_address`, `create_return`, `issue_refund`.
+- **Conditions:** a rule fires when all of its conditions hold; there is no OR and no nesting (write another rule). Operators: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `not_in`, each only on the kinds of fact it fits (no `gt` on a status). Verification levels compare in order: `none` < `order` < `account`.
+- **Evaluation order:** any `deny` wins, then any `require_approval`, else the action's default. An action with no default is denied.
+- **A fact not known for this order** (such as the days since delivery of an undelivered item, or a reason the customer didn't give) makes a rule that would otherwise fire **require approval**, with "Couldn't check …" in the reason. It never quietly allows.
+- **Validation:** loading a policy rejects unknown actions or facts, operators or values that don't fit a fact, duplicate rule ids, and a missing default or version. A test loads every tenant's file, so CI rejects a bad one; another fails when a policy changed from its copy on `main` without a higher `version`, so a version always names one policy. Table-driven tests cover every rule.
+
+**Facts** are computed by code from the store's data, never asserted by the model. Only the refund amount and the customer's stated reason come from the model's request, and the reason is named `claimed_reason` to say it is a claim:
+
+| Fact | Kind | From | Actions |
+|---|---|---|---|
+| `verification_level` | level | The conversation | All |
+| `order_status` | status | The order | All |
+| `delivered`, `days_since_delivery` | bool, number | Delivery dates of the items in the request; for several items, the earliest delivery | Returns, refunds |
+| `includes_final_sale` | bool | The order lines in the request | Returns, refunds |
+| `claimed_reason` | `damaged`, `defective`, `wrong_item`, `lost`, `changed_mind`, `other` | The model's request | Returns, refunds |
+| `amount`, `amount_exceeds_refundable` | number, bool | The requested amount; the order total less refunds made | Refunds |
+| `customer_refunds_last_90d` | number | Refunds across the customer's orders | Refunds |
+| `shipment_lost` | bool | Shipments with the items: no tracking update for 7 days, or 5 or more business days past the estimate (the help center's rule) | Refunds |
+
+### 8.1 Why rules decide, not the model
+
+When an action has real consequences, like moving money, changing an order or touching account data, the usual practice is for **the model to propose the action and deterministic code to decide whether it happens**. The model never gets the final say on its own permissions.
+
+**Why it isn't left to the model:**
+- **Prompt injection and persuasion.** A customer can argue, pressure, or paste in a fake "system message" (our adversarial cases already do this). A rule like `amount > 100 → require_approval` can't be talked out of it. A model sometimes can.
+- **Consistency.** The same request with the same facts should always get the same answer. Model output varies from run to run and from one model version to the next.
+- **Audit and explanation.** "Denied by rule `refund-window`, policy version 7" can be shown to a supervisor, a customer or an auditor. "The model decided" can't.
+- **The business owns the policy.** Refund windows and approval limits are business decisions that change. Editing a versioned policy file is safer and easier to review than rewording a prompt and hoping the model follows it.
+- **Testing.** A pure function can be covered exhaustively with table-driven tests. A model can only be sampled with evals.
+
+**What the model still does:**
+- Understands what the customer wants and picks which action to propose.
+- Collects what the action needs, such as the order, the items and the reason.
+- Explains the decision to the customer in plain language.
+- Knows the policy (it goes in the prompt), so it doesn't offer things that will be denied. That knowledge is guidance; the engine is what enforces it.
+
+**The grey areas:** some inputs need judgement, such as "the item arrived damaged" or "this was a gift". The common pattern is:
+- Facts code can compute come from the store's systems, never from the model: days since delivery, amount, past refunds, verification level.
+- Judgement inputs are treated as unverified claims. A rule can then send them to a human instead of trusting them, for example: damaged-item claim over $50 → `require_approval`.
+- The `require_approval` tier exists for exactly this. It lets the rules stay strict without forcing a hard "no" on every case they can't settle.
+
+**The trade-off:** rules that are too strict send more conversations to humans, and that cost shows up in the resolution rate. You tune it by adjusting the rules and the approval thresholds, not by giving the model more authority. Per-tenant versioned policies make that tuning safe.
+
+Dedicated policy engines such as OPA and AWS Cedar exist. For our rule set, the small YAML engine above is simpler, and ADR-005 records that choice.
 
 ---
 

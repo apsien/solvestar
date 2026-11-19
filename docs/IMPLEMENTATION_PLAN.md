@@ -1205,7 +1205,7 @@ Built in two parts, each on its own branch and merged separately:
 - SLA timers escalate: approvals past their SLA go to the support team (part A); escalation SLAs in part B.
 - Ingestion switches versions atomically: part B (the switch is already one transaction; part B adds the workflow).
 
-**Delivered, part A** (`feat/approvals`):
+**Delivered, part A** (`feat/approvals`, merged 2026-11-19, `98b16d2`):
 - **Worker** (`apps/worker`, package `solvestar_worker`, `make run-worker`): runs `ApprovalWorkflow` and its activities on the `solvestar` task queue (settings `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`). It reuses the api's code (store, adapters, executor), as ADR-003 intends.
 - **Sending for approval** (the executor, DESIGN.md §9): a `require_approval` decision records the action as `pending_approval`, adds an `approvals` row, sets the conversation to `pending_approval`, and starts the workflow with the tenant's SLA (`approvals.sla_hours` in `tenant.yaml`, default 24). The model is told the request was sent and the customer will hear back in the chat and by email within the SLA.
   - While it's pending, the AI answers questions but the conversation's other changes are refused ("waiting for approval").
@@ -1268,6 +1268,11 @@ Built in two parts, each on its own branch and merged separately:
 - **No reminder or reassignment before the SLA ends:** a missed SLA goes straight to the support team.
 - **No re-check of the policy when a change is approved:** a person's approval overrides the approval rules; the store still refuses what would leave its data inconsistent.
 - **Evals have no worker:** approvals stay pending there, which is what the customer sees while a person decides.
+
+### Between 2.4 parts A and B
+
+- **`make migrate` says what it did** (`chore/migrate-message`, merged 2026-11-19, `4abc851`): "Database migrated from version 0007 to 0008." or "Database already at the latest version (0008); nothing to migrate."
+- **Resolution prompt `v7` and new eval baselines** (`fix/final-sale-citation`): "home final sale item damaged" asked for a code without answering whether a damaged final-sale item can be refunded, so it cited nothing (it failed in 2.3 and twice in the open-issues runs). `v7` says to answer a "can I…?" question from the help center and link the article in the same reply, even when the agent also looks at the order or sends a code. The final-sale cases passed 3 of 3 runs. The full run that set the baselines (resolution `v7`, triage `v2`, judge `v2`; $0.70): golden 68/68 with none flaky (correctness 4.84, groundedness 4.82, tone 4.15), adversarial 28/28, triage 192/192; CI subset golden 16/16, adversarial 9/9.
 
 ## Phase 3: Email channel
 

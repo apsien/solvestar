@@ -14,5 +14,8 @@ chat:
   widget_key: wk_rfZGU6Bq4T8AmmRquFmMRzkx
   allowed_origins:
     - http://localhost:3000
+notifications:
+  adapter: eastwind
+  store: outdoor
 brand:
   description: "outdoor gear: tents, sleeping bags, backpacks, jackets, footwear, camp kitchen, lighting, and accessories"

@@ -258,10 +258,10 @@ A plain tool-use loop over the Anthropic SDK (no agent framework; see ADR-001):
 |---|---|---|
 | `search_knowledge_base(query)` | Read | None |
 | `verify_order(order_id, email)` | Identity | n/a (raises the conversation to order-level for that order) |
-| `get_order(order_id)` | Read | Order-level |
-| `list_recent_orders()` | Read | Account-level (item 2.1) |
-| `get_shipment_tracking(order_id)` | Read | Order-level |
-| `start_verification(method)` / `confirm_verification(code)` | Identity | n/a |
+| `get_order(order_id)` | Read | Order-level for that order, or account-level for the account's orders |
+| `list_recent_orders()` | Read | Account-level |
+| `get_shipment_tracking(order_id)` | Read | Order-level for that order, or account-level for the account's orders |
+| `send_verification_code(email)` / `check_verification_code(code)` | Identity | n/a (raise the conversation to account level) |
 | `create_return(order_id, items, reason)` | Write | Account-level |
 | `issue_refund(order_id, amount, reason)` | Write | Account-level |
 | `update_shipping_address(order_id, address)` | Write | Account-level |
@@ -566,7 +566,7 @@ All tables carry `tenant_id`; every repository query is scoped by tenant (§13).
 | `approvals` | id, action_id, workflow_id, status, decided_by, decided_at, note |
 | `shadow_messages` / `shadow_actions` | Mirrors of messages/actions for shadow stage |
 | `human_baseline` | conversation_ref, intent, action, outcome (from helpdesk adapter or simulator) |
-| `verifications` | id, tenant_id, conversation_id, method, target_hash, status, attempts, expires_at |
+| `verifications` | id, tenant_id, conversation_id, method, target_hash, external_customer_id, code_hash, status, attempts, expires_at, verified_at |
 | `kb_documents` / `kb_chunks` | §7.2 |
 | `rollout_stages` | tenant_id, intent, stage, canary_pct, updated_by, updated_at |
 | `feature_flags` | tenant_id, key, value |
@@ -607,10 +607,13 @@ Tenant-ready, not full multi-tenant SaaS (ADR-007):
 |---|---|---|
 | `none` | n/a | General KB answers |
 | `order` | Order number + email match | Order status, tracking |
-| `account` | `order` + one-time code to the email on file (6 digits, 10-minute expiry, 5 attempts) | Account actions |
-| `account` (embedded) | Signed identity token (JWT) from the brand's site, verified with the tenant's key | Account actions without OTP |
+| `account` | One-time code to an email address on file (6 digits, 10-minute expiry, 5 attempts) | The customer's orders (`list_recent_orders`, order tools for any of them); account actions |
 
 Order-level proof is per conversation and order (`order_verifications`, item 1.5): the `verify_order` tool checks it in code, "no such order" and "wrong email" get the same answer, and three failures in a conversation hand it to a person.
+
+Account-level proof (`verifications`, item 2.1) is per conversation too. The customer gives an email address, with or without an order verified first; if the address is on an account, `send_verification_code` has a code emailed to it. SolveStar generates the code and asks the store's own email system to deliver it (the `NotificationService` port); that system sends to the address on file with the store's template and sending domain, so SolveStar never sends email as the store or picks where a code goes. The model gets the same answer whether or not it is, so the chat can't be used to find out who has an account. `check_verification_code` checks the latest code sent in the conversation; the fifth wrong code hands the conversation to a person. Limits: 3 codes per conversation, and 3 per email address per hour across conversations. Codes and email addresses are stored only as hashes; sends, failures, and successes are audit events without either. Locally the simulated store sends them to Mailpit, whose inbox (http://localhost:8025) shows the demo customers' email. A store with no email service of its own would get an adapter that sends through SolveStar (SES, item 3.2); one whose system also generates and checks codes would get an adapter for that.
+
+**Signing in from the brand's site** (a shopper already signed in arriving verified) is a per-customer integration, chosen once the customer's sign-in system is known: a short-lived token their server signs with a secret shared with SolveStar (HMAC), tokens from their identity provider checked against its published keys, or a hosted storefront platform's own mechanism. One-time codes work for every store without it.
 
 Email channel: sender must match the account email and pass SPF/DKIM checks for `order` level; OTP still required for account actions. All attempts are rate-limited and audited.
 

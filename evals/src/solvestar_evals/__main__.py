@@ -24,7 +24,15 @@ from sqlalchemy import func, select
 from solvestar_api.agent.prompts import PROMPT_VERSIONS
 from solvestar_db.models import Metering
 from solvestar_evals import judge as judging
-from solvestar_evals.cases import SUITES, Case, TriageCase, fill, load_cases, placeholders
+from solvestar_evals.cases import (
+    INBOX_CODE,
+    SUITES,
+    Case,
+    TriageCase,
+    fill,
+    load_cases,
+    placeholders,
+)
 from solvestar_evals.checks import check_conversation, check_triage
 from solvestar_evals.environment import Environment, Options, environment
 from solvestar_evals.facts import all_facts
@@ -107,7 +115,7 @@ async def main() -> int:
             f"{case.name}: {name}"
             for case in cases
             for name in placeholders(case)
-            if name not in facts[case.tenant]
+            if name not in facts[case.tenant] and name != INBOX_CODE
         }
         if missing:
             raise SystemExit(f"Unknown placeholders: {sorted(missing)}")

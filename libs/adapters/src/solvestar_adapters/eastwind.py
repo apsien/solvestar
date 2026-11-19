@@ -1,11 +1,12 @@
 """Adapter for Eastwind Commerce's order, customer, product, help-center, and helpdesk API.
 
-Implements the CustomerService, OrderService, ProductService, HelpCenter, and
-HelpdeskService ports for one Eastwind store (one tenant), mapping Eastwind's API shapes
-onto SolveStar's domain models.
+Implements the CustomerService, OrderService, ProductService, HelpCenter, HelpdeskService,
+and NotificationService ports for one Eastwind store (one tenant), mapping Eastwind's API
+shapes onto SolveStar's domain models.
 """
 
 from collections.abc import Callable
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -85,6 +86,14 @@ class EastwindAdapter:
             f"/helpdesk/tickets/{ticket_id}/comments", {"body": body, "author": author}
         )
 
+    async def send_verification_code(
+        self, customer_id: str, code: str, expires_at: datetime
+    ) -> None:
+        await self._post(
+            "/notifications/verification-code",
+            {"customer_id": customer_id, "code": code, "expires_at": expires_at.isoformat()},
+        )
+
     async def _post(self, path: str, body: Json, headers: dict[str, str] | None = None) -> Json:
         """POST to a store-scoped resource."""
         try:
@@ -93,7 +102,7 @@ class EastwindAdapter:
             )
         except httpx2.HTTPError as exc:
             raise UpstreamError(f"Eastwind API request failed: {exc!r}") from exc
-        if response.status_code not in (200, 201):
+        if response.status_code not in (200, 201, 202):
             raise UpstreamError(f"Eastwind API returned {response.status_code} for {path}")
         try:
             data: Json = response.json()

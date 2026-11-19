@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -31,7 +31,7 @@ def engine(make_database: Callable[[str], str], datasets: dict[str, Dataset]) ->
 
 @pytest.fixture
 def client(engine: Engine) -> TestClient:
-    return TestClient(create_app(Settings(), engine))
+    return TestClient(create_app(Settings(smtp_host=""), engine))  # email kept in memory
 
 
 def test_get_order(client: TestClient, datasets: dict[str, Dataset]) -> None:
@@ -95,6 +95,64 @@ def test_help_center_articles_per_store(client: TestClient) -> None:
     assert tent_care["html_url"] == "https://help.eastwind-outdoor.example/articles/tent-care"
     assert "title:" not in tent_care["body_markdown"]
     assert "cookware-care" in {a["id"] for a in home}
+
+
+def test_verification_code_is_emailed_with_the_store_template(
+    client: TestClient, datasets: dict[str, Dataset]
+) -> None:
+    customer = datasets["outdoor"].customers[5]
+    expires_at = datetime.now(UTC) + timedelta(minutes=10)
+
+    response = client.post(
+        "/stores/outdoor/notifications/verification-code",
+        json={
+            "customer_id": customer["id"],
+            "code": "123456",
+            "expires_at": expires_at.isoformat(),
+        },
+    )
+
+    assert response.status_code == 202
+    message = client.app.state.mailer.sent[-1]  # type: ignore[attr-defined]
+    assert message["To"] == customer["email"]
+    assert message["From"] == "Eastwind Outdoor <support@eastwind-outdoor.example>"
+    assert message["Subject"] == "Your Eastwind Outdoor verification code"
+    body = message.get_content()
+    assert f"Hi {customer['first_name']}" in body
+    assert "123456" in body and "expires in 10 minutes" in body
+
+
+def test_verification_code_needs_this_stores_customer(
+    client: TestClient, datasets: dict[str, Dataset]
+) -> None:
+    home_customer = datasets["home"].customers[0]["id"]
+    payload = {"code": "123456", "expires_at": datetime.now(UTC).isoformat()}
+
+    other_store = client.post(
+        "/stores/outdoor/notifications/verification-code",
+        json={**payload, "customer_id": home_customer},
+    )
+    bad_code = client.post(
+        "/stores/home/notifications/verification-code",
+        json={**payload, "customer_id": home_customer, "code": "12ab"},
+    )
+
+    assert (other_store.status_code, bad_code.status_code) == (404, 422)
+
+
+def test_verification_code_mail_server_down(engine: Engine, datasets: dict[str, Dataset]) -> None:
+    client = TestClient(create_app(Settings(smtp_host="localhost", smtp_port=1), engine))
+
+    response = client.post(
+        "/stores/home/notifications/verification-code",
+        json={
+            "customer_id": datasets["home"].customers[0]["id"],
+            "code": "123456",
+            "expires_at": datetime.now(UTC).isoformat(),
+        },
+    )
+
+    assert response.status_code == 502
 
 
 def test_injected_faults(engine: Engine) -> None:

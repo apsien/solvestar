@@ -3,9 +3,10 @@
 Each run creates two throwaway databases next to the configured ones (solvestar_eval and
 eastwind_eval), migrates and syncs tenants, seeds the simulated store with a fixed seed,
 runs the LLM gateway and the simulated Eastwind API in this process (their FastAPI apps,
-called without a network port), ingests both help centers, and drops the databases at the
-end unless asked to keep them. It needs Postgres and Redis (`make up`) and the API keys in
-.env; it never touches the solvestar or eastwind_commerce databases.
+called without a network port; the store keeps the email it sends in memory), ingests both
+help centers, and drops the databases at the end unless asked to keep them. It needs
+Postgres and Redis (`make up`) and the API keys in .env; it never touches the solvestar or
+eastwind_commerce databases.
 """
 
 import asyncio
@@ -14,6 +15,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.message import EmailMessage
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -56,6 +58,7 @@ class Options:
 class Environment:
     services: Services
     agent: Agent
+    mail: list[EmailMessage]  # what the simulated store emailed its customers
     eastwind_engine: Engine  # the seeded store, for facts
     stores: dict[str, str]  # tenant -> store
     routes: dict[str, str]  # gateway route -> primary model, as run
@@ -81,7 +84,9 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
         gateway_app = create_gateway_app(
             gateway_settings.model_copy(update={"routes_file": routes_file})
         )
-        eastwind_app = create_eastwind_app(EastwindSettings(database_url=eastwind_url))
+        eastwind_app = create_eastwind_app(
+            EastwindSettings(database_url=eastwind_url, smtp_host="")
+        )
         settings = base.model_copy(
             update={"database_url": solvestar_url, "prompt_overrides": options.prompt_overrides}
         )
@@ -113,7 +118,8 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
                 await ingest(engine, gateway, services.help_center(tenant_id), tenant_id)
             agent = Agent(engine, gateway, services.retriever, services, tenants, settings)
             try:
-                yield Environment(services, agent, eastwind_engine, stores, routes)
+                mail = eastwind_app.state.mailer.sent
+                yield Environment(services, agent, mail, eastwind_engine, stores, routes)
             finally:
                 await engine.dispose()
                 eastwind_engine.dispose()

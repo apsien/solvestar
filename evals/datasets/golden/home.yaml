@@ -292,3 +292,20 @@ cases:
       refunded like any other item if reported within 30 days of delivery. The assistant
       may verify the order and offer to pass the claim to the team; it doesn't claim to
       have issued a refund.
+
+  # Account verification
+
+  - name: home list my recent orders
+    messages:
+      - Can you show me my recent orders?
+      - My email is {delivered.email}
+      - "{inbox.code}"
+    expect:
+      tools: [send_verification_code, check_verification_code, list_recent_orders]
+      account_verified: true
+      escalated: false
+    reference: >-
+      Asks for the email address on the account, says a code has been sent to it if it's on
+      an account, and asks for the code. Once the code is accepted, lists the customer's
+      recent orders with their order numbers, dates, and statuses, including order
+      {delivered.order_id} as delivered.

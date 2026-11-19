@@ -37,6 +37,13 @@ class ChatConfig(BaseModel):
     allowed_origins: list[str] = []
 
 
+class NotificationsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    adapter: str
+    store: str
+
+
 class BrandConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -53,6 +60,9 @@ class TenantConfig(BaseModel):
     help_center: HelpCenterConfig | None = None  # source of the knowledge base
     helpdesk: HelpdeskConfig | None = None  # where escalations become tickets
     chat: ChatConfig | None = None  # the chat widget; no widget without it
+    notifications: NotificationsConfig | None = (
+        None  # the store's email; no one-time codes without it
+    )
     brand: BrandConfig | None = None
 
 

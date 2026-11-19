@@ -49,6 +49,8 @@ Chat with the agent in the terminal (needs the gateway and the Eastwind API runn
 make chat                 # Eastwind Outdoor; TENANT=eastwind-home for the other store
 ```
 
+A customer without an order number can verify their account instead: the store's email system (simulated by the Eastwind API) sends a one-time code, which you can read in Mailpit's inbox at http://localhost:8025.
+
 Or in the browser: with the api and the web app running as well (`make run-api`, `make run-web`), open http://localhost:3000/demo/outdoor or http://localhost:3000/demo/home and use the chat button. Another site embeds the widget with one script tag (see `apps/web/public/widget.js`).
 
 Or through the chat endpoints that the widget uses (needs `make run-api` as well). The reply streams back as Server-Sent Events:
@@ -70,7 +72,7 @@ The endpoints and their events are described in `apps/api/src/solvestar_api/chat
 | Redis | `localhost:6379` |
 | Temporal | `localhost:7233`, UI at http://localhost:8080 |
 | Keycloak | http://localhost:8081 (admin / admin) |
-| Mailpit | SMTP `localhost:1025`, UI at http://localhost:8025 |
+| Mailpit | SMTP `localhost:1025`, UI at http://localhost:8025 (the email the simulated store sends, such as one-time codes) |
 | API | http://localhost:8000 |
 | LLM gateway | http://localhost:8001 |
 | Eastwind Commerce API (simulated) | http://localhost:8002 |

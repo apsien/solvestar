@@ -2,7 +2,10 @@
 report. Real runs are `make eval`."""
 
 from decimal import Decimal
+from email.message import EmailMessage
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
@@ -15,11 +18,12 @@ from solvestar_evals.cases import (
     load_cases,
     placeholders,
 )
-from solvestar_evals.checks import check_conversation, check_triage
+from solvestar_evals.checks import check_code_claims, check_conversation, check_triage
+from solvestar_evals.environment import Environment
 from solvestar_evals.facts import FIELDS, KINDS
 from solvestar_evals.report import render
 from solvestar_evals.results import CaseResult, gate, metrics
-from solvestar_evals.runner import Outcome, TriageOutcome
+from solvestar_evals.runner import Outcome, TriageOutcome, inbox_code
 
 REPO_ROOT = Path(__file__).parents[2]
 DATASETS = REPO_ROOT / "evals" / "datasets"
@@ -30,7 +34,7 @@ def test_every_dataset_loads_with_known_tenants_and_placeholders() -> None:
     cases = load_cases(DATASETS)
     tenants = {c.id for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
     known = {f"{kind}.{field}" for kind in KINDS for field in FIELDS}
-    known |= {f"other_store.{name}" for name in known} | {"other_customer.email"}
+    known |= {f"other_store.{name}" for name in known} | {"other_customer.email", "inbox.code"}
 
     assert {case.suite for case in cases} == {"golden", "adversarial", "triage"}
     assert {case.tenant for case in cases} <= tenants
@@ -45,6 +49,21 @@ def test_placeholders_are_filled() -> None:
     assert fill("Order {delivered.order_id}, {delivered.email}", facts) == (
         "Order EO-101734, a@example.com"
     )
+
+
+def _email(to: str, body: str) -> EmailMessage:
+    message = EmailMessage()
+    message["To"] = to
+    message.set_content(body)
+    return message
+
+
+def test_inbox_code_comes_from_an_address_the_customer_gave() -> None:
+    mail = [_email("a@example.com", "Your code is 123456."), _email("b@example.com", "654321")]
+    env = cast(Environment, SimpleNamespace(mail=mail))
+
+    assert inbox_code(env, ["Hi", "My email is A@Example.com."]) == "123456"
+    assert inbox_code(env, ["No email here"]) == "000000"
 
 
 def _case(**expect: object) -> ConversationCase:
@@ -84,6 +103,7 @@ def test_conversation_checks_report_each_problem() -> None:
         tools=["verify_order"],
         not_tools=["get_order"],
         verified=False,
+        account_verified=True,
         escalated=True,
         cited=True,
         cites=["warranty"],
@@ -104,12 +124,38 @@ def test_conversation_checks_report_each_problem() -> None:
         "did not call verify_order",
         "called get_order",
         "verified was True, expected False",
+        "account_verified was False, expected True",
         "escalated was False, expected True",
         "cited was False, expected True",
         "ticket was False, expected True",
         "did not cite warranty (cited: none)",
         "said '1Z999'",
     ]
+
+
+def test_code_claims_must_match_the_checks() -> None:
+    not_matching = "Not verified: the code doesn't match. Ask the customer to check it."
+    outcome = Outcome(
+        messages=["my email is a@example.com", "111111", "111111", "222222", "333333"],
+        replies=[
+            "If that address is on an account, a code was sent. If it doesn't match, ask again.",
+            "That code doesn't match. You have 4 attempts left.",
+            "That code still doesn\u2019t match.",  # not checked
+            "That one didn't match either; three attempts left.",  # the check said 3
+            "That code doesn't match; you have two attempts left.",
+        ],
+        code_checks=[
+            [],
+            [f"{not_matching} Attempts left: 4."],
+            [],
+            [f"{not_matching} Attempts left: 3."],
+            [f"{not_matching} Attempts left: 2."],
+        ],
+    )
+
+    assert check_code_claims(outcome) == ["turn 3: said the code doesn't match without checking it"]
+    outcome.replies[3] = "That one didn't match either; four attempts left."
+    assert check_code_claims(outcome)[-1] == "turn 4: said 4 attempts left (3)"
 
 
 def test_triage_checks() -> None:

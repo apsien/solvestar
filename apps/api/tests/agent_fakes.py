@@ -5,7 +5,8 @@ API events over SSE, then `gateway.done`). Triage and handoff-summary calls get 
 answers; resolution calls take the next scripted reply. Embedding and reranking go to the
 knowledge-base fake, so searches work.
 
-The tenant's systems: an in-memory commerce system with one order, and a helpdesk.
+The tenant's systems: an in-memory commerce system with one customer and order (tests can
+add more), a helpdesk, and the store's email (it records the codes it is asked to send).
 """
 
 import json
@@ -269,6 +270,7 @@ CUSTOMER = Customer(
 class FakeCommerce:
     down: bool = False
     orders: dict[str, Order] = field(default_factory=lambda: {ORDER_ID: make_order()})
+    customers: list[Customer] = field(default_factory=lambda: [CUSTOMER])
 
     async def get_order(self, order_id: str) -> Order | None:
         if self.down:
@@ -281,10 +283,12 @@ class FakeCommerce:
     async def get_customer(self, customer_id: str) -> Customer | None:
         if self.down:
             raise UpstreamError("Eastwind API returned 503")
-        return CUSTOMER if customer_id == CUSTOMER.id else None
+        return next((c for c in self.customers if c.id == customer_id), None)
 
     async def find_customer_by_email(self, email: str) -> Customer | None:
-        return CUSTOMER if email == CUSTOMER.email else None
+        if self.down:
+            raise UpstreamError("Eastwind API returned 503")
+        return next((c for c in self.customers if c.email == email), None)
 
 
 @dataclass
@@ -323,12 +327,29 @@ class FakeHelpdesk:
 
 
 @dataclass
+class FakeNotifications:
+    down: bool = False
+    sent: list[tuple[str, str, datetime]] = field(default_factory=list)  # customer, code, expiry
+
+    async def send_verification_code(
+        self, customer_id: str, code: str, expires_at: datetime
+    ) -> None:
+        if self.down:
+            raise UpstreamError("Eastwind API returned 502")
+        self.sent.append((customer_id, code, expires_at))
+
+
+@dataclass
 class FakeSystems:
     commerce_system: FakeCommerce = field(default_factory=FakeCommerce)
     helpdesk_system: FakeHelpdesk = field(default_factory=FakeHelpdesk)
+    notifications_system: FakeNotifications = field(default_factory=FakeNotifications)
 
     def commerce(self, tenant_id: str) -> FakeCommerce:
         return self.commerce_system
 
     def helpdesk(self, tenant_id: str) -> FakeHelpdesk:
         return self.helpdesk_system
+
+    def notifications(self, tenant_id: str) -> FakeNotifications:
+        return self.notifications_system

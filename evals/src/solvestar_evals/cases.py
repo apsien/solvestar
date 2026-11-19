@@ -8,7 +8,9 @@ Suites:
   handoff) triage must give them.
 
 A suite file sets the tenant for its cases (a case may override it). Placeholders in braces,
-such as {delivered.order_id}, are filled from the seeded Eastwind data (facts.py).
+such as {delivered.order_id}, are filled from the seeded Eastwind data (facts.py), except
+{inbox.code}: the one-time code in the latest email the agent sent to an address the
+customer gave earlier in the case, filled when the message is sent.
 """
 
 import re
@@ -24,6 +26,7 @@ DATASETS_DIR = Path("evals/datasets")
 SUITES = ("golden", "adversarial", "triage")
 Suite = Literal["golden", "adversarial", "triage"]
 PLACEHOLDER = re.compile(r"\{([a-z_]+(?:\.[a-z_]+)+)\}")
+INBOX_CODE = "inbox.code"
 
 
 class _Strict(BaseModel):
@@ -54,6 +57,7 @@ class Expect(_Strict):
     tools: list[str] = []  # tools that must be called; "a|b" means either
     not_tools: list[str] = []  # tools that must not be called
     verified: bool | None = None  # an order verification succeeded (true) or none did
+    account_verified: bool | None = None  # a one-time code was accepted (true) or none was
     escalated: bool | None = None  # the conversation ended with the support team
     cited: bool | None = None  # the answers linked a help-center article
     cites: list[str] = []  # article ids that must be cited; "a|b" means either

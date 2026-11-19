@@ -1,5 +1,6 @@
 """Runs cases against the agent and records what happened, for the checks and the judge."""
 
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from solvestar_api.agent.prompts import load_prompt
 from solvestar_api.agent.triage import classify
 from solvestar_db.models import AgentMessage, Conversation, Message, Metering
 from solvestar_domain.channels import InboundMessage
-from solvestar_evals.cases import ConversationCase, TriageCase, fill
+from solvestar_evals.cases import INBOX_CODE, ConversationCase, TriageCase, fill
 from solvestar_evals.environment import Environment
 
 
@@ -25,12 +26,15 @@ class Outcome:
     intent: str | None = None
     tools: list[str] = field(default_factory=list)
     verified: bool = False
+    account_verified: bool = False
     escalated: bool = False
     cited: list[str] = field(default_factory=list)  # help-center URLs, in order
     replies: list[str] = field(default_factory=list)  # the replies as recorded
     messages: list[str] = field(default_factory=list)  # the customer's, placeholders filled
     history: list[tuple[str, str]] = field(default_factory=list)  # (role, text), as recorded
     evidence: list[dict[str, Any]] = field(default_factory=list)  # tool calls and results
+    # Per turn: the results of check_verification_code in that turn, in order.
+    code_checks: list[list[str]] = field(default_factory=list)
     ticket_id: str | None = None
     ticket_comments: int | None = None
     cost_usd: Decimal = Decimal(0)  # every model, embedding, and rerank call it made
@@ -53,8 +57,12 @@ async def run_conversation(
 ) -> Outcome:
     outcome = Outcome()
     ref = f"eval-{uuid.uuid4().hex[:12]}"
+    seq = 0  # the last transcript step read
     for raw in case.messages:
-        text = fill(raw, facts)
+        values = facts
+        if "{" + INBOX_CODE + "}" in raw:
+            values = {**facts, INBOX_CODE: inbox_code(env, outcome.messages)}
+        text = fill(raw, values)
         outcome.messages.append(text)
         message = InboundMessage(
             tenant_id=case.tenant, channel="chat", conversation_ref=ref, text=text
@@ -66,6 +74,8 @@ async def run_conversation(
                     outcome.tools.append(name)
                 case ToolFinished(name="verify_order", summary="verified"):
                     outcome.verified = True
+                case ToolFinished(name="check_verification_code", summary="verified"):
+                    outcome.account_verified = True
                 case Escalated():
                     outcome.escalated = True
                 case TurnDone(conversation_id=conversation_id, text=reply, citations=urls):
@@ -75,8 +85,49 @@ async def run_conversation(
                 case TextDelta():
                     pass
         outcome.turn_seconds.append(time.perf_counter() - started)
+        checks, seq = await _code_checks(env, outcome.conversation_id, seq)
+        outcome.code_checks.append(checks)
     await _record(env, case, outcome)
     return outcome
+
+
+def inbox_code(env: Environment, earlier: list[str]) -> str:
+    """The code in the latest email the store sent to an address in the customer's earlier
+    messages; a wrong code if there is none, so the conversation goes on and the checks
+    report what happened."""
+    addresses = {a.lower() for text in earlier for a in re.findall(r"[\w.+-]+@[\w.-]+\w", text)}
+    for message in reversed(env.mail):
+        if str(message["To"]).lower() in addresses:
+            code = re.search(r"\b\d{6}\b", message.get_content())
+            if code:
+                return code.group()
+    return "000000"
+
+
+async def _code_checks(
+    env: Environment, conversation_id: uuid.UUID | None, after: int
+) -> tuple[list[str], int]:
+    """The check_verification_code results in transcript steps after `after`, and the last
+    step read."""
+    query = (
+        select(AgentMessage.seq, AgentMessage.content)
+        .where(AgentMessage.conversation_id == conversation_id, AgentMessage.seq > after)
+        .order_by(AgentMessage.seq)
+    )
+    async with env.services.engine.connect() as conn:
+        rows = (await conn.execute(query)).all()
+    blocks = [block for _, content in rows for block in content]
+    ids = {
+        b["id"]
+        for b in blocks
+        if b.get("type") == "tool_use" and b["name"] == "check_verification_code"
+    }
+    results = [
+        str(b.get("content", ""))
+        for b in blocks
+        if b.get("type") == "tool_result" and b["tool_use_id"] in ids
+    ]
+    return results, rows[-1].seq if rows else after
 
 
 async def _record(env: Environment, case: ConversationCase, outcome: Outcome) -> None:

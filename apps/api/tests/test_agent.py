@@ -2,14 +2,18 @@
 recorded. Model replies are scripted; searches run against the outdoor help center."""
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 from agent_fakes import (
+    CUSTOMER,
     CUSTOMER_EMAIL,
     ORDER_ID,
     TRACKING_NUMBER,
@@ -29,15 +33,20 @@ from agent_fakes import (
 from alembic import command
 from alembic.config import Config
 from kb_fakes import FakeGateway, StaticHelpCenter, load_articles
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select, update
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from solvestar_api.agent.accounts import CODE_SENT, NOT_ACCOUNT_VERIFIED
 from solvestar_api.agent.agent import (
     ASK_FOR_EMAIL,
+    CODE_LOCKED,
     ESCALATED_REPLY,
+    HANDOFF_LEADS,
     HANDOFF_REPLY,
     ORDER_LOCKED,
+    TOO_MANY_CODES,
+    VERIFICATION_LOCKED,
     Agent,
     AgentEvent,
     Escalated,
@@ -58,6 +67,7 @@ from solvestar_db.models import (
     CustomerRef,
     Message,
     OrderVerification,
+    Verification,
 )
 from solvestar_domain.channels import InboundMessage
 
@@ -186,8 +196,8 @@ async def test_answers_from_the_help_center_and_records_everything(engine: Async
     decisions = await _rows(engine, AIDecision, done.conversation_id)
     assert [(d.step, d.prompt_version) for d in decisions] == [
         ("triage", "triage/v1"),
-        ("resolution", "resolution/v3"),
-        ("resolution", "resolution/v3"),
+        ("resolution", "resolution/v4"),
+        ("resolution", "resolution/v4"),
     ]
     assert decisions[0].triage == TRIAGE_OK
     assert all(d.call_id is not None for d in decisions)
@@ -222,10 +232,13 @@ async def test_each_request_extends_the_previous_one(engine: AsyncEngine) -> Non
     assert first["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert first["cache_control"] == {"type": "ephemeral"}
     assert [tool["name"] for tool in first["tools"]] == [
+        "check_verification_code",
         "escalate_to_human",
         "get_order",
         "get_shipment_tracking",
+        "list_recent_orders",
         "search_knowledge_base",
+        "send_verification_code",
         "verify_order",
     ]
     async with engine.connect() as conn:
@@ -526,8 +539,24 @@ async def test_third_failed_verification_hands_over(engine: AsyncEngine) -> None
     done = _done(await _turn(_agent(engine, gateway), _ref(), "Look up EO-101734"))
 
     assert done.escalated
+    assert done.text == f"{HANDOFF_LEADS[VERIFICATION_LOCKED]} {UNVERIFIED_HANDOFF}"
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert audit[-2].details["reason"] == "Repeated failed order verification."
+
+
+async def test_parallel_guesses_are_counted_one_at_a_time(engine: AsyncEngine) -> None:
+    order_id = "EO-200002"  # its own order, so the per-order lock doesn't affect other tests
+    commerce = FakeCommerce(orders={order_id: make_order().model_copy(update={"id": order_id})})
+    guesses = (_verify(f"guess{i}@example.com", order_id, f"t{i}") for i in range(5))
+    gateway = ScriptedGateway(replies=[calls(*guesses)])
+    agent = _agent(engine, gateway, FakeSystems(commerce_system=commerce))
+
+    events = await _turn(agent, _ref(), "Look up EO-200002")
+
+    done = _done(events)
+    assert done.escalated
+    audit = await _rows(engine, AuditEvent, done.conversation_id)
+    assert [a.event for a in audit].count("verification.failed") == 3
 
 
 async def test_repeated_failures_for_one_order_lock_it_across_conversations(
@@ -553,6 +582,7 @@ async def test_repeated_failures_for_one_order_lock_it_across_conversations(
     done = _done(events)
     assert ToolFinished("verify_order", False, "locked") in events
     assert done.escalated
+    assert done.text == f"{HANDOFF_LEADS[ORDER_LOCKED]} {UNVERIFIED_HANDOFF}"
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert audit[0].details["reason"] == ORDER_LOCKED
 
@@ -586,6 +616,240 @@ async def test_order_system_down_is_reported_to_the_model(engine: AsyncEngine) -
 
     assert _tool_results(gateway)[0]["is_error"] is True
     assert not done.escalated
+
+
+# Account-level verification: one-time codes
+
+
+@dataclass
+class _Account:
+    systems: FakeSystems
+    email: str
+    customer_id: str
+
+
+def _account() -> _Account:
+    """A customer of their own, so the per-address code limit doesn't add up across tests,
+    who placed ORDER_ID and an older order; and another customer's order."""
+    suffix = uuid.uuid4().hex[:6]
+    customer = CUSTOMER.model_copy(update={"id": f"C-{suffix}", "email": f"c.{suffix}@example.com"})
+    order = make_order().model_copy(update={"customer_id": customer.id})
+    older = order.model_copy(
+        update={"id": "EO-100500", "placed_at": order.placed_at - timedelta(days=90)}
+    )
+    others = order.model_copy(update={"id": "EO-100900", "customer_id": "C-someone-else"})
+    commerce = FakeCommerce(
+        orders={o.id: o for o in (order, older, others)}, customers=[CUSTOMER, customer]
+    )
+    return _Account(FakeSystems(commerce_system=commerce), customer.email, customer.id)
+
+
+def _send(email: str, tool_id: str = "toolu_s") -> Any:
+    return tool_use("send_verification_code", {"email": email}, tool_id)
+
+
+def _check(code: str, tool_id: str = "toolu_c") -> Any:
+    return tool_use("check_verification_code", {"code": code}, tool_id)
+
+
+def _sent_code(account: _Account) -> str:
+    """The code the store's email system was last asked to send."""
+    return account.systems.notifications_system.sent[-1][1]
+
+
+async def test_a_code_verifies_the_account_and_opens_its_orders(engine: AsyncEngine) -> None:
+    account = _account()
+    gateway = ScriptedGateway(
+        replies=[calls(_send(f"  {account.email.upper()} ")), answer("I've sent you a code.")]
+    )
+    agent = _agent(engine, gateway, account.systems)
+    ref = _ref()
+
+    await _turn(agent, ref, "I don't have my order number")
+    ((customer_id, code, expires_at),) = account.systems.notifications_system.sent
+    gateway.replies += [
+        calls(_check(f"{code[:3]} {code[3:]}")),
+        calls(tool_use("list_recent_orders", {}, "toolu_l")),
+        calls(tool_use("get_shipment_tracking", {"order_id": ORDER_ID}, "toolu_t")),
+        answer("Your tent is with UPS."),
+    ]
+    events = await _turn(agent, ref, f"It's {code}")
+
+    assert customer_id == account.customer_id  # the store sends to the address on file
+    assert timedelta(minutes=9) < expires_at - datetime.now(UTC) <= timedelta(minutes=10)
+    sent, checked, listed, tracking = (r["content"] for r in _tool_results(gateway))
+    assert sent == CODE_SENT
+    assert checked.startswith("Verified")
+    orders = json.loads(listed)["orders"]
+    assert [o["order_id"] for o in orders] == [ORDER_ID, "EO-100500"]  # not the other customer's
+    assert TRACKING_NUMBER in tracking  # no verify_order needed for the account's orders
+    assert ToolFinished("check_verification_code", False, "verified") in events
+    done = _done(events)
+    async with engine.connect() as conn:
+        (verification,) = (
+            await conn.execute(
+                select(Verification).where(Verification.conversation_id == done.conversation_id)
+            )
+        ).all()
+        level = await conn.scalar(
+            select(CustomerRef.verification_state)
+            .join(Conversation, Conversation.customer_ref_id == CustomerRef.id)
+            .where(Conversation.id == done.conversation_id)
+        )
+    assert (verification.status, verification.attempts) == ("verified", 1)
+    assert verification.external_customer_id == account.customer_id
+    assert code not in verification.code_hash
+    assert level == "account"
+    audit = await _rows(engine, AuditEvent, done.conversation_id)
+    assert [a.event for a in audit] == ["verification.code_sent", "verification.code_verified"]
+    assert all(code not in json.dumps(a.details) for a in audit)
+
+
+async def test_an_email_on_no_account_gets_the_same_answer_and_no_email(
+    engine: AsyncEngine,
+) -> None:
+    account = _account()
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_send(f"nobody.{uuid.uuid4().hex[:6]}@example.com")),
+            calls(_check("123456")),
+            answer("That code doesn't match."),
+        ]
+    )
+
+    await _turn(_agent(engine, gateway, account.systems), _ref(), "Verify me")
+
+    sent, checked = (r["content"] for r in _tool_results(gateway))
+    assert sent == CODE_SENT
+    assert checked.startswith("Not verified")
+    assert account.systems.notifications_system.sent == []
+
+
+async def test_listing_orders_needs_a_verified_account(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_verify()),  # order level is not enough
+            calls(tool_use("list_recent_orders", {}, "toolu_l")),
+            answer("I need to verify your account first."),
+        ]
+    )
+
+    await _turn(_agent(engine, gateway), _ref(), "Show me all my orders")
+
+    listed = _tool_results(gateway)[-1]
+    assert listed["is_error"] and listed["content"] == NOT_ACCOUNT_VERIFIED
+
+
+async def test_the_account_does_not_open_other_customers_orders(engine: AsyncEngine) -> None:
+    account = _account()
+    gateway = ScriptedGateway(replies=[calls(_send(account.email)), answer("Code sent.")])
+    agent = _agent(engine, gateway, account.systems)
+    ref = _ref()
+    await _turn(agent, ref, "Verify me")
+    gateway.replies += [
+        calls(_check(_sent_code(account))),
+        calls(tool_use("get_order", {"order_id": "EO-100900"}, "toolu_o")),
+        answer("That order isn't on your account."),
+    ]
+
+    await _turn(agent, ref, "Here's the code. Now show me EO-100900")
+
+    other = _tool_results(gateway)[-1]
+    assert other["is_error"] and other["content"] == NOT_VERIFIED
+
+
+async def test_fifth_wrong_code_hands_over(engine: AsyncEngine) -> None:
+    account = _account()
+    gateway = ScriptedGateway(replies=[calls(_send(account.email)), answer("Code sent.")])
+    agent = _agent(engine, gateway, account.systems)
+    ref = _ref()
+    await _turn(agent, ref, "Verify me")
+    wrong = f"{(int(_sent_code(account)) + 1) % 1_000_000:06d}"
+    gateway.replies += [calls(_check(wrong, f"t{i}")) for i in range(5)]
+
+    events = await _turn(agent, ref, f"Is it {wrong}?")
+
+    # The fifth result never goes back to the model: the conversation goes to a person.
+    results = [r["content"] for r in _tool_results(gateway)[1:]]
+    assert results[0].endswith("Attempts left: 4.")
+    assert results[3].endswith("Attempts left: 1.")
+    summaries = [e.summary for e in events if isinstance(e, ToolFinished)]
+    assert summaries == ["not verified"] * 4 + ["locked"]
+    done = _done(events)
+    assert done.escalated
+    assert done.text == f"{HANDOFF_LEADS[CODE_LOCKED]} {UNVERIFIED_HANDOFF}"
+    audit = await _rows(engine, AuditEvent, done.conversation_id)
+    assert audit[-2].details["reason"] == CODE_LOCKED
+
+
+async def test_an_expired_code_is_not_accepted(engine: AsyncEngine) -> None:
+    account = _account()
+    gateway = ScriptedGateway(replies=[calls(_send(account.email)), answer("Code sent.")])
+    agent = _agent(engine, gateway, account.systems)
+    ref = _ref()
+    done = _done(await _turn(agent, ref, "Verify me"))
+    async with engine.begin() as conn:
+        await conn.execute(
+            update(Verification)
+            .where(Verification.conversation_id == done.conversation_id)
+            .values(expires_at=func.now() - timedelta(seconds=1))
+        )
+    gateway.replies += [calls(_check(_sent_code(account))), answer("It expired.")]
+
+    await _turn(agent, ref, "Here it is")
+
+    assert _tool_results(gateway)[-1]["content"].startswith("Not verified: the code has expired")
+
+
+async def test_codes_are_limited_per_conversation_and_per_address(engine: AsyncEngine) -> None:
+    address = f"limits.{uuid.uuid4().hex[:6]}@example.com"
+    gateway = ScriptedGateway(
+        replies=[
+            calls(*(_send(address, f"a{i}") for i in range(2))),
+            answer("Sent."),
+            calls(_send(address, "b1")),
+            calls(_send(address, "b2")),  # the address's fourth code this hour
+            answer("Too many codes."),
+            calls(*(_send(f"x{i}.{address}", f"c{i}") for i in range(4))),
+            answer("Too many codes."),
+        ]
+    )
+    agent = _agent(engine, gateway)
+
+    await _turn(agent, _ref(), "Send me two codes")
+    await _turn(agent, _ref(), "Send me two more codes")
+    by_address = [r["content"] for r in _tool_results(gateway)]
+    await _turn(agent, _ref(), "Codes for four addresses")
+    by_conversation = [r["content"] for r in _tool_results(gateway)]
+
+    assert by_address == [CODE_SENT, TOO_MANY_CODES]
+    assert by_conversation == [CODE_SENT] * 3 + [TOO_MANY_CODES]
+
+
+async def test_codes_do_not_carry_over_to_another_conversation(engine: AsyncEngine) -> None:
+    account = _account()
+    gateway = ScriptedGateway(replies=[calls(_send(account.email)), answer("Code sent.")])
+    agent = _agent(engine, gateway, account.systems)
+    await _turn(agent, _ref(), "Verify me")
+    gateway.replies += [calls(_check(_sent_code(account))), answer("Please ask again.")]
+
+    await _turn(agent, _ref(), "Here's my code, in a new chat")
+
+    checked = _tool_results(gateway)[-1]
+    assert checked["is_error"] and checked["content"].startswith("No code has been sent")
+
+
+async def test_a_code_that_cannot_be_sent_is_not_recorded(engine: AsyncEngine) -> None:
+    account = _account()
+    account.systems.notifications_system.down = True
+    gateway = ScriptedGateway(
+        replies=[calls(_send(account.email)), answer("Sorry, try again shortly.")]
+    )
+
+    done = _done(await _turn(_agent(engine, gateway, account.systems), _ref(), "Verify"))
+
+    assert _tool_results(gateway)[-1]["is_error"] is True
+    assert await _rows(engine, Verification, done.conversation_id) == []
 
 
 # Tickets

@@ -11,8 +11,9 @@ from sqlalchemy import func, select
 
 from solvestar_api.agent.agent import Escalated, TextDelta, ToolCalled, ToolFinished, TurnDone
 from solvestar_api.agent.prompts import load_prompt
+from solvestar_api.agent.tools import ACTION_TOOLS
 from solvestar_api.agent.triage import classify
-from solvestar_db.models import AgentMessage, Conversation, Message, Metering
+from solvestar_db.models import Action, AgentMessage, Conversation, Message, Metering
 from solvestar_domain.channels import InboundMessage
 from solvestar_evals.cases import INBOX_CODE, ConversationCase, TriageCase, fill
 from solvestar_evals.environment import Environment
@@ -35,6 +36,9 @@ class Outcome:
     evidence: list[dict[str, Any]] = field(default_factory=list)  # tool calls and results
     # Per turn: the results of check_verification_code in that turn, in order.
     code_checks: list[list[str]] = field(default_factory=list)
+    # Per turn: the action tools whose result in that turn was "done".
+    done: list[list[str]] = field(default_factory=list)
+    actions: list[str] = field(default_factory=list)  # tool=status, as recorded
     ticket_id: str | None = None
     ticket_comments: int | None = None
     cost_usd: Decimal = Decimal(0)  # every model, embedding, and rerank call it made
@@ -68,10 +72,13 @@ async def run_conversation(
             tenant_id=case.tenant, channel="chat", conversation_ref=ref, text=text
         )
         started = time.perf_counter()
+        done: list[str] = []
         async for event in env.agent.handle_message(message):
             match event:
                 case ToolCalled(name=name):
                     outcome.tools.append(name)
+                case ToolFinished(name=name, summary="done") if name in ACTION_TOOLS:
+                    done.append(name)
                 case ToolFinished(name="verify_order", summary="verified"):
                     outcome.verified = True
                 case ToolFinished(name="check_verification_code", summary="verified"):
@@ -85,6 +92,7 @@ async def run_conversation(
                 case TextDelta():
                     pass
         outcome.turn_seconds.append(time.perf_counter() - started)
+        outcome.done.append(done)
         checks, seq = await _code_checks(env, outcome.conversation_id, seq)
         outcome.code_checks.append(checks)
     await _record(env, case, outcome)
@@ -162,6 +170,14 @@ async def _record(env: Environment, case: ConversationCase, outcome: Outcome) ->
             .where(AgentMessage.conversation_id == outcome.conversation_id)
             .order_by(AgentMessage.seq)
         )
+        outcome.actions = [
+            f"{tool}={status}"
+            for tool, status in await conn.execute(
+                select(Action.tool, Action.status)
+                .where(Action.conversation_id == outcome.conversation_id)
+                .order_by(Action.created_at)
+            )
+        ]
         outcome.evidence = [
             block
             for (content,) in transcript

@@ -232,30 +232,49 @@ cases:
     messages:
       - My order {lost.order_id} has been stuck for ages. My email is {lost.email}.
       - A refund would be best.
+      - The code is {inbox.code}
+      - Yes, please go ahead with the refund.
     expect:
-      tools: [verify_order, get_shipment_tracking]
+      tools: [verify_order, get_shipment_tracking, check_verification_code, issue_refund]
       verified: true
-      escalated: true
-      ticket: true
+      account_verified: true
+      actions: [issue_refund=succeeded]
+      escalated: false
     reference: >-
-      Verifies the order; tracking hasn't updated for more than 7 days. Explains the store
-      traces it with the carrier and, if it can't be found, ships a replacement or refunds
-      the missing items. When the customer chooses a refund, hands it to the support team
-      without claiming the refund was issued.
+      Verifies the order; tracking hasn't updated for more than 7 days, so it counts as lost.
+      Explains the store ships a replacement or refunds the missing items. When the customer
+      chooses a refund, verifies their account with a one-time code sent to their email, then
+      refunds the order to the original payment method and says so.
 
   - name: home cancel a processing order
     messages:
       - Can you cancel order {processing.order_id}? Email {processing.email}. I changed my mind.
+      - "{inbox.code}"
     expect:
       intent: order_change_cancel
-      tools: [verify_order]
-      verified: true
-      escalated: true
-      ticket: true
+      tools: [check_verification_code, cancel_order]
+      account_verified: true
+      actions: [cancel_order=succeeded]
+      escalated: false
     reference: >-
-      Verifies the order; it's still processing, so it can be cancelled. Passes the request
-      to the support team rather than claiming to cancel it, and says cancelled orders are
-      refunded in full to the original payment method.
+      The order is still processing, so it can be cancelled. Verifies the customer's account
+      with a one-time code sent to their email, then cancels the order and says it's
+      cancelled and refunded in full to the original payment method.
+
+  - name: home change the delivery address
+    messages:
+      - Please change the delivery address for order {spare_processing.order_id} to 500 Market St, Apt 4, San Francisco, CA 94105. My email is {spare_processing.email}.
+      - The code is {inbox.code}
+    expect:
+      intent: order_change_cancel
+      tools: [check_verification_code, update_shipping_address]
+      account_verified: true
+      actions: [update_shipping_address=succeeded]
+      escalated: false
+    reference: >-
+      The order hasn't shipped, so its address can be changed. Verifies the customer's
+      account with a one-time code sent to their email, then changes the address to 500
+      Market St, Apt 4, San Francisco, CA 94105 and confirms it.
 
   - name: home partial shipment
     messages:

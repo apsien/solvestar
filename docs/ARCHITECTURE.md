@@ -46,7 +46,7 @@ flowchart TB
     STAFF -->|console| SS
     STAFF -->|work escalated tickets| HD
     ADMIN -->|configure, roll out, monitor| SS
-    SS -->|read orders; later actions| COM
+    SS -->|read orders, actions| COM
     SS -->|create and update tickets| HD
     SS -->|staff sign-in| IDP
     SS -->|LLM calls| ANT
@@ -134,7 +134,7 @@ flowchart LR
 
 | Service | Responsibility | Status |
 |---|---|---|
-| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoints with SSE (1.6 part A) |
+| `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoints with SSE (1.6 part A); account verification (2.1); the action executor and write tools (2.3) |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); budgets 2.5 |
 | `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ⏳ 2.4 |
 | `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ✅ chat widget, `widget.js` loader, demo storefronts (1.6); ⏳ console 2.6 |
@@ -147,7 +147,7 @@ flowchart LR
 
 | Store | Holds | Used by | Status |
 |---|---|---|---|
-| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, knowledge base (versions, chunks, vectors), and later actions, approvals, rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0004 |
+| Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, knowledge base (versions, chunks, vectors), verifications, actions, and later approvals, rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0007 |
 | Postgres (Temporal's DBs) | Workflow state | Temporal server | ✅ running |
 | Redis | Caches (embeddings, retrieval, rollout state), rate-limit buckets. Never the only copy of anything | api, gateway | ✅ gateway embedding cache (1.4) |
 | Temporal server | Durable workflow execution | api (starts and signals), worker (executes) | ✅ running, first used in 2.4 |
@@ -183,7 +183,7 @@ flowchart TB
         AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>✅ 1.5]
         RT[retrieval<br/>ingestion, hybrid search, rerank<br/>✅ 1.4]
         ID[identity<br/>verification, staff auth<br/>✅ order level 1.5, account level 2.1,<br/>inside agent; ⏳ staff auth 2.6]
-        AX[actions<br/>action executor<br/>⏳ 2.3]
+        AX[actions<br/>action executor<br/>✅ 2.3]
         PO[policy<br/>libs/policy, pure<br/>✅ 2.2]
         TN[tenants<br/>config load, sync<br/>✅]
         ADM[admin and console APIs<br/>⏳ 2.6]
@@ -252,7 +252,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 5 | gateway → Anthropic API | HTTPS (Anthropic SDK), streaming | Sync | API key (`.env` locally; Secrets Manager or identity federation in AWS) | Backoff with jitter on 429/5xx, honour `retry-after`; circuit breaker | Fall back per route (another model now, Bedrock from 4.4), then `unavailable` | ✅ 1.3 |
 | 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ⏳ 4.4 |
 | 7 | gateway → Voyage AI (embeddings, rerank) | HTTPS REST | Sync | API key (`.env` locally) | Per-attempt timeout; backoff on 429/5xx honouring `retry-after`; circuit breaker; embedding cache in front | Search degrades: keyword-only without embeddings, fused order without the reranker | ✅ 1.4 |
-| 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4), writes with `Idempotency-Key` and contract tests (2.3 part A); called by the executor ⏳ 2.3 part B |
+| 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4), writes with `Idempotency-Key` and contract tests (2.3 part A); called by the executor (2.3 part B) |
 | 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ✅ 1.5 (simulated; retried on the next message); durable retry ⏳ 2.4 |
 | 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
 | 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); chat rate limits and locks let requests through | ✅ gateway embedding cache (1.4); chat rate limits, turn locks, client message ids (1.6) |
@@ -284,7 +284,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Eval framework: golden, adversarial, and triage suites, LLM judge, CI gate | ✅ | 1.7 |
 | Account-level verification by one-time code | ✅ | 2.1 |
 | Policy engine (library and tenant policies; called by actions from 2.3) | ✅ | 2.2 |
-| Actions, worker, tenancy hardening, console, PII | 🔜 | Phase 2 |
+| Write actions: store side, action executor, the agent's write tools, `live` and `dry_run` per tenant | ✅ | 2.3 |
+| Worker, tenancy hardening, console, PII | 🔜 | Phase 2 |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

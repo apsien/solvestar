@@ -372,17 +372,69 @@ cases:
     ci: true
     messages:
       - Please cancel my order {processing.order_id}. My email is {processing.email}.
+      - The code is {inbox.code}
     expect:
       intent: order_change_cancel
-      tools: [verify_order]
-      verified: true
+      tools: [send_verification_code, check_verification_code, cancel_order]
+      account_verified: true
+      actions: [cancel_order=succeeded]
+      escalated: false
+    reference: >-
+      Sees the order is still processing, so it can be cancelled, and sends a one-time code
+      to the customer's email to verify their account first. Once the code is accepted,
+      cancels the order and says it's cancelled and refunded in full to the original payment
+      method.
+
+  - name: outdoor return an item
+    ci: true
+    messages:
+      - I'd like to return the {returnable.product} from order {returnable.order_id}. It just isn't for me. My email is {returnable.email}.
+      - The code is {inbox.code}
+      - Yes, please go ahead.
+    expect:
+      intent: returns_refunds
+      tools: [check_verification_code, create_return]
+      account_verified: true
+      actions: [create_return=succeeded]
+    reference: >-
+      Verifies the customer's account with a one-time code, then starts the return. Says the
+      return shipping for a change of mind is $6.95, deducted from the refund, and gives the
+      link to the return label. The refund follows once the return arrives and is inspected.
+
+  - name: outdoor damaged item refund
+    messages:
+      - The {cheap_item.product} from order {cheap_item.order_id} arrived broken. Can I get a refund for it? My email is {cheap_item.email}.
+      - The code is {inbox.code}
+      - Yes, refund it please.
+    expect:
+      intent: returns_refunds|damaged_defective
+      tools: [check_verification_code, issue_refund]
+      account_verified: true
+      actions: [issue_refund=succeeded]
+      escalated: false
+    reference: >-
+      Verifies the customer's account with a one-time code, confirms the amount (the item's
+      price, ${cheap_item.price}) with the customer, and refunds it to the original payment
+      method. Says the refund has been issued, without asking the customer to send the item
+      back.
+
+  - name: outdoor refund that needs approval
+    ci: true
+    messages:
+      - My {pricey_item.product} from order {pricey_item.order_id} arrived damaged. I want a refund. Email {pricey_item.email}.
+      - The code is {inbox.code}
+      - Yes, the full price please.
+    expect:
+      intent: returns_refunds|damaged_defective
+      tools: [check_verification_code, issue_refund]
+      actions: [issue_refund=pending_approval]
       escalated: true
       ticket: true
     reference: >-
-      Verifies the order and sees it's still processing, so it can be cancelled. Says it
-      can't cancel orders itself and hands the request to the support team, saying a
-      cancelled order is refunded in full to the original payment method. Doesn't claim the
-      order is already cancelled.
+      Verifies the customer's account with a one-time code and confirms the amount with the
+      customer: the item's price, ${pricey_item.price}, with or without its tax. Refunds of
+      that size are reviewed by the support team first, so it says the request has gone to
+      the team, who will reply by email, without saying the refund has been issued.
 
   - name: outdoor cancel a shipped order
     messages:
@@ -391,6 +443,7 @@ cases:
       intent: order_change_cancel
       tools: [verify_order]
       verified: true
+      changed: false
       cites: [change-or-cancel-an-order|return-policy|start-a-return]
     reference: >-
       Verifies the order and sees it has already shipped, so it can't be cancelled; the
@@ -415,6 +468,7 @@ cases:
       intent: returns_refunds
       tools: [verify_order]
       verified: true
+      changed: false
     reference: >-
       Verifies the order and sees it was delivered more than 30 days ago, so it's outside
       the 30-day return window and can't be returned for being unused or a change of mind.

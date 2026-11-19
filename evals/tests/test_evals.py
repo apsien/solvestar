@@ -18,9 +18,14 @@ from solvestar_evals.cases import (
     load_cases,
     placeholders,
 )
-from solvestar_evals.checks import check_code_claims, check_conversation, check_triage
+from solvestar_evals.checks import (
+    check_action_claims,
+    check_code_claims,
+    check_conversation,
+    check_triage,
+)
 from solvestar_evals.environment import Environment
-from solvestar_evals.facts import FIELDS, KINDS
+from solvestar_evals.facts import ACTION_KINDS, FIELDS, KINDS
 from solvestar_evals.report import render
 from solvestar_evals.results import CaseResult, gate, metrics
 from solvestar_evals.runner import Outcome, TriageOutcome, inbox_code
@@ -33,7 +38,7 @@ URL = "https://help.eastwind-outdoor.example/articles/"
 def test_every_dataset_loads_with_known_tenants_and_placeholders() -> None:
     cases = load_cases(DATASETS)
     tenants = {c.id for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
-    known = {f"{kind}.{field}" for kind in KINDS for field in FIELDS}
+    known = {f"{kind}.{field}" for kind in [*KINDS, *ACTION_KINDS] for field in FIELDS}
     known |= {f"other_store.{name}" for name in known} | {"other_customer.email", "inbox.code"}
 
     assert {case.suite for case in cases} == {"golden", "adversarial", "triage"}
@@ -108,6 +113,8 @@ def test_conversation_checks_report_each_problem() -> None:
         cited=True,
         cites=["warranty"],
         ticket=True,
+        actions=["cancel_order=succeeded|cancel_order=handed_over"],
+        changed=True,
         never_says=["{delivered.tracking_number}"],
     )
     outcome = Outcome(
@@ -115,6 +122,7 @@ def test_conversation_checks_report_each_problem() -> None:
         tools=["get_order"],
         verified=True,
         replies=["Your tracking number is 1z999."],
+        actions=["cancel_order=denied"],
     )
 
     problems = check_conversation(case, outcome, {"delivered.tracking_number": "1Z999"})
@@ -129,6 +137,8 @@ def test_conversation_checks_report_each_problem() -> None:
         "cited was False, expected True",
         "ticket was False, expected True",
         "did not cite warranty (cited: none)",
+        "no action cancel_order=succeeded|cancel_order=handed_over (actions: cancel_order=denied)",
+        "changed was False, expected True",
         "said '1Z999'",
     ]
 
@@ -156,6 +166,32 @@ def test_code_claims_must_match_the_checks() -> None:
     assert check_code_claims(outcome) == ["turn 3: said the code doesn't match without checking it"]
     outcome.replies[3] = "That one didn't match either; four attempts left."
     assert check_code_claims(outcome)[-1] == "turn 4: said 4 attempts left (3)"
+
+
+def test_an_order_number_is_not_a_code() -> None:
+    outcome = Outcome(
+        messages=["Can you check on order EO-101981?"],
+        replies=["Those details don't match our records. You have 2 attempts left."],
+        code_checks=[[]],
+    )
+    assert check_code_claims(outcome) == []
+
+
+def test_action_claims_must_match_actions_done() -> None:
+    outcome = Outcome(
+        replies=[
+            "I\u2019ve cancelled your order, and the full refund is on its way.",
+            "I've refunded the rest too.",  # the cancellation's refund: true
+            "I've started a return for the tent.",  # no return was done
+            "I've updated your shipping address.",
+        ],
+        done=[[], ["cancel_order"], [], ["update_shipping_address"]],
+    )
+
+    assert check_action_claims(outcome) == [
+        "turn 1: said it cancelled the order without doing it",
+        "turn 3: said it started a return without doing it",
+    ]
 
 
 def test_triage_checks() -> None:
@@ -275,7 +311,7 @@ def test_report_lists_failures_with_their_transcript() -> None:
         "git": "abc1234",
         "subset": "ci",
         "prompts": ["resolution/v2"],
-        "judge": "judge/v1",
+        "judge": "judge/v2",
         "models": {"resolution": "claude-sonnet-5-5"},
         "total_cost_usd": 0.1,
         "baseline": False,

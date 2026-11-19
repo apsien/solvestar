@@ -1290,6 +1290,7 @@ dependencies = [
     { name = "solvestar-adapters" },
     { name = "solvestar-db" },
     { name = "solvestar-domain" },
+    { name = "solvestar-policy" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -1307,6 +1308,7 @@ requires-dist = [
     { name = "solvestar-adapters", editable = "libs/adapters" },
     { name = "solvestar-db", editable = "libs/db" },
     { name = "solvestar-domain", editable = "libs/domain" },
+    { name = "solvestar-policy", editable = "libs/policy" },
     { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "uvicorn", extras = ["standard"] },
 ]

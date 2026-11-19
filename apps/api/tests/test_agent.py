@@ -196,8 +196,8 @@ async def test_answers_from_the_help_center_and_records_everything(engine: Async
     decisions = await _rows(engine, AIDecision, done.conversation_id)
     assert [(d.step, d.prompt_version) for d in decisions] == [
         ("triage", "triage/v1"),
-        ("resolution", "resolution/v4"),
-        ("resolution", "resolution/v4"),
+        ("resolution", "resolution/v5"),
+        ("resolution", "resolution/v5"),
     ]
     assert decisions[0].triage == TRIAGE_OK
     assert all(d.call_id is not None for d in decisions)
@@ -232,13 +232,17 @@ async def test_each_request_extends_the_previous_one(engine: AsyncEngine) -> Non
     assert first["system"][0]["cache_control"] == {"type": "ephemeral"}
     assert first["cache_control"] == {"type": "ephemeral"}
     assert [tool["name"] for tool in first["tools"]] == [
+        "cancel_order",
         "check_verification_code",
+        "create_return",
         "escalate_to_human",
         "get_order",
         "get_shipment_tracking",
+        "issue_refund",
         "list_recent_orders",
         "search_knowledge_base",
         "send_verification_code",
+        "update_shipping_address",
         "verify_order",
     ]
     async with engine.connect() as conn:

@@ -34,6 +34,9 @@ class Services:
         source = self.tenants[tenant_id].commerce
         return self._eastwind(source.adapter, source.store)
 
+    def order_actions(self, tenant_id: str) -> EastwindAdapter:
+        return self.commerce(tenant_id)
+
     def helpdesk(self, tenant_id: str) -> EastwindAdapter | None:
         source = self.tenants[tenant_id].helpdesk
         return self._eastwind(source.adapter, source.store) if source else None

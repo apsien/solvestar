@@ -1,6 +1,7 @@
 """Smaller parts of the agent: link filtering, prompts, triage, and stream assembly."""
 
 import json
+import re
 from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -10,7 +11,7 @@ from agent_fakes import NOW, TRIAGE_OK, Reply, make_order, stream_events, text, 
 
 from solvestar_api.agent.citations import filter_links
 from solvestar_api.agent.orders import order_view, tracking_view
-from solvestar_api.agent.prompts import PROMPT_VERSIONS, load_prompt
+from solvestar_api.agent.prompts import PROMPT_VERSIONS, load_prompt, policy_text
 from solvestar_api.agent.streaming import MessageBuilder
 from solvestar_api.agent.triage import Triage, escalation_reason
 from solvestar_api.tenants.config import load_tenant_configs
@@ -47,7 +48,25 @@ def test_prompts_render_for_every_tenant(name: str) -> None:
 
         assert prompt.version == f"{name}/{PROMPT_VERSIONS[name]}"
         assert tenant.name in prompt.text
-        assert "$" not in prompt.text
+        assert not re.search(r"\$[a-z_{]", prompt.text)  # every placeholder filled
+        if name == "resolution":
+            assert policy_text(tenant.policy) in prompt.text
+
+
+def test_the_policy_is_written_out_from_the_policy_file() -> None:
+    policy = load_tenant_configs(REPO_ROOT / "config" / "tenants")[0].policy
+    lines = policy_text(policy).splitlines()
+
+    # Each action, then its rules' reasons, denials first.
+    assert lines[0] == "Cancelling an order (`cancel_order`):"
+    refunds = lines[lines.index("Issuing a refund (`issue_refund`):") + 1 :]
+    reasons = {rule.reason: rule.outcome for rule in policy.rules if rule.action == "issue_refund"}
+    assert [line.removeprefix("- ") for line in refunds] == list(reasons)
+    outcomes = list(reasons.values())
+    assert outcomes == sorted(outcomes, key=lambda outcome: outcome != "deny")
+
+    denied = policy.model_copy(update={"defaults": {**policy.defaults, "create_return": "deny"}})
+    assert "Starting a return (`create_return`): not available." in policy_text(denied)
 
 
 def test_an_override_file_replaces_the_prompt_version(tmp_path: Path) -> None:

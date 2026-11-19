@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), and `0006_verifications` (item 2.1). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), and `0007_actions` (item 2.3). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -63,6 +63,7 @@ erDiagram
     conversations ||--o{ agent_messages : "model transcript"
     conversations ||--o{ order_verifications : "proves orders"
     conversations ||--o{ verifications : "one-time codes"
+    conversations ||--o{ actions : "requests"
     ai_decisions |o--o| metering : "call_id"
 
     tenants {
@@ -124,6 +125,25 @@ erDiagram
         timestamptz expires_at
         timestamptz verified_at
         timestamptz created_at
+    }
+    actions {
+        uuid id PK
+        uuid conversation_id FK
+        string tenant_id FK
+        string tool
+        string order_id
+        jsonb args
+        string idempotency_key UK
+        string status
+        string mode "live, dry_run"
+        string policy_outcome "nullable"
+        jsonb rule_ids
+        int policy_version "nullable"
+        jsonb result "nullable"
+        string error_code "nullable"
+        int attempts
+        timestamptz created_at
+        timestamptz updated_at
     }
     agent_messages {
         uuid id PK
@@ -290,6 +310,30 @@ One-time codes for account-level verification, one row per code requested in a c
 | `created_at` | timestamptz | |
 
 Index: `ix_verifications_tenant_id_target_hash_created_at`, for the per-address limit. Sends, wrong codes, and successes are audit events (`verification.code_sent`, `verification.code_failed`, `verification.code_verified`) with neither the code nor the address.
+
+#### `actions`
+One row per change the agent asked the tenant's systems to make (item 2.3, DESIGN.md §9), by its idempotency key: the same request again in the conversation updates the row instead of adding one.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `conversation_id` | uuid, FK, indexed | |
+| `tenant_id` | text, FK, indexed | |
+| `tool` | text | `cancel_order`, `update_shipping_address`, `create_return`, `issue_refund` |
+| `order_id` | text | |
+| `args` | jsonb | The canonical arguments the key is computed from. Stored unmasked (a new address included) until PII masking (2.7) |
+| `idempotency_key` | text, unique | `solvestar-` and the SHA-256 of the conversation id, tool, and canonical arguments; sent to the system as its `Idempotency-Key` |
+| `status` | text | `denied` (by policy), `pending_approval` and `handed_over` (to the support team: approval needed, or `dry_run`), `succeeded`, `rejected` (the system refused), `failed` (no answer after retries; it may or may not have happened) |
+| `mode` | text | The tenant's mode when it ran: `live` or `dry_run` |
+| `policy_outcome` | text, nullable | `allow`, `require_approval`, or `deny` |
+| `rule_ids` | jsonb, default `[]` | The policy rules that decided it |
+| `policy_version` | integer, nullable | |
+| `result` | jsonb, nullable | What the system returned (the order, return, or refund), for `succeeded` |
+| `error_code` | text, nullable | The system's refusal code, or `no_answer` |
+| `attempts` | integer, default 0 | Calls to the system, across every run of this key |
+| `created_at`, `updated_at` | timestamptz | |
+
+A key that succeeded returns its stored result without calling the system again; any other status is checked again when the request is repeated, since verification or the order may have changed. Every run is also an audit event, `action.<status>`, with the tool, order, key, mode, policy outcome, rule ids, policy version, error code, and attempts.
 
 #### `agent_messages`
 The resolution model's transcript (item 1.5): one row per model turn, as the Messages API `messages` list. `messages` holds what the customer saw; this holds what the model saw, including tool calls, tool results, and thinking blocks.
@@ -493,25 +537,14 @@ From DESIGN.md §12, with the implementation item that adds each. Columns are in
 
 ```mermaid
 erDiagram
-    conversations ||--o{ actions : "requests"
     actions ||--o| approvals : "may need"
     conversations ||--o{ feedback : "receives"
     conversations ||--o{ shadow_messages : "shadow of messages"
     conversations ||--o{ shadow_actions : "shadow of actions"
     eval_runs ||--o{ eval_results : "contains"
 
-    conversations {
-        uuid id PK
-    }
     actions {
         uuid id PK
-        uuid conversation_id FK
-        string tool
-        jsonb args "masked"
-        string idempotency_key UK
-        string policy_outcome
-        string mode "live, shadow, dry_run"
-        string status
     }
     approvals {
         uuid id PK
@@ -526,7 +559,6 @@ erDiagram
 |---|---|---|
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version. **Decided (1.7):** files for now (`evals/reports/<run>/results.json`, git-ignored; baselines committed in `evals/baselines/`); tables when the console shows eval history | 5.x |
 | `policies` | Active policy version per tenant (policy content lives in versioned YAML). **Decided (2.2):** not needed until policies are edited from the admin console; until then the files in `config/tenants/<tenant>/policy.yaml` are the source, and each decision records the policy version | 2.6 |
-| `actions` | Every side-effect attempt with idempotency key, policy outcome, mode, result | 2.3 |
 | `approvals` | Human approval for an action, linked to its Temporal workflow | 2.4 |
 | `outbox_emails` | Demo and test email outbox | 3.2 |
 | `rollout_stages`, `feature_flags` | Stage and canary % per tenant × intent; feature flags | 5.1 |

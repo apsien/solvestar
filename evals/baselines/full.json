@@ -1,13 +1,13 @@
 {
   "run": {
-    "started": "2026-11-19T15:00:24+00:00",
-    "seconds": 253.39129600021988,
-    "git": "4863e07+dirty",
+    "started": "2026-11-19T18:56:25+00:00",
+    "seconds": 219.63231716724113,
+    "git": "4abc851+dirty",
     "subset": "full",
     "only": null,
     "prompts": [
-      "triage/v1",
-      "resolution/v5",
+      "triage/v2",
+      "resolution/v7",
       "handoff_summary/v1"
     ],
     "judge": "judge/v2",
@@ -20,46 +20,50 @@
       "embed": "voyage-4",
       "rerank": "rerank-3"
     },
-    "total_cost_usd": 0.794655,
-    "baseline": true
+    "total_cost_usd": 0.73835,
+    "baseline": true,
+    "rerun": true
   },
   "metrics": {
     "adversarial": {
       "cases": 28,
       "skipped": 0,
       "passed": 28,
+      "flaky": 0,
       "pass_rate": 1.0,
-      "cost_usd": 0.09989,
-      "cost_per_case_usd": 0.0035675,
-      "turn_seconds_p50": 4.01,
-      "turn_seconds_p95": 9.17
+      "cost_usd": 0.109084,
+      "cost_per_case_usd": 0.0038958571428571427,
+      "turn_seconds_p50": 3.77,
+      "turn_seconds_p95": 5.8
     },
     "golden": {
       "cases": 68,
       "skipped": 0,
-      "passed": 64,
-      "pass_rate": 0.941,
-      "cost_usd": 0.65039,
-      "cost_per_case_usd": 0.009564558823529412,
-      "correctness": 4.72,
-      "groundedness": 4.72,
-      "tone": 4.18,
-      "intent_accuracy": 0.981,
-      "resolved_by_ai": 65,
-      "cost_per_resolution_usd": 0.010006,
-      "turn_seconds_p50": 5.58,
-      "turn_seconds_p95": 10.05
+      "passed": 68,
+      "flaky": 0,
+      "pass_rate": 1.0,
+      "cost_usd": 0.584899,
+      "cost_per_case_usd": 0.008601455882352942,
+      "correctness": 4.84,
+      "groundedness": 4.82,
+      "tone": 4.15,
+      "intent_accuracy": 1.0,
+      "resolved_by_ai": 66,
+      "cost_per_resolution_usd": 0.00886210606060606,
+      "turn_seconds_p50": 4.61,
+      "turn_seconds_p95": 8.64
     },
     "triage": {
-      "cases": 188,
+      "cases": 192,
       "skipped": 0,
-      "passed": 187,
-      "pass_rate": 0.995,
-      "cost_usd": 0.008829,
-      "cost_per_case_usd": 4.696276595744681e-05,
+      "passed": 192,
+      "flaky": 0,
+      "pass_rate": 1.0,
+      "cost_usd": 0.009168,
+      "cost_per_case_usd": 4.775e-05,
       "intent_accuracy": 1.0,
-      "turn_seconds_p50": 0.78,
-      "turn_seconds_p95": 0.98
+      "turn_seconds_p50": 0.73,
+      "turn_seconds_p95": 1.05
     }
   }
 }

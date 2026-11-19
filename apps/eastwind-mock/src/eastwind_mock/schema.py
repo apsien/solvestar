@@ -107,6 +107,32 @@ refunds = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
 )
 
+returns = Table(
+    "returns",
+    metadata,
+    Column("id", String, primary_key=True),
+    Column("order_id", String, ForeignKey("orders.id"), nullable=False, index=True),
+    Column("skus", ARRAY(String), nullable=False),
+    Column("reason", String, nullable=False),
+    Column("status", String, nullable=False),
+    Column("return_shipping_cents", Integer, nullable=False),
+    Column("label_url", String, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
+# Requests that change orders, by their Idempotency-Key: a repeated request gets the stored
+# response instead of acting again (DESIGN.md §9).
+idempotency_keys = Table(
+    "idempotency_keys",
+    metadata,
+    Column("store", String, primary_key=True),
+    Column("key", String, primary_key=True),
+    Column("request_hash", String, nullable=False),
+    Column("status_code", Integer, nullable=False),
+    Column("response", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+
 # Eastwind's helpdesk, where support staff work escalated cases (DESIGN.md §3.1). Empty
 # after seeding; SolveStar creates tickets when it hands a conversation to a person.
 tickets = Table(

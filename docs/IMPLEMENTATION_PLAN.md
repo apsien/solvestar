@@ -37,6 +37,7 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 1 | 7. Evaluation framework | Done |
 | 2 | 1. Account-level verification | Done |
 | 2 | 2. Policy engine | Done |
+| 2 | 3. Write actions and action executor, part A: the store side | Done |
 | 2 | Actions, workflows, tenancy, console, PII | Next |
 | 3 | Email channel | Planned |
 | 4 | Observability, AWS deployment, load tests | Planned |
@@ -957,7 +958,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Table-driven tests for every rule: 32 cases run against each Eastwind policy, and a test fails if a rule in either file has no case.
 - ✅ Policy files validated in CI: a test loads every `config/tenants/*/policy.yaml`, and loading rejects unknown actions and facts, operators and values that don't fit a fact, duplicate rule ids, and a missing default or version.
 
-**Delivered** (`feat/policy-engine`):
+**Delivered** (`feat/policy-engine`, merged 2026-11-18, `b5d2539`):
 - `libs/policy` (package `solvestar-policy`; depends only on `solvestar-domain`):
   - `rules.py`: `Policy` and `Rule` (validated when loaded), `load_policy(path)`, and `evaluate(policy, action, facts) -> PolicyDecision` (outcome, rule ids, reason, policy version). Any `deny` wins, then any `require_approval`, then the action's default; an action with no default is denied. Conditions in a rule must all hold; operators `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `not_in`, by kind of fact; verification levels compare in order (`none` < `order` < `account`).
   - A rule that would fire but depends on a fact not known for this order (the days since delivery of an undelivered item, a reason the customer didn't give) requires approval, with "Couldn't check …" in the reason; if another of its conditions fails, it doesn't fire.
@@ -1012,6 +1013,66 @@ Built in two parts, each on its own branch and merged separately:
 - **Policy files aren't loaded by the api yet:** nothing would use them before the executor; 2.3 loads them with the tenant config.
 
 **Changing a policy:** thresholds, rules, outcomes, defaults, required verification level, and reasons change in the YAML alone; a new fact, action, or kind of condition (OR, comparing two facts) needs code. A changed rule also fails its cases in `test_tenant_policies.py` until they are updated, so policy changes are reviewed with their tests. The store's help-center articles are its own content: a policy change should come with the matching article change.
+
+### 2.3 Write actions and action executor: part A done
+
+**Scope:** DESIGN.md §9. In two parts:
+- **Part A, the store side:** the four changes on the ports, the simulated store, and the Eastwind adapter, each with an `Idempotency-Key`; contract tests every adapter must pass.
+- **Part B:** the action executor (validation → verification → policy → mode → idempotency → adapter → audit), the `actions` table, the agent's write tools, tenant policies loaded with the tenant config, the prompt's account of the policy built from the policy file, and evals.
+
+**Acceptance criteria:**
+- Every side effect passes the executor: part B.
+- ✅ Duplicate requests never repeat an action (at the store, part A): a repeated key gets the first result, including after a lost response and for simultaneous requests; contract-tested.
+
+**Delivered, part A** (`feat/store-actions`):
+- Domain (`libs/domain`):
+  - `OrderActions` port, separate from `OrderService` so a deployment can be wired read-only: `cancel_order(order_id, reason)` and `update_shipping_address(order_id, address)` return the `Order`; `create_return(order_id, skus, reason)` returns a `Return`; `issue_refund(order_id, amount, reason)` returns a `Refund`. Each takes an `idempotency_key`.
+  - `Return` (items, reason, status, return shipping, label URL), and `Order.returns`.
+  - `ActionRejected(code, message)`: the store answered and refused. `UpstreamError` still means it couldn't answer, after which the change may or may not have happened.
+- The simulated store (`apps/eastwind-mock`):
+  - `POST /stores/{store}/orders/{id}/cancel`, `/shipping-address`, `/returns`, `/refunds`, each requiring an `Idempotency-Key` header. Each runs in one transaction with the order row locked, so concurrent changes to one order take turns.
+  - Idempotency (`idempotency_keys` table, per store): the same key and request gets the stored response and status; the same key with a different request gets 409 `idempotency_key_reused`; a refused change stores nothing, so its key can be retried. Two requests with one key at once: the second waits for the first, then gets its response.
+  - Refusals, 409 with a code: `order_not_cancellable`, `order_not_editable` (not processing), `items_not_in_order`, `items_not_delivered`, `items_already_returned`, `amount_exceeds_refundable`. An unknown or other store's order is 404; an invalid request (no key, empty items, a reason it doesn't know, a non-US or incomplete address, a refund of 0) is 422.
+  - As the help center says: cancelling refunds the order in full ("order cancelled: <reason>"); return shipping is free for damaged, defective, or wrong items, otherwise $6.95, and $49 when furniture is returned at Home; each return gets a label URL.
+  - `returns` table; orders include their returns.
+  - A planted scenario, `processing`: 6 orders per store placed in the last few hours, not shipped, so cancelling and changing an address can be tested and demonstrated (the seed data had one processing order per store). The rest of the generated data shifts with it; evals pick orders by query, so they're unaffected.
+- The Eastwind adapter implements `OrderActions`: the store's 404, 409, and 422 become `ActionRejected` with Eastwind's code (`order_not_found` and `invalid_request` for the last two); refunds are sent as whole cents in USD, anything else is rejected before calling.
+- Contract tests (`libs/adapters/tests/order_actions_contract.py`): 12 tests any `OrderActions` adapter's tests inherit, run for Eastwind against the simulated store: each change and its refusal (with the order unchanged after a refusal), a repeated request acting once, a key reused for another request, a retry after a lost response (a transport that delivers the request and drops the reply), 5 simultaneous requests with one key, and 3 simultaneous refunds that together would exceed the total. Checked by breaking the store on purpose: without the order lock the last test fails; without the key check, three fail.
+- Tests: 35 new (12 contract and 3 more for Eastwind's codes and amounts in the adapter; 19 for the simulated store's endpoints: refunds on cancel, return shipping by reason and category, replayed responses, keys per store, a refused change retried, invalid requests and addresses, another store's order).
+- Docs: DESIGN.md §9 (the adapter contract; business rules stay in the policy; retries belong to the executor), DATA_MODEL.md (`returns`, `idempotency_keys`, the mapping and errors), ARCHITECTURE.md (ports, connection 8).
+
+**Results:** no model calls ($0). `make check` passes: 427 Python tests (35 new), lint, types, and the web checks. Live over HTTP, against the simulated store on a throwaway database: a cancel refunded the order in full, a repeated request returned 200 with the same order, the same key with another reason got `idempotency_key_reused`, a shipped order got `order_not_cancellable`, a return of a backpack for "changed_mind" got $6.95 return shipping and a label, the same items again `items_already_returned`, a refund over the total `amount_exceeds_refundable`, and a request without a key 422.
+
+**How to test:**
+
+1. Automated checks: `make check` (expect 35 more Python tests than in 2.2). Only the new ones: `uv run pytest libs/adapters/tests/test_eastwind_order_actions.py apps/eastwind-mock -v`.
+2. Rebuild the simulated store's data, for the new tables and processing orders: `make seed`. This drops and recreates the `eastwind_commerce` database's tables with freshly generated data (order ids stay, their contents change); conversations in `solvestar` that mention old orders still work, but the orders they discussed may differ now. Then restart `make run-eastwind`.
+3. Pick orders:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select id, status, total_cents from orders where store = 'outdoor' and status in ('processing', 'shipped') order by placed_at desc limit 8"
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select o.id, l.sku from orders o join order_lines l on l.order_id = o.id and l.line_no = 1 where o.store = 'outdoor' and o.status = 'delivered' and not exists (select 1 from refunds r where r.order_id = o.id) order by o.placed_at desc limit 1"
+   ```
+   Below, replace `<processing>` and `<shipped>` with ids from the first query, and `<delivered>` and `<sku>` with the second's.
+4. Cancel, then repeat:
+   ```bash
+   curl -s -X POST localhost:8002/stores/outdoor/orders/<processing>/cancel -H 'Idempotency-Key: try-1' -H 'Content-Type: application/json' -d '{"reason": "ordered by mistake"}' -w ' [%{http_code}]\n'
+   ```
+   Expect `"status":"cancelled"` and a refund of the whole `total_cents` with reason "order cancelled: ordered by mistake", `[200]`. Run it again: the same response, and still one refund. Change the reason to "something else" with the same key: `idempotency_key_reused` `[409]`.
+5. A shipped order: the same command with `<shipped>` and key `try-2`. Expect `order_not_cancellable` `[409]`.
+6. A return:
+   ```bash
+   curl -s -X POST localhost:8002/stores/outdoor/orders/<delivered>/returns -H 'Idempotency-Key: try-3' -H 'Content-Type: application/json' -d '{"skus": ["<sku>"], "reason": "changed_mind"}' -w ' [%{http_code}]\n'
+   ```
+   Expect `"status":"awaiting_item"`, `"return_shipping_cents":695`, a `label_url`, `[201]`. With key `try-4` (a new request for the same item): `items_already_returned` `[409]`. With `"reason": "damaged"` on another delivered order, `return_shipping_cents` is 0.
+7. A refund over the total: `curl -s -X POST localhost:8002/stores/outdoor/orders/<delivered>/refunds -H 'Idempotency-Key: try-5' -H 'Content-Type: application/json' -d '{"amount_cents": 99999999, "reason": "damaged"}' -w ' [%{http_code}]\n'`. Expect `amount_exceeds_refundable` with what's left `[409]`. Without the `Idempotency-Key` header: `[422]`.
+
+**Decisions and deviations:**
+- **The store refuses only what would leave its data inconsistent** (changing an order that has shipped, returning items not delivered or already returned, refunding more than is left). Return windows, final sale, and approval thresholds are SolveStar's policy (2.2), since commerce systems usually let staff override them.
+- **Adapters don't retry changes;** the executor (part B) will retry with the same key, so retries follow one rule for every adapter.
+- **A refused change stores nothing under its key,** so it can be retried once the reason is fixed; only completed changes are replayed.
+- **A replayed request gets the first response's status** (201 for a refund, then 201 again), as payment APIs do. The helpdesk's ticket endpoint (1.5) answers 200 to a repeat, as before.
+- **Returns cover whole order lines:** an order line of two of one item is returned together.
+- **A planted `processing` scenario** was added to the generator (above).
 
 ## Phase 3: Email channel
 

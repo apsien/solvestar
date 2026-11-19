@@ -554,6 +554,8 @@ agent tool call
 ```
 
 - **Idempotency key:** `hash(conversation_id, tool, canonical_args)`; stored with result in `actions`. Adapters receive the key and must honor it (contract-tested).
+- **Adapters** implement the `OrderActions` port: `cancel_order`, `update_shipping_address`, `create_return`, `issue_refund`, each with an idempotency key. The contract (`libs/adapters/tests/order_actions_contract.py`, which every adapter's tests inherit): a repeated key returns the first result without acting again, including after a response lost on the way back and for simultaneous requests; the same key with a different request is refused; the system's own refusals (an order that has shipped, items not delivered or already returned, more than is left to refund) raise `ActionRejected` with the system's code and change nothing; no answer or a 5xx raises `UpstreamError`, after which the action may or may not have happened. Adapters don't retry changes: the executor retries with the same key, so every adapter follows one retry rule.
+- **Business rules stay in the policy.** The customer's system refuses only what would leave its data inconsistent; return windows, final sale, and approval thresholds are the policy's (§8), since commerce systems usually let staff override them.
 - **Credentials:** held by adapters only, loaded from Secrets Manager; the model never sees them.
 - **Audit:** every attempt (including denied and shadowed) is written to `audit_events` with actor (AI / human id), policy rule ids, mode, and trace id.
 

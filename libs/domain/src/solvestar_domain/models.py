@@ -98,6 +98,22 @@ class Refund(_Model):
     created_at: datetime
 
 
+class ReturnStatus(StrEnum):
+    AWAITING_ITEM = "awaiting_item"  # the customer has the label; the item isn't back yet
+    RECEIVED = "received"
+    CLOSED = "closed"
+
+
+class Return(_Model):
+    id: str
+    skus: list[str]
+    reason: str
+    status: ReturnStatus
+    return_shipping: Money  # deducted from the refund
+    label_url: str
+    created_at: datetime
+
+
 class Order(_Model):
     id: str
     customer_id: str
@@ -111,6 +127,7 @@ class Order(_Model):
     shipping_address: Address
     shipments: list[Shipment]
     refunds: list[Refund]
+    returns: list[Return] = []
     cancelled_at: datetime | None = None
 
 

@@ -1,8 +1,8 @@
 """Adapter for Eastwind Commerce's order, customer, product, help-center, and helpdesk API.
 
-Implements the CustomerService, OrderService, ProductService, HelpCenter, HelpdeskService,
-and NotificationService ports for one Eastwind store (one tenant), mapping Eastwind's API
-shapes onto SolveStar's domain models.
+Implements the CustomerService, OrderService, OrderActions, ProductService, HelpCenter,
+HelpdeskService, and NotificationService ports for one Eastwind store (one tenant), mapping
+Eastwind's API shapes onto SolveStar's domain models.
 """
 
 from collections.abc import Callable
@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx2
 
-from solvestar_domain.errors import UpstreamError
+from solvestar_domain.errors import ActionRejected, UpstreamError
 from solvestar_domain.models import (
     Address,
     Article,
@@ -23,6 +23,8 @@ from solvestar_domain.models import (
     OrderStatus,
     Product,
     Refund,
+    Return,
+    ReturnStatus,
     Shipment,
     ShipmentStatus,
     TrackingEvent,
@@ -94,6 +96,66 @@ class EastwindAdapter:
             {"customer_id": customer_id, "code": code, "expires_at": expires_at.isoformat()},
         )
 
+    async def cancel_order(self, order_id: str, reason: str, idempotency_key: str) -> Order:
+        data = await self._act(f"/orders/{order_id}/cancel", {"reason": reason}, idempotency_key)
+        return _parse(_order, data)
+
+    async def update_shipping_address(
+        self, order_id: str, address: Address, idempotency_key: str
+    ) -> Order:
+        data = await self._act(
+            f"/orders/{order_id}/shipping-address", address.model_dump(), idempotency_key
+        )
+        return _parse(_order, data)
+
+    async def create_return(
+        self, order_id: str, skus: list[str], reason: str, idempotency_key: str
+    ) -> Return:
+        data = await self._act(
+            f"/orders/{order_id}/returns", {"skus": skus, "reason": reason}, idempotency_key
+        )
+        return _parse(lambda d: _return(d, "USD"), data)
+
+    async def issue_refund(
+        self, order_id: str, amount: Money, reason: str, idempotency_key: str
+    ) -> Refund:
+        if amount.currency != "USD":
+            raise ActionRejected(
+                "unsupported_currency", f"Eastwind refunds in USD, not {amount.currency}."
+            )
+        cents = amount.amount * 100
+        if cents != cents.to_integral_value():
+            raise ActionRejected(
+                "invalid_amount", f"{amount.amount} is not a whole number of cents."
+            )
+        data = await self._act(
+            f"/orders/{order_id}/refunds",
+            {"amount_cents": int(cents), "reason": reason},
+            idempotency_key,
+        )
+        return _parse(lambda d: _refund(d, "USD"), data)
+
+    async def _act(self, path: str, body: Json, idempotency_key: str) -> Json:
+        """POST an order change. The store's refusals (404, 409, 422) raise ActionRejected;
+        no answer, or a 5xx, raises UpstreamError (the change may or may not have happened)."""
+        try:
+            response = await self._client.post(
+                f"/stores/{self._store}{path}",
+                json=body,
+                headers={"Idempotency-Key": idempotency_key},
+            )
+        except httpx2.HTTPError as exc:
+            raise UpstreamError(f"Eastwind API request failed: {exc!r}") from exc
+        if response.status_code in (404, 409, 422):
+            raise _rejection(response)
+        if response.status_code not in (200, 201):
+            raise UpstreamError(f"Eastwind API returned {response.status_code} for {path}")
+        try:
+            data: Json = response.json()
+        except ValueError as exc:
+            raise UpstreamError(f"Eastwind API returned invalid JSON for {path}") from exc
+        return data
+
     async def _post(self, path: str, body: Json, headers: dict[str, str] | None = None) -> Json:
         """POST to a store-scoped resource."""
         try:
@@ -132,6 +194,22 @@ def _parse[T](mapper: Callable[[Json], T], data: Json) -> T:
         return mapper(data)
     except (KeyError, TypeError, ValueError) as exc:  # pydantic's ValidationError is a ValueError
         raise UpstreamError(f"Eastwind API returned an unexpected payload: {exc!r}") from exc
+
+
+def _rejection(response: httpx2.Response) -> ActionRejected:
+    """Eastwind's refusal: {"error": {"code", "message"}} for its rules, FastAPI's
+    {"detail": ...} for a missing order (404) or an invalid request (422)."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = {}
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict) and "code" in error:
+        return ActionRejected(str(error["code"]), str(error.get("message", "")))
+    detail = data.get("detail") if isinstance(data, dict) else None
+    if response.status_code == 404:
+        return ActionRejected("order_not_found", str(detail or "Order not found."))
+    return ActionRejected("invalid_request", str(detail or response.text))
 
 
 def _money(cents: int, currency: str = "USD") -> Money:
@@ -221,14 +299,28 @@ def _order(data: Json) -> Order:
             )
             for f in data["fulfillments"]
         ],
-        refunds=[
-            Refund(
-                id=r["id"],
-                amount=_money(r["amount_cents"], currency),
-                reason=r["reason"],
-                created_at=r["created_at"],
-            )
-            for r in data["refunds"]
-        ],
+        refunds=[_refund(r, currency) for r in data["refunds"]],
+        returns=[_return(r, currency) for r in data.get("returns", [])],
         cancelled_at=data["cancelled_at"],
+    )
+
+
+def _refund(data: Json, currency: str) -> Refund:
+    return Refund(
+        id=data["id"],
+        amount=_money(data["amount_cents"], currency),
+        reason=data["reason"],
+        created_at=data["created_at"],
+    )
+
+
+def _return(data: Json, currency: str) -> Return:
+    return Return(
+        id=data["id"],
+        skus=data["skus"],
+        reason=data["reason"],
+        status=ReturnStatus(data["status"]),
+        return_shipping=_money(data["return_shipping_cents"], currency),
+        label_url=data["label_url"],
+        created_at=data["created_at"],
     )

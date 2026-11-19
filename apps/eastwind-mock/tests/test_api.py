@@ -210,3 +210,197 @@ def test_tickets_belong_to_their_store(client: TestClient) -> None:
         client.post(f"/stores/home/helpdesk/tickets/{ticket_id}/comments", json=comment).status_code
         == 404
     )
+
+
+# Order changes
+
+TAKEN: set[str] = set()  # orders a test has changed
+
+
+def _delivered(dataset: Dataset, category: str | None = None) -> str:
+    """A delivered order, not refunded and not changed by another test, with an item of
+    `category` if given."""
+    refunded = {r["order_id"] for r in dataset.refunds}
+    products = {p["sku"]: p for p in dataset.products}
+    for order in dataset.orders:
+        categories = {products[line["sku"]]["category"] for line in _lines(dataset, order["id"])}
+        if (
+            order["status"] == "delivered"
+            and order["id"] not in refunded | TAKEN
+            and (category is None or category in categories)
+        ):
+            TAKEN.add(order["id"])
+            return str(order["id"])
+    raise LookupError(category)
+
+
+def _lines(dataset: Dataset, order_id: str) -> list[dict[str, Any]]:
+    return [line for line in dataset.order_lines if line["order_id"] == order_id]
+
+
+def test_cancel_refunds_the_order_in_full(client: TestClient, datasets: dict[str, Dataset]) -> None:
+    order_id = datasets["outdoor"].scenarios["processing"][0]
+
+    response = client.post(
+        f"/stores/outdoor/orders/{order_id}/cancel",
+        json={"reason": "ordered the wrong size"},
+        headers={"Idempotency-Key": "cancel-1"},
+    )
+
+    assert response.status_code == 200
+    order = response.json()
+    assert order["status"] == "cancelled"
+    [refund] = order["refunds"]
+    assert refund["amount_cents"] == order["total_cents"]
+    assert refund["reason"] == "order cancelled: ordered the wrong size"
+    assert refund["id"] == f"{order_id}-R1"
+
+
+@pytest.mark.parametrize(
+    ("store", "category", "reason", "cents"),
+    [
+        ("outdoor", None, "damaged", 0),
+        ("outdoor", None, "wrong_item", 0),
+        ("outdoor", None, "changed_mind", 695),
+        ("home", "Furniture", "other", 4900),
+        ("home", "Furniture", "defective", 0),
+    ],
+)
+def test_return_shipping_follows_the_return_policy(
+    client: TestClient,
+    datasets: dict[str, Dataset],
+    store: str,
+    category: str | None,
+    reason: str,
+    cents: int,
+) -> None:
+    order_id = _delivered(datasets[store], category)
+    products = {p["sku"]: p for p in datasets[store].products}
+    sku = next(
+        line["sku"]
+        for line in _lines(datasets[store], order_id)
+        if category is None or products[line["sku"]]["category"] == category
+    )
+
+    response = client.post(
+        f"/stores/{store}/orders/{order_id}/returns",
+        json={"skus": [sku], "reason": reason},
+        headers={"Idempotency-Key": f"return-{order_id}"},
+    )
+
+    assert response.status_code == 201
+    created = response.json()
+    assert created["return_shipping_cents"] == cents
+    assert created["id"] == f"{order_id}-RT1"
+    assert created["label_url"] == f"https://returns.eastwind-{store}.example/labels/{order_id}-RT1"
+    assert client.get(f"/stores/{store}/orders/{order_id}").json()["returns"] == [created]
+
+
+def test_a_repeated_request_gets_the_same_response(
+    client: TestClient, datasets: dict[str, Dataset]
+) -> None:
+    order_id = _delivered(datasets["outdoor"])
+
+    def refund() -> Any:
+        return client.post(
+            f"/stores/outdoor/orders/{order_id}/refunds",
+            json={"amount_cents": 500, "reason": "damaged"},
+            headers={"Idempotency-Key": f"refund-{order_id}"},
+        )
+
+    first, second = refund(), refund()
+
+    assert (first.status_code, second.status_code) == (201, 201)
+    assert first.json() == second.json()
+    assert len(client.get(f"/stores/outdoor/orders/{order_id}").json()["refunds"]) == 1
+
+
+def test_keys_are_per_store(client: TestClient, datasets: dict[str, Dataset]) -> None:
+    outdoor, home = _delivered(datasets["outdoor"]), _delivered(datasets["home"])
+    body = {"amount_cents": 100, "reason": "damaged"}
+    headers = {"Idempotency-Key": "same-key-both-stores"}
+
+    first = client.post(f"/stores/outdoor/orders/{outdoor}/refunds", json=body, headers=headers)
+    second = client.post(f"/stores/home/orders/{home}/refunds", json=body, headers=headers)
+
+    assert (first.status_code, second.status_code) == (201, 201)
+    assert second.json()["id"].startswith(home)
+
+
+def test_a_refused_change_can_be_retried_with_its_key(
+    client: TestClient, datasets: dict[str, Dataset]
+) -> None:
+    order_id = _delivered(datasets["outdoor"])
+    total = next(o for o in datasets["outdoor"].orders if o["id"] == order_id)["total_cents"]
+    headers = {"Idempotency-Key": f"too-much-{order_id}"}
+    url = f"/stores/outdoor/orders/{order_id}/refunds"
+
+    refused = client.post(url, json={"amount_cents": total + 1, "reason": "x"}, headers=headers)
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "amount_exceeds_refundable"
+    # The refusal stored nothing, so the key is free for a request the store accepts.
+    accepted = client.post(url, json={"amount_cents": total, "reason": "x"}, headers=headers)
+    assert accepted.status_code == 201
+
+
+@pytest.mark.parametrize(
+    ("path", "body", "headers"),
+    [
+        ("refunds", {"amount_cents": 100, "reason": "x"}, {}),  # no Idempotency-Key
+        ("refunds", {"amount_cents": 0, "reason": "x"}, {"Idempotency-Key": "v1"}),
+        ("returns", {"skus": [], "reason": "other"}, {"Idempotency-Key": "v2"}),
+        ("returns", {"skus": ["X"], "reason": "lost"}, {"Idempotency-Key": "v3"}),
+        ("cancel", {"reason": ""}, {"Idempotency-Key": "v4"}),
+    ],
+)
+def test_invalid_change_requests(
+    client: TestClient,
+    datasets: dict[str, Dataset],
+    path: str,
+    body: dict[str, Any],
+    headers: dict[str, str],
+) -> None:
+    order_id = datasets["outdoor"].scenarios["processing"][1]
+    response = client.post(f"/stores/outdoor/orders/{order_id}/{path}", json=body, headers=headers)
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"country": "CA"},
+        {"region": "Oregon"},
+        {"postal_code": "9770"},
+        {"line1": ""},
+    ],
+)
+def test_the_new_address_must_be_a_full_us_address(
+    client: TestClient, datasets: dict[str, Dataset], change: dict[str, str]
+) -> None:
+    order_id = datasets["outdoor"].scenarios["processing"][2]
+    address = {
+        "line1": "1 Pine St",
+        "city": "Bend",
+        "region": "OR",
+        "postal_code": "97701",
+        "country": "US",
+    }
+    response = client.post(
+        f"/stores/outdoor/orders/{order_id}/shipping-address",
+        json=address | change,
+        headers={"Idempotency-Key": f"address-{change}"},
+    )
+    assert response.status_code == 422
+
+
+def test_order_changes_belong_to_their_store(
+    client: TestClient, datasets: dict[str, Dataset]
+) -> None:
+    order_id = datasets["home"].scenarios["processing"][0]
+    response = client.post(
+        f"/stores/outdoor/orders/{order_id}/cancel",
+        json={"reason": "x"},
+        headers={"Idempotency-Key": "other-store"},
+    )
+    assert response.status_code == 404
+    assert client.get(f"/stores/home/orders/{order_id}").json()["status"] == "processing"

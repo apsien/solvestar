@@ -20,8 +20,16 @@ down:
 logs:
 	$(COMPOSE) logs -f
 
+# Says whether anything was applied, and the database's version.
 migrate:
-	uv run alembic -c apps/api/alembic.ini upgrade head
+	@before=$$(uv run alembic -c apps/api/alembic.ini current 2>/dev/null | awk '{print $$1}'); \
+	uv run alembic -c apps/api/alembic.ini upgrade head || exit 1; \
+	after=$$(uv run alembic -c apps/api/alembic.ini current 2>/dev/null | awk '{print $$1}'); \
+	if [ "$$before" = "$$after" ]; then \
+		echo "Database already at the latest version ($$after); nothing to migrate."; \
+	else \
+		echo "Database migrated from version $${before:-none} to $$after."; \
+	fi
 
 seed: migrate
 	uv run python -m solvestar_api.tenants.sync

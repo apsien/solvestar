@@ -6,20 +6,22 @@ answers; resolution calls take the next scripted reply. Embedding and reranking 
 knowledge-base fake, so searches work.
 
 The tenant's systems: an in-memory commerce system with one customer and order (tests can
-add more), a helpdesk, and the store's email (it records the codes it is asked to send).
+add more), which also makes the four order changes with idempotency keys, a helpdesk, and
+the store's email (it records the codes it is asked to send).
 """
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx2
 from kb_fakes import FakeGateway
 
 from solvestar_api.gateway import GatewayClient
-from solvestar_domain.errors import UpstreamError
+from solvestar_domain.errors import ActionRejected, UpstreamError
 from solvestar_domain.models import (
     Address,
     Customer,
@@ -27,10 +29,15 @@ from solvestar_domain.models import (
     Order,
     OrderLine,
     OrderStatus,
+    Refund,
+    Return,
+    ReturnStatus,
     Shipment,
     ShipmentStatus,
     TrackingEvent,
 )
+
+T = TypeVar("T")
 
 TRIAGE_OK = {
     "intent": "returns_refunds",
@@ -271,6 +278,91 @@ class FakeCommerce:
     down: bool = False
     orders: dict[str, Order] = field(default_factory=lambda: {ORDER_ID: make_order()})
     customers: list[Customer] = field(default_factory=lambda: [CUSTOMER])
+    unanswered: int = 0  # the next n changes are made but their answers are lost
+    changes: list[tuple[str, str]] = field(default_factory=list)  # (method, key) per call
+    _results: dict[str, Any] = field(default_factory=dict)  # by idempotency key
+
+    async def cancel_order(self, order_id: str, reason: str, idempotency_key: str) -> Order:
+        def cancel(order: Order) -> tuple[Order, Order]:
+            if order.status != OrderStatus.PROCESSING:
+                raise ActionRejected("order_not_cancellable", "The order has shipped.")
+            refund = Refund(
+                id=f"{order.id}-R1",
+                amount=order.total,
+                reason=f"order cancelled: {reason}",
+                created_at=NOW,
+            )
+            changed = order.model_copy(
+                update={"status": OrderStatus.CANCELLED, "cancelled_at": NOW, "refunds": [refund]}
+            )
+            return changed, changed
+
+        return await self._change("cancel_order", order_id, idempotency_key, cancel)
+
+    async def update_shipping_address(
+        self, order_id: str, address: Address, idempotency_key: str
+    ) -> Order:
+        def move(order: Order) -> tuple[Order, Order]:
+            if order.status != OrderStatus.PROCESSING:
+                raise ActionRejected("order_not_editable", "The order has shipped.")
+            changed = order.model_copy(update={"shipping_address": address})
+            return changed, changed
+
+        return await self._change("update_shipping_address", order_id, idempotency_key, move)
+
+    async def create_return(
+        self, order_id: str, skus: list[str], reason: str, idempotency_key: str
+    ) -> Return:
+        def start(order: Order) -> tuple[Order, Return]:
+            if any(set(skus) & set(r.skus) for r in order.returns):
+                raise ActionRejected("items_already_returned", "Already being returned.")
+            fee = "0" if reason in ("damaged", "defective", "wrong_item") else "6.95"
+            return_id = f"{order.id}-RT{len(order.returns) + 1}"
+            ret = Return(
+                id=return_id,
+                skus=skus,
+                reason=reason,
+                status=ReturnStatus.AWAITING_ITEM,
+                return_shipping=Money(amount=Decimal(fee)),
+                label_url=f"https://returns.example/labels/{return_id}",
+                created_at=NOW,
+            )
+            return order.model_copy(update={"returns": [*order.returns, ret]}), ret
+
+        return await self._change("create_return", order_id, idempotency_key, start)
+
+    async def issue_refund(
+        self, order_id: str, amount: Money, reason: str, idempotency_key: str
+    ) -> Refund:
+        def refund(order: Order) -> tuple[Order, Refund]:
+            left = order.total.amount - sum(r.amount.amount for r in order.refunds)
+            if amount.amount > left:
+                raise ActionRejected("amount_exceeds_refundable", f"Only {left} is left.")
+            made = Refund(
+                id=f"{order.id}-R{len(order.refunds) + 1}",
+                amount=amount,
+                reason=reason,
+                created_at=NOW,
+            )
+            return order.model_copy(update={"refunds": [*order.refunds, made]}), made
+
+        return await self._change("issue_refund", order_id, idempotency_key, refund)
+
+    async def _change(
+        self, method: str, order_id: str, key: str, change: Callable[[Order], tuple[Order, T]]
+    ) -> T:
+        """Applies the change once per key and returns its record, as the real store does; a
+        lost answer still changes the order."""
+        self.changes.append((method, key))
+        if key not in self._results:
+            order = self.orders.get(order_id)
+            if order is None:
+                raise ActionRejected("order_not_found", f"No order {order_id}.")
+            self.orders[order_id], self._results[key] = change(order)
+        if self.unanswered:
+            self.unanswered -= 1
+            raise UpstreamError("Eastwind API timed out")
+        return self._results[key]  # type: ignore[no-any-return]
 
     async def get_order(self, order_id: str) -> Order | None:
         if self.down:
@@ -346,6 +438,9 @@ class FakeSystems:
     notifications_system: FakeNotifications = field(default_factory=FakeNotifications)
 
     def commerce(self, tenant_id: str) -> FakeCommerce:
+        return self.commerce_system
+
+    def order_actions(self, tenant_id: str) -> FakeCommerce:
         return self.commerce_system
 
     def helpdesk(self, tenant_id: str) -> FakeHelpdesk:

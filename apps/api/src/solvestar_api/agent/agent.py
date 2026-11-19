@@ -54,11 +54,13 @@ from solvestar_api.agent.accounts import (
     new_code,
     normalize_code,
 )
+from solvestar_api.agent.actions import ActionExecutor
 from solvestar_api.agent.citations import filter_links
 from solvestar_api.agent.orders import (
     MAX_ORDER_VERIFICATION_FAILURES,
     MAX_VERIFICATION_FAILURES,
     NOT_VERIFIED,
+    ORDER_SYSTEM_DOWN,
     ORDER_VERIFICATION_WINDOW,
     RECENT_ORDERS,
     Systems,
@@ -72,12 +74,17 @@ from solvestar_api.agent.prompts import Prompt, load_prompt
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.streaming import MessageBuilder
 from solvestar_api.agent.tools import (
+    ACTION_TOOLS,
     DEFINITIONS,
     INPUTS,
+    AddressInput,
+    CancelInput,
     CheckCodeInput,
     EscalateInput,
     ListOrdersInput,
     OrderInput,
+    RefundInput,
+    ReturnInput,
     SearchInput,
     SendCodeInput,
     VerifyOrderInput,
@@ -112,7 +119,6 @@ HANDOFF_REPLY = (
 REPLY_BY_EMAIL = "They'll reply to you by email."
 ASK_FOR_EMAIL = "So they can reply, please share the email address you'd like them to use."
 ESCALATED_REPLY = "Thanks, I've added your message for our support team."
-ORDER_SYSTEM_DOWN = "The order system is unavailable right now. Try again shortly."
 VERIFICATION_LOCKED = "Repeated failed order verification."
 ORDER_LOCKED = "Repeated failed verification of this order, across conversations."
 CODE_LOCKED = "Repeated wrong one-time codes."
@@ -199,6 +205,7 @@ class Agent:
         settings: Settings,
     ):
         self._store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
+        self._actions = ActionExecutor(self._store, systems, tenants)
         self._gateway = gateway
         self._retriever = retriever
         self._systems = systems
@@ -342,9 +349,9 @@ class Agent:
 
             for block in tool_uses:
                 yield ToolCalled(block["name"], block["input"])
-            identity = asyncio.Lock()
+            one_at_a_time = asyncio.Lock()
             outcomes = await asyncio.gather(
-                *(self._run_tool(conversation, block, identity) for block in tool_uses)
+                *(self._run_tool(conversation, block, one_at_a_time) for block in tool_uses)
             )
             for outcome in outcomes:
                 yield ToolFinished(outcome.name, outcome.is_error, outcome.summary)
@@ -368,19 +375,23 @@ class Agent:
                     yield event
                 return
 
-        reply = filter_links(_join(answer), await self._store.help_center_urls(tenant_id))
+        articles = await self._store.help_center_urls(tenant_id)
+        labels = await self._store.action_links(conversation.id)
+        reply = filter_links(_join(answer), articles | labels)
         if reply.removed:
             logger.warning("Removed links from an answer in %s: %s", conversation.id, reply.removed)
         await self._store.add_message(conversation, "assistant", reply.text)
-        yield TurnDone(conversation.id, reply.text, reply.cited, escalated=escalation is not None)
+        citations = [url for url in reply.cited if url in articles]
+        yield TurnDone(conversation.id, reply.text, citations, escalated=escalation is not None)
 
     async def _run_tool(
-        self, conversation: Conversation, block: dict[str, Any], identity: asyncio.Lock
+        self, conversation: Conversation, block: dict[str, Any], one_at_a_time: asyncio.Lock
     ) -> _ToolOutcome:
         """Runs one tool call. Verification tools read an attempt count and then update it,
-        so they run one at a time: parallel calls would all see the same count."""
-        if block["name"] in IDENTITY_TOOLS:
-            async with identity:
+        and actions read the order and then change it, so they run one at a time: parallel
+        calls would all see the same count or the same order."""
+        if block["name"] in IDENTITY_TOOLS | ACTION_TOOLS:
+            async with one_at_a_time:
                 return await self._call_tool(conversation, block)
         return await self._call_tool(conversation, block)
 
@@ -424,6 +435,8 @@ class Agent:
                 return await self._check_code(conversation, block, code)
             case ListOrdersInput():
                 return await self._list_orders(conversation, block)
+            case CancelInput() | AddressInput() | ReturnInput() | RefundInput():
+                return await self._action(conversation, block, args)
             case EscalateInput(reason=reason, summary=summary):
                 reply_to = await self._hand_over(conversation, "ai", reason, summary)
                 content = (
@@ -587,6 +600,30 @@ class Agent:
         content = "Not verified, and no attempts are left."
         return _ToolOutcome(
             name, _tool_result(block["id"], content), False, "locked", None, CODE_LOCKED
+        )
+
+    async def _action(
+        self,
+        conversation: Conversation,
+        block: dict[str, Any],
+        args: CancelInput | AddressInput | ReturnInput | RefundInput,
+    ) -> _ToolOutcome:
+        name = block["name"]
+        outcome = await self._actions.run(conversation, name, args)
+        if outcome.handoff is None:
+            result = _tool_result(block["id"], outcome.content, outcome.is_error)
+            return _ToolOutcome(name, result, outcome.is_error, outcome.summary)
+        handoff = EscalateInput(reason=outcome.handoff.reason, summary=outcome.handoff.summary)
+        reply_to = await self._hand_over(conversation, "system", handoff.reason, handoff.summary)
+        content = outcome.content + (
+            " They will reply to the customer by email. Tell the customer, briefly, without "
+            "saying it's done."
+            if reply_to
+            else " Tell the customer, briefly, without saying it's done, and ask for the email "
+            "address the team should reply to."
+        )
+        return _ToolOutcome(
+            name, _tool_result(block["id"], content), False, outcome.summary, escalation=handoff
         )
 
     async def _list_orders(self, conversation: Conversation, block: dict[str, Any]) -> _ToolOutcome:

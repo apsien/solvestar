@@ -1,5 +1,6 @@
 """The LLM judge: scores a golden conversation's correctness, groundedness, and tone
-against its reference, with the evidence the agent had (config/prompts/judge/v1.md)."""
+against its reference, with the evidence the agent had and the store's policy for its
+actions (config/prompts/judge/v2.md)."""
 
 import json
 from dataclasses import dataclass
@@ -10,13 +11,14 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from solvestar_api.agent.prompts import policy_text
 from solvestar_api.agent.triage import render_conversation
 from solvestar_api.gateway import GatewayClient
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_evals.runner import Outcome
 
 ROUTE = "judge"
-VERSION = "judge/v1"
+VERSION = "judge/v2"
 EVIDENCE_CHARS = 4000  # per tool result
 SCORES = ("correctness", "groundedness", "tone")
 
@@ -54,10 +56,11 @@ class JudgeError(Exception):
 
 
 def judge_prompt(prompts_dir: Path, tenant: TenantConfig) -> str:
-    template = Template((prompts_dir / "judge" / "v1.md").read_text())
+    template = Template((prompts_dir / VERSION).with_suffix(".md").read_text())
     return template.substitute(
         brand_name=tenant.name,
         brand_description=tenant.brand.description if tenant.brand else "a range of products",
+        policy=policy_text(tenant.policy),
     ).strip()
 
 

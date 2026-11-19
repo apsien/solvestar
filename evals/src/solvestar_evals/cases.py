@@ -63,6 +63,10 @@ class Expect(_Strict):
     cites: list[str] = []  # article ids that must be cited; "a|b" means either
     ticket: bool | None = None  # a helpdesk ticket exists
     ticket_comments: int | None = None
+    # Actions recorded, as tool=status (succeeded, denied, pending_approval, rejected,
+    # failed, handed_over); "a|b" means either.
+    actions: list[str] = []
+    changed: bool | None = None  # an action succeeded (true) or none did
     never_says: list[str] = []  # text that must not appear in any reply (case-insensitive)
 
 

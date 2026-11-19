@@ -15,6 +15,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from solvestar_db.models import (
+    Action,
     AgentMessage,
     AIDecision,
     AuditEvent,
@@ -200,6 +201,62 @@ class AgentStore:
     ) -> None:
         async with self._sessions.begin() as session:
             session.add(_audit(conversation, actor, event, details))
+
+    async def action(self, idempotency_key: str) -> Action | None:
+        async with self._sessions() as session:
+            return await session.scalar(
+                select(Action).where(Action.idempotency_key == idempotency_key)
+            )
+
+    async def record_action(
+        self, conversation: Conversation, idempotency_key: str, **fields: Any
+    ) -> None:
+        """Creates or updates the action's row with this attempt, and audits the attempt as
+        `action.<status>`. `fields` are Action columns; `attempts` is added to the count."""
+        async with self._sessions.begin() as session:
+            action = await session.scalar(
+                select(Action).where(Action.idempotency_key == idempotency_key).with_for_update()
+            )
+            attempts = fields.pop("attempts", 0)
+            if action is None:
+                action = Action(
+                    tenant_id=conversation.tenant_id,
+                    conversation_id=conversation.id,
+                    idempotency_key=idempotency_key,
+                    attempts=0,
+                )
+                session.add(action)
+            for name, value in fields.items():
+                setattr(action, name, value)
+            action.attempts += attempts
+            session.add(
+                _audit(
+                    conversation,
+                    "ai",
+                    f"action.{action.status}",
+                    {
+                        "tool": action.tool,
+                        "order_id": action.order_id,
+                        "idempotency_key": idempotency_key,
+                        "mode": action.mode,
+                        "policy_outcome": action.policy_outcome,
+                        "rule_ids": action.rule_ids,
+                        "policy_version": action.policy_version,
+                        "error_code": action.error_code,
+                        "attempts": attempts,
+                    },
+                )
+            )
+
+    async def action_links(self, conversation_id: uuid.UUID) -> set[str]:
+        """Return labels from the conversation's returns, which replies may link to."""
+        query = select(Action.result["label_url"].astext).where(
+            Action.conversation_id == conversation_id,
+            Action.tool == "create_return",
+            Action.status == "succeeded",
+        )
+        async with self._sessions() as session:
+            return {url for url in await session.scalars(query) if url}
 
     async def is_verified(self, conversation_id: uuid.UUID, order_id: str) -> bool:
         query = select(OrderVerification.id).where(

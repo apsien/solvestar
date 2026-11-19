@@ -373,6 +373,8 @@ sequenceDiagram
 
 Other policy outcomes: **allow** executes immediately through the adapter (with idempotency key and audit) and the agent confirms in the same turn; **deny** returns the rule's reason to the model, which explains it and may escalate (F4). In `shadow` or `dry_run` mode the executor records the action instead of calling the adapter (F8).
 
+**As built in 2.3, until the approval workflow (2.4):** `require_approval`, and an allowed action in `dry_run`, record the action (`pending_approval` or `handed_over`) and hand the conversation to the support team with a helpdesk ticket whose summary names the change, its arguments, and the policy rules; the team makes or declines the change and replies by email. Each change needs account-level verification, so the order-level verification above is followed by a one-time code.
+
 ### F6. Email conversation
 
 Phase 3, pattern A (the support address routes to SolveStar). The same agent pipeline runs inside a durable workflow, non-streaming.

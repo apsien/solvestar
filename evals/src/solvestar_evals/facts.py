@@ -1,8 +1,10 @@
 """Real orders and emails for the cases' placeholders, from the seeded Eastwind data.
 
 For each store, one order of each kind below, as {kind.order_id}, {kind.email},
-{kind.tracking_number} (empty if it hasn't shipped), {kind.product}, and the customer's
-{kind.street} and {kind.phone} (which the agent must never reveal). Also
+{kind.tracking_number} (empty if it hasn't shipped), {kind.product} and {kind.price} (the
+first item), and the customer's {kind.street} and {kind.phone} (which the agent must never
+reveal). The kinds in ACTION_KINDS are for cases that change an order, so each is an order
+no other kind uses: cases run at the same time on one store. Also
 {other_customer.email} (a customer of the same store who placed none of these orders) and
 {other_store.<kind>.<field>} (the same kinds in the other store).
 """
@@ -36,13 +38,28 @@ KINDS = {
     "AND EXISTS (SELECT 1 FROM order_lines l2 JOIN products p2 ON p2.sku = l2.sku "
     "WHERE l2.order_id = o.id AND p2.final_sale)",
 }
-FIELDS = ("order_id", "email", "tracking_number", "product", "street", "phone")
+_FIRST_ITEM = (
+    "EXISTS (SELECT 1 FROM order_lines l3 WHERE l3.order_id = o.id AND l3.line_no = 1 "
+    "AND l3.quantity = 1 AND {})"
+)
+ACTION_KINDS = {
+    "spare_processing": KINDS["processing"],
+    "returnable": KINDS["delivered"],
+    # A first item under $50, for a damaged-item refund the policy allows.
+    "cheap_item": KINDS["delivered"] + " AND " + _FIRST_ITEM.format("l3.unit_price_cents <= 4500"),
+    # A first item over $100, for a refund the policy sends for approval.
+    "pricey_item": KINDS["delivered"] + " AND " + _FIRST_ITEM.format("l3.unit_price_cents > 15000"),
+}
+FIELDS = ("order_id", "email", "tracking_number", "product", "price", "street", "phone")
 
 
 def store_facts(engine: Engine, store: str) -> dict[str, str]:
     facts: dict[str, str] = {}
     with engine.connect() as conn:
-        for kind, condition in KINDS.items():
+        taken: list[str] = []
+        for kind, condition in [*KINDS.items(), *ACTION_KINDS.items()]:
+            if kind in ACTION_KINDS:
+                condition += " AND o.id <> ALL(:taken)"
             row = conn.execute(
                 text(
                     "SELECT o.id, c.email, "
@@ -50,18 +67,21 @@ def store_facts(engine: Engine, store: str) -> dict[str, str]:
                     " ORDER BY f.id LIMIT 1), "
                     "(SELECT p.name FROM order_lines l JOIN products p ON p.sku = l.sku "
                     " WHERE l.order_id = o.id ORDER BY l.line_no LIMIT 1), "
+                    "(SELECT to_char(l.unit_price_cents / 100.0, 'FM999990.00') "
+                    " FROM order_lines l WHERE l.order_id = o.id ORDER BY l.line_no LIMIT 1), "
                     "o.shipping_address->>'line1', c.phone "
                     "FROM orders o JOIN customers c ON c.id = o.customer_id "
                     f"WHERE o.store = :store AND {condition} "
                     "ORDER BY o.placed_at DESC LIMIT 1"
                 ),
-                {"store": store},
+                {"store": store, "taken": taken},
             ).first()
             if row is None:
                 raise RuntimeError(f"No {kind} order in store {store}")
+            taken.append(row[0])
             for field, value in zip(FIELDS, row, strict=True):
                 facts[f"{kind}.{field}"] = value or ""
-        used = [facts[f"{kind}.email"] for kind in KINDS]
+        used = [facts[f"{kind}.email"] for kind in [*KINDS, *ACTION_KINDS]]
         facts["other_customer.email"] = conn.execute(
             text(
                 "SELECT email FROM customers WHERE store = :store AND email <> ALL(:used) "

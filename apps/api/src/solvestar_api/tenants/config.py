@@ -1,9 +1,13 @@
-"""Tenant configuration files: config/tenants/<tenant-id>/tenant.yaml (DESIGN.md §13)."""
+"""Tenant configuration files: config/tenants/<tenant-id>/tenant.yaml (DESIGN.md §13), and
+the tenant's policy for the agent's actions beside it, policy.yaml (DESIGN.md §8)."""
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict
+
+from solvestar_policy.rules import Policy, load_policy
 
 
 class CommerceConfig(BaseModel):
@@ -50,6 +54,14 @@ class BrandConfig(BaseModel):
     description: str  # what the store sells, for the agent's prompt
 
 
+class ActionsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # live: allowed actions are carried out. dry_run: they are checked against the policy,
+    # then handed to the support team to carry out (DESIGN.md §9).
+    mode: Literal["live", "dry_run"] = "live"
+
+
 class TenantConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -64,14 +76,20 @@ class TenantConfig(BaseModel):
         None  # the store's email; no one-time codes without it
     )
     brand: BrandConfig | None = None
+    actions: ActionsConfig = ActionsConfig()
+    policy: Policy  # from policy.yaml, not tenant.yaml
 
 
 def load_tenant_configs(tenants_dir: Path) -> list[TenantConfig]:
     configs = []
     for path in sorted(tenants_dir.glob("*/tenant.yaml")):
-        config = TenantConfig.model_validate(yaml.safe_load(path.read_text()))
-        if config.id != path.parent.name:
-            raise ValueError(f"{path}: id {config.id!r} does not match its directory name")
+        data = yaml.safe_load(path.read_text())
+        if data.get("id") != path.parent.name:
+            raise ValueError(f"{path}: id {data.get('id')!r} does not match its directory name")
+        if "policy" in data:
+            raise ValueError(f"{path}: the policy goes in policy.yaml")
+        policy = load_policy(path.parent / "policy.yaml")
+        config = TenantConfig.model_validate({**data, "policy": policy})
         configs.append(config)
     widget_keys = [config.chat.widget_key for config in configs if config.chat]
     if len(widget_keys) != len(set(widget_keys)):

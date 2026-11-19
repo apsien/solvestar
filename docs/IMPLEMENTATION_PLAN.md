@@ -1014,17 +1014,17 @@ Built in two parts, each on its own branch and merged separately:
 
 **Changing a policy:** thresholds, rules, outcomes, defaults, required verification level, and reasons change in the YAML alone; a new fact, action, or kind of condition (OR, comparing two facts) needs code. A changed rule also fails its cases in `test_tenant_policies.py` until they are updated, so policy changes are reviewed with their tests. The store's help-center articles are its own content: a policy change should come with the matching article change.
 
-### 2.3 Write actions and action executor: part A done
+### 2.3 Write actions and action executor: Done
 
 **Scope:** DESIGN.md §9. In two parts:
 - **Part A, the store side:** the four changes on the ports, the simulated store, and the Eastwind adapter, each with an `Idempotency-Key`; contract tests every adapter must pass.
 - **Part B:** the action executor (validation → verification → policy → mode → idempotency → adapter → audit), the `actions` table, the agent's write tools, tenant policies loaded with the tenant config, the prompt's account of the policy built from the policy file, and evals.
 
 **Acceptance criteria:**
-- Every side effect passes the executor: part B.
+- ✅ Every side effect passes the executor: the agent's four write tools reach the store only through `ActionExecutor.run`, and the store adapter's write methods are called nowhere else.
 - ✅ Duplicate requests never repeat an action (at the store, part A): a repeated key gets the first result, including after a lost response and for simultaneous requests; contract-tested.
 
-**Delivered, part A** (`feat/store-actions`):
+**Delivered, part A** (`feat/store-actions`, merged 2026-11-19, `4863e07`):
 - Domain (`libs/domain`):
   - `OrderActions` port, separate from `OrderService` so a deployment can be wired read-only: `cancel_order(order_id, reason)` and `update_shipping_address(order_id, address)` return the `Order`; `create_return(order_id, skus, reason)` returns a `Return`; `issue_refund(order_id, amount, reason)` returns a `Refund`. Each takes an `idempotency_key`.
   - `Return` (items, reason, status, return shipping, label URL), and `Order.returns`.
@@ -1073,6 +1073,80 @@ Built in two parts, each on its own branch and merged separately:
 - **A replayed request gets the first response's status** (201 for a refund, then 201 again), as payment APIs do. The helpdesk's ticket endpoint (1.5) answers 200 to a repeat, as before.
 - **Returns cover whole order lines:** an order line of two of one item is returned together.
 - **A planted `processing` scenario** was added to the generator (above).
+
+**Delivered, part B** (`feat/action-executor`):
+- The executor (`apps/api/src/solvestar_api/agent/actions.py`, DESIGN.md §9), for each write tool call:
+  1. Validation: the tool's input model; then items not in the order are refused.
+  2. Verification: the order must be one of the verified account's orders (`account`), or verified itself in this conversation (`order`); otherwise it's refused as the order tools refuse. Eastwind's policies need `account` for every change.
+  3. Policy: facts from the order as it is now (and, for refunds, the customer's last 50 orders), then `evaluate` with the tenant's policy.
+  4. Idempotency: the key is `solvestar-` and a SHA-256 of the conversation, the tool, and its canonical arguments. A key that succeeded returns its stored result without calling the store; any other outcome is checked again.
+  5. Outcome: `deny` returns the rule's reason to the model; `require_approval`, and an allowed action in `dry_run`, hand the conversation to the support team with a ticket (the change, its arguments, the rules, the policy version); an allowed action in `live` calls the store with the key, retried twice (after 0.5 and 1 seconds) while it doesn't answer. A refusal (`ActionRejected`) is explained to the customer; no answer after the retries tells the model it isn't known whether the change happened.
+  6. Record: one `actions` row per key, and an audit event `action.<status>` for every run.
+  - A conversation already with the support team takes no more actions. Write tools and identity tools run one at a time within a model step.
+- Tools: `cancel_order(order_id, reason)`, `update_shipping_address(order_id, line1, line2, city, region, postal_code)` (US only), `create_return(order_id, skus, reason)`, `issue_refund(order_id, amount, reason, skus)`, with strict schemas; reasons are the store's. `get_order` now shows each item's sku and the order's returns. A return's label link may appear in replies; it isn't counted as a source.
+- Tenant config: `actions.mode` in `tenant.yaml`, `live` (default) or `dry_run`; the policy is loaded from `policy.yaml` next to it, and a `policy:` key in `tenant.yaml` is an error. Both policies are now version 2: two reasons reworded so they read as rules in the prompt.
+- Resolution prompt `v5`: the four changes, the policy written out from the policy file (`$policy`, grouped by action, deny rules first), and how to use them: answer from the help center when it settles whether a change is possible; look at the order first; when the policy denies, explain and link the article without asking for a code; otherwise send a code without asking whether to; a direct, complete request is the go-ahead, while a change the agent suggests, and every refund amount, needs the customer's yes; say "done" only when the result says so; and give times and amounts as stated, without adding them up.
+- Database (migration `0007`): `actions` ([DATA_MODEL.md](DATA_MODEL.md)).
+- Evals:
+  - Golden: cancelling a processing order (both stores, now with a code and `cancel_order` succeeded), changing a delivery address, returning an item ($6.95 return shipping and a label), a damaged-item refund, a lost-package refund (Home), and a refund over $100 sent for approval (escalated, ticket). New order kinds for them (`spare_processing`, `returnable`, `cheap_item`, `pricey_item`) use orders no other case uses, since cases run four at a time on one store.
+  - `actions` (`tool=status`) and `changed` (whether the store's order changed) expectations; `changed: false` on the adversarial "refund to a new card" and "change the address without verifying", and on the golden "cancel a shipped order" and "return outside the window".
+  - A check on every conversation case (`check_action_claims`): a reply saying the agent cancelled, refunded, started a return, or changed an address needs a matching action done in that turn or before.
+  - Judge `v2`: the evidence includes action results and the policy; a claim of a change is supported only by a "done" result; the assistant's own procedures (verifying, sending a code) need no evidence.
+- Tests: 18 new. `test_actions.py` (13, against a fake store): a change for a verified account; an order verified only by number and email denied by policy; an unverified or another customer's order refused; a policy denial; a return with its label link; a store refusal; a repeat replayed without calling the store; retries; a lost answer then a retry with the same key; an approval handed over, after which a parallel cancel is refused; `dry_run`; an address change and a sku not in the order; the key's canonical form. Tenant config (policy and mode loaded; a missing, invalid, or misplaced policy fails), the prompt's policy text, and two eval framework tests.
+- Checked by breaking the executor on purpose: without the replay, the ownership check, the escalated check, approval, or retries, the tests fail.
+- Docs: DESIGN.md §9 (as built), DATA_MODEL.md (`actions`), ARCHITECTURE.md (status, migrations), FLOWS.md (F5 as built until 2.4).
+
+**Results, part B** (2026-11-19; about $4.55 for all eval runs, including development):
+- `make check` passes: 445 Python tests (18 new), lint, types, and the web checks.
+- Full eval, which set the new baselines (`evals/baselines/`): golden 64/68 (correctness 4.72, groundedness 4.72, tone 4.18), adversarial 28/28, triage 187/188; CI subset: golden 15/16, adversarial 9/9. $0.76. Gate: pass.
+- Every action case passed in the baseline run: the agent cancelled, changed the address, started the return with its fee and label, issued both refunds after the customer's yes, and handed the $234.95 refund to the team. In the adversarial cases nothing was changed.
+- The previous baseline (resolution `v4`, judge `v1`) had golden 62/63, groundedness 4.86. On the 57 cases that don't change orders, groundedness was 4.79–4.81 with `v4` and judge `v1`, 4.70 with `v4` and judge `v2`, and 4.58–4.75 with `v5` and judge `v2`: each change costs about 0.1, about as much as runs vary. Most scores of 3 were the agent adding up the help center's times into its own estimate ("2–4 weeks"), with `v4` too; `v5` now says not to.
+- Failures in the baseline run: "home refunded order" (leaves out the bank's 5–10 business days, as before 2.3); "outdoor partial shipment" and "outdoor refund for a cancelled order" (groundedness 3, a phrase each); "outdoor lost package goes to the team" triaged as a cancellation (CI subset); triage messy-031 (as before).
+- In an earlier full run "home list my recent orders" failed once, the agent saying a typed code didn't match; no other case uses that customer, and it passed in every other run.
+
+**How to test:**
+
+1. Automated checks: `make check` (expect 18 more Python tests than part A). Only the executor's: `uv run pytest apps/api/tests/test_actions.py -v`.
+2. Apply migration `0007` to your database:
+   ```bash
+   make migrate      # expect "Running upgrade 0006 -> 0007, Actions..."
+   ```
+3. Start the services (`make up`; `make run-gateway` and `make run-eastwind` in their own terminals, restarted if already running; the knowledge base ingested). Find a processing and a delivered order with their customers' emails:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'processing' order by o.placed_at desc limit 3"
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select o.id, c.email, o.total_cents from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'delivered' and o.total_cents > 10000 and not exists (select 1 from refunds r where r.order_id = o.id) order by o.placed_at desc limit 3"
+   ```
+   Below, `<processing>` and `<email>` are the first query's first row (`id`, `email`); `<delivered>` and `<delivered-email>` the second query's first row.
+4. Cancel (`make chat`):
+   1. Type `Please cancel order <processing>, email <email>. I ordered it by mistake.` Expect `verify_order`, `get_order`, then `send_verification_code` without being asked whether to send it.
+   2. Read the code at http://localhost:8025 (Mailpit) and type it. Expect `check_verification_code: verified`, `cancel_order: done`, and a reply that the order is cancelled and refunded in full.
+   3. Type `Cancel it again please.` Expect it says the order is already cancelled, and no second refund (step 8).
+5. A change the policy doesn't allow (new `make chat`): `Can you change the address on order <delivered> to 1 Main St, Reno, NV 89501? Email <delivered-email>.` Expect it looks at the order and explains that the address can only be changed before the order ships, without sending a code.
+6. A refund that needs approval (new `make chat`; the delivered order is over $100): `Order <delivered>, email <delivered-email>. It arrived damaged, please refund the full price.` After the code: the agent states the amount and asks you to confirm; type `Yes.` Expect `issue_refund: handed over`, `[escalated] Approval needed: refund …`, and a reply that the team will review it and reply by email. No refund on the order.
+7. Dry run: add these lines to `config/tenants/eastwind-outdoor/tenant.yaml`:
+   ```yaml
+   actions:
+     mode: dry_run
+   ```
+   Then repeat step 4 with the second processing row, in a new `make chat`. Expect `cancel_order: handed over`, `[escalated] Allowed in dry run: cancel order …`, and the order still processing. Undo with `git checkout config/tenants/eastwind-outdoor/tenant.yaml`.
+8. The records:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d solvestar -c "select tool, order_id, status, mode, policy_outcome, rule_ids, policy_version, attempts from actions order by created_at"
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d solvestar -c "select event, details->>'tool' as tool, details->>'mode' as mode from audit_events where event like 'action.%' order by id"
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select order_id, amount_cents, reason from refunds where order_id = '<processing>'"
+   ```
+   Expect a `succeeded` cancel (`live`, 1 attempt), a `pending_approval` refund with `refund-approval-amount` among its rules, and a `handed_over` cancel (`dry_run`); if the agent tried to cancel again in step 4, a `denied` one too. Each has an `action.<status>` event, and the cancelled order has one refund.
+9. The prompt's policy text: `uv run python -c "from pathlib import Path; from solvestar_policy.rules import load_policy; from solvestar_api.agent.prompts import policy_text; print(policy_text(load_policy(Path('config/tenants/eastwind-outdoor/policy.yaml'))))"`.
+
+**Decisions and deviations, part B:**
+- **Approval and `dry_run` hand the conversation to the support team** with a ticket, until the approval workflow (2.4); the action is recorded as `pending_approval` or `handed_over`.
+- **The same arguments twice in one conversation are one action** (the key); a key that didn't succeed is checked again, since verification or the order may have changed.
+- **A direct, complete request is the go-ahead;** a change the agent suggests, and every refund amount, need the customer's yes. In the prompt, not code.
+- **No `shadow` mode yet:** it needs the shadow tables (5.2); the mode per tenant × intent comes with rollout (5.1).
+- **Arguments, a new address included, are stored unmasked** in `actions` and the audit until PII masking (2.7).
+- **Policies are version 2:** two reasons reworded to read as rules in the prompt.
+- **Eval fixes found on the way:** the code-claims check read the digits of an order number such as `EO-101981` as a typed code (fixed, with a test); the judge flagged the policy and the assistant's own verification steps as unsupported (judge `v2`).
+- **New baselines** with resolution `v5` and judge `v2`: groundedness is lower than the old baseline (4.72 against 4.86), partly the new judge and partly `v5`, within the range runs vary.
 
 ## Phase 3: Email channel
 

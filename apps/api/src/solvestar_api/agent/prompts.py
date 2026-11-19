@@ -5,6 +5,10 @@ a rendered prompt changes only with a new prompt version or tenant configuration
 stays in the prompt cache. To change a prompt, add a new version file and point
 PROMPT_VERSIONS at it; every ai_decisions row records the version its call used.
 
+$policy is the tenant's policy for the agent's actions, written out from its policy file
+(policy_text), so the prompt can't describe a different policy from the one the action
+executor enforces.
+
 An override file replaces a prompt's version for one run (settings `prompt_overrides`), so
 the evals can try a candidate prompt before it becomes a version; its version is recorded
 as `<name>/<file name>`.
@@ -15,8 +19,16 @@ from pathlib import Path
 from string import Template
 
 from solvestar_api.tenants.config import TenantConfig
+from solvestar_policy.facts import ACTIONS
+from solvestar_policy.rules import Policy
 
-PROMPT_VERSIONS = {"triage": "v1", "resolution": "v4", "handoff_summary": "v1"}
+PROMPT_VERSIONS = {"triage": "v1", "resolution": "v5", "handoff_summary": "v1"}
+ACTION_TITLES = {
+    "cancel_order": "Cancelling an order (`cancel_order`)",
+    "update_shipping_address": "Changing the shipping address (`update_shipping_address`)",
+    "create_return": "Starting a return (`create_return`)",
+    "issue_refund": "Issuing a refund (`issue_refund`)",
+}
 
 
 @dataclass(frozen=True)
@@ -37,5 +49,23 @@ def load_prompt(
     text = template.substitute(
         brand_name=tenant.name,
         brand_description=tenant.brand.description if tenant.brand else "a range of products",
+        policy=policy_text(tenant.policy),
     )
     return Prompt(version=f"{name}/{version}", text=text.strip())
+
+
+def policy_text(policy: Policy) -> str:
+    """Each action's rules as the store states them: what isn't allowed, then what the
+    support team reviews first. An action the policy denies by default isn't available."""
+    sections = []
+    for action in ACTIONS:
+        title = ACTION_TITLES[action]
+        if policy.defaults[action] == "deny":
+            sections.append(f"{title}: not available.")
+            continue
+        rules = sorted(
+            (rule for rule in policy.rules if rule.action == action),
+            key=lambda rule: rule.outcome != "deny",
+        )
+        sections.append("\n".join([f"{title}:", *(f"- {rule.reason}" for rule in rules)]))
+    return "\n\n".join(sections)

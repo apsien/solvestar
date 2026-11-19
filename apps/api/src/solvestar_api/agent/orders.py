@@ -16,6 +16,7 @@ from solvestar_domain.ports import (
     CustomerService,
     HelpdeskService,
     NotificationService,
+    OrderActions,
     OrderService,
 )
 
@@ -27,6 +28,7 @@ ORDER_VERIFICATION_WINDOW = timedelta(hours=24)
 TRACKING_EVENTS_SHOWN = 5
 RECENT_ORDERS = 10  # listed by list_recent_orders
 
+ORDER_SYSTEM_DOWN = "The order system is unavailable right now. Try again shortly."
 NOT_VERIFIED = (
     "Not allowed: this order is not verified in this conversation. Ask the customer for the "
     "order number and the email address used for the order, then call verify_order."
@@ -41,6 +43,8 @@ class Systems(Protocol):
     """The tenant's own systems, reached through adapters (ADR-008)."""
 
     def commerce(self, tenant_id: str) -> Commerce: ...
+
+    def order_actions(self, tenant_id: str) -> OrderActions: ...
 
     def helpdesk(self, tenant_id: str) -> HelpdeskService | None: ...
 
@@ -65,6 +69,7 @@ def order_view(order: Order, now: datetime) -> dict[str, Any]:
         "cancelled_at": _day(order.cancelled_at),
         "items": [
             {
+                "sku": line.sku,
                 "name": line.product_name,
                 "quantity": line.quantity,
                 "unit_price": _money(line.unit_price),
@@ -97,6 +102,16 @@ def order_view(order: Order, now: datetime) -> dict[str, Any]:
                 "date": _day(refund.created_at),
             }
             for refund in order.refunds
+        ],
+        "returns": [
+            {
+                "items": _item_names(order, ret.skus),
+                "reason": ret.reason,
+                "status": ret.status.value,
+                "return_shipping": _money(ret.return_shipping),
+                "started_on": _day(ret.created_at),
+            }
+            for ret in order.returns
         ],
     }
 

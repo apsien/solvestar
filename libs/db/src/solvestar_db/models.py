@@ -165,6 +165,37 @@ class Verification(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class Action(Base):
+    """A change to the tenant's systems the agent asked for, one row per idempotency key
+    (DESIGN.md §9): the latest attempt's policy decision, mode, and outcome. Every attempt
+    also writes an audit event. Arguments are stored as given until PII masking (2.7).
+    """
+
+    __tablename__ = "actions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = _tenant_fk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
+    tool: Mapped[str]
+    order_id: Mapped[str]
+    args: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    idempotency_key: Mapped[str] = mapped_column(unique=True)
+    # succeeded, denied, pending_approval, rejected (by the system), failed (no answer, so
+    # the outcome is unknown), handed_over (dry run)
+    status: Mapped[str]
+    mode: Mapped[str]  # live, dry_run
+    policy_outcome: Mapped[str | None]  # allow, require_approval, deny; None if not reached
+    rule_ids: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
+    policy_version: Mapped[int | None]
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB)  # what the system returned
+    error_code: Mapped[str | None]  # the system's refusal code, or why it wasn't attempted
+    attempts: Mapped[int] = mapped_column(server_default="0")  # calls to the system
+    created_at: Mapped[datetime] = _created_at()
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class AgentMessage(Base):
     """The resolution model's transcript, one row per model turn (DESIGN.md §5.2).
 

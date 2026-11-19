@@ -2,7 +2,7 @@
 # help-center articles: return policy, change or cancel an order, damaged or defective items,
 # delayed or lost packages, final sale items. Any deny wins, then any require_approval, then
 # the default. Change the version with every change; decisions record it.
-version: 1
+version: 2
 
 rules:
   # Verification (DESIGN.md §14.2): account actions need a verified account.
@@ -70,7 +70,7 @@ rules:
     action: issue_refund
     when: { claimed_reason: { not_in: [damaged, defective, wrong_item, lost] } }
     outcome: deny
-    reason: Refunds for other reasons are issued after the return arrives and is inspected.
+    reason: Refunds are issued directly only for lost packages and damaged, defective, or wrong items; other refunds are issued after the return arrives and is inspected.
 
   - id: refund-cancelled-order
     action: issue_refund
@@ -82,7 +82,7 @@ rules:
     action: issue_refund
     when: { amount_exceeds_refundable: { eq: true } }
     outcome: deny
-    reason: The refund is more than what's left to refund on this order.
+    reason: A refund can't be more than what's left to refund on the order.
 
   - id: refund-lost-not-lost
     action: issue_refund

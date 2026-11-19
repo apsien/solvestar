@@ -14,5 +14,8 @@ chat:
   widget_key: wk_TnowuC4p9R2f1Q1wvtt4SBTj
   allowed_origins:
     - http://localhost:3000
+notifications:
+  adapter: eastwind
+  store: home
 brand:
   description: "home goods: bedding, bath, cookware, kitchen, lighting, rugs, furniture, and decor"

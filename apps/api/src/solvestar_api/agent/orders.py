@@ -1,5 +1,5 @@
 """Order tools' view of the customer's systems: verification, and the order data the
-model is shown (DESIGN.md §5.3, §14.2).
+model is shown (DESIGN.md §5.3, §14.2), including the account's order list.
 
 Tool results are minimal: what an order-status conversation needs, and nothing that
 identifies or locates the customer (no name, email, phone, or street address). Both views
@@ -12,7 +12,12 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from solvestar_domain.models import Money, Order
-from solvestar_domain.ports import CustomerService, HelpdeskService, OrderService
+from solvestar_domain.ports import (
+    CustomerService,
+    HelpdeskService,
+    NotificationService,
+    OrderService,
+)
 
 MAX_VERIFICATION_FAILURES = 3  # per conversation; then the conversation goes to a person
 # Per order, across conversations and customers, within the window: limits guessing an
@@ -20,6 +25,7 @@ MAX_VERIFICATION_FAILURES = 3  # per conversation; then the conversation goes to
 MAX_ORDER_VERIFICATION_FAILURES = 5
 ORDER_VERIFICATION_WINDOW = timedelta(hours=24)
 TRACKING_EVENTS_SHOWN = 5
+RECENT_ORDERS = 10  # listed by list_recent_orders
 
 NOT_VERIFIED = (
     "Not allowed: this order is not verified in this conversation. Ask the customer for the "
@@ -37,6 +43,8 @@ class Systems(Protocol):
     def commerce(self, tenant_id: str) -> Commerce: ...
 
     def helpdesk(self, tenant_id: str) -> HelpdeskService | None: ...
+
+    def notifications(self, tenant_id: str) -> NotificationService | None: ...
 
 
 def normalize_order_id(order_id: str) -> str:
@@ -126,6 +134,22 @@ def tracking_view(order: Order, now: datetime) -> dict[str, Any]:
         "checked_on": now.date().isoformat(),
         "shipments": shipments,
         "items_not_yet_shipped": _unshipped(order),
+    }
+
+
+def recent_orders_view(orders: list[Order], now: datetime) -> dict[str, Any]:
+    return {
+        "checked_on": now.date().isoformat(),
+        "orders": [
+            {
+                "order_id": order.id,
+                "placed_at": _day(order.placed_at),
+                "status": order.status.value,
+                "items": [line.product_name for line in order.lines],
+                "total": _money(order.total),
+            }
+            for order in orders
+        ],
     }
 
 

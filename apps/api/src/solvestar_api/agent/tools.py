@@ -2,9 +2,9 @@
 
 Schemas are `strict`, so the model's arguments always match them; inputs are validated
 again in code before a tool runs, and invalid input goes back to the model as an error.
-Order tools need the order verified in the conversation first, which is checked in code,
-not left to the model. Account-level tools and write actions (returns, refunds,
-cancellations) arrive in Phase 2.
+Order tools need the order verified in the conversation first, or the customer's account;
+list_recent_orders needs the account verified. Both are checked in code, not left to the
+model. Write actions (returns, refunds, cancellations) arrive in item 2.3.
 """
 
 import json
@@ -37,11 +37,26 @@ class OrderInput(_Input):
     order_id: str = Field(min_length=1, max_length=40)
 
 
+class SendCodeInput(_Input):
+    email: str = Field(min_length=3, max_length=254)
+
+
+class CheckCodeInput(_Input):
+    code: str = Field(min_length=1, max_length=20)
+
+
+class ListOrdersInput(_Input):
+    pass
+
+
 INPUTS: dict[str, type[_Input]] = {
+    "check_verification_code": CheckCodeInput,
     "escalate_to_human": EscalateInput,
     "get_order": OrderInput,
     "get_shipment_tracking": OrderInput,
+    "list_recent_orders": ListOrdersInput,
     "search_knowledge_base": SearchInput,
+    "send_verification_code": SendCodeInput,
     "verify_order": VerifyOrderInput,
 }
 
@@ -49,6 +64,23 @@ _ORDER_ID = {"type": "string", "description": "The order number, e.g. EO-101734.
 
 # Sorted by name and never changed within a conversation, so the cached prompt prefix holds.
 DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "check_verification_code",
+        "description": (
+            "Check the one-time code the customer received from send_verification_code. If "
+            "it matches, the customer's account is verified for this conversation. The code "
+            "must come from the customer's message."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "The 6-digit code, e.g. 123456."}
+            },
+            "required": ["code"],
+            "additionalProperties": False,
+        },
+    },
     {
         "name": "escalate_to_human",
         "description": (
@@ -80,7 +112,8 @@ DEFINITIONS: list[dict[str, Any]] = [
         "name": "get_order",
         "description": (
             "An order's status, items, total, shipments, and refunds. Only for an order "
-            "verified in this conversation with verify_order."
+            "verified in this conversation with verify_order, or an order of the customer's "
+            "verified account."
         ),
         "strict": True,
         "input_schema": {
@@ -95,13 +128,28 @@ DEFINITIONS: list[dict[str, Any]] = [
         "description": (
             "Carrier, tracking number, estimated delivery, and recent tracking events for an "
             "order's shipments, with the days since the last tracking update. Only for an "
-            "order verified in this conversation with verify_order."
+            "order verified in this conversation with verify_order, or an order of the "
+            "customer's verified account."
         ),
         "strict": True,
         "input_schema": {
             "type": "object",
             "properties": {"order_id": _ORDER_ID},
             "required": ["order_id"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "list_recent_orders",
+        "description": (
+            "The customer's most recent orders: order number, date, status, items, and "
+            "total. Only once the customer's account is verified with a one-time code."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
             "additionalProperties": False,
         },
     },
@@ -125,6 +173,27 @@ DEFINITIONS: list[dict[str, Any]] = [
                 }
             },
             "required": ["query"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "send_verification_code",
+        "description": (
+            "Email a 6-digit one-time code to verify the customer's account, which "
+            "list_recent_orders needs. The code goes to the email address given, only if it "
+            "is on an account; the result is the same either way. The email address must "
+            "come from the customer."
+        ),
+        "strict": True,
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "email": {
+                    "type": "string",
+                    "description": "The email address the customer gave for their account.",
+                }
+            },
+            "required": ["email"],
             "additionalProperties": False,
         },
     },

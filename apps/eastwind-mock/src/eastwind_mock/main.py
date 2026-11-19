@@ -7,6 +7,7 @@ adapter's job, as it would be with a real customer system.
 
 import asyncio
 import random
+import smtplib
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Engine, create_engine, func, select
 
 from eastwind_mock import schema
+from eastwind_mock.mail import Mailer, verification_email
 from eastwind_mock.settings import Settings
 
 Json = dict[str, Any]
@@ -39,10 +41,18 @@ class NewComment(BaseModel):
     body: str = Field(min_length=1)
 
 
+class VerificationCode(BaseModel):
+    customer_id: str = Field(min_length=1)
+    code: str = Field(pattern=r"^\d{6}$")
+    expires_at: datetime
+
+
 def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = engine or create_engine(settings.database_url, pool_pre_ping=True)
     app = FastAPI(title="Eastwind Commerce API (mock)")
+    mailer = Mailer(settings.smtp_host, settings.smtp_port)
+    app.state.mailer = mailer  # its `sent` list, for evals and tests
 
     @app.middleware("http")
     async def inject_faults(
@@ -169,6 +179,31 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
                 )
             )
             return _ticket(conn, store, ticket_id)
+
+    @app.post("/stores/{store}/notifications/verification-code", status_code=202)
+    def send_verification_code(store: str, request: VerificationCode) -> Json:
+        """Emails a one-time code to the customer's address on file, with the store's
+        template. 404 if the customer isn't this store's; 502 if the email can't be sent."""
+        query = select(schema.customers).where(
+            schema.customers.c.store == store, schema.customers.c.id == request.customer_id
+        )
+        with engine.connect() as conn:
+            row = conn.execute(query).mappings().first()
+        if row is None:
+            raise HTTPException(404, "customer not found")
+        message = verification_email(
+            store,
+            row["email"],
+            row["first_name"],
+            request.code,
+            request.expires_at,
+            datetime.now(UTC),
+        )
+        try:
+            mailer.send(message)
+        except (OSError, smtplib.SMTPException) as exc:
+            raise HTTPException(502, "email could not be sent") from exc
+        return {"status": "sent"}
 
     @app.get("/stores/{store}/helpdesk/tickets/{ticket_id}")
     def get_ticket(store: str, ticket_id: int) -> Json:

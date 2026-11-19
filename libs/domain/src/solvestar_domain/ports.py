@@ -5,6 +5,7 @@ Lookups return None when the record does not exist; adapters raise UpstreamError
 the customer system cannot answer.
 """
 
+from datetime import datetime
 from typing import Protocol
 
 from solvestar_domain.models import Article, Customer, Order, Product
@@ -50,3 +51,13 @@ class HelpdeskService(Protocol):
         ...
 
     async def add_comment(self, ticket_id: str, body: str, author: str) -> None: ...
+
+
+class NotificationService(Protocol):
+    """The customer's own messaging to its customers, such as its transactional email
+    service. SolveStar asks for a message to be delivered to a customer; the customer's
+    system picks the address on file, renders its own template, and sends it."""
+
+    async def send_verification_code(
+        self, customer_id: str, code: str, expires_at: datetime
+    ) -> None: ...

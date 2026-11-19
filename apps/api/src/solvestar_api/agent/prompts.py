@@ -16,7 +16,7 @@ from string import Template
 
 from solvestar_api.tenants.config import TenantConfig
 
-PROMPT_VERSIONS = {"triage": "v1", "resolution": "v3", "handoff_summary": "v1"}
+PROMPT_VERSIONS = {"triage": "v1", "resolution": "v4", "handoff_summary": "v1"}
 
 
 @dataclass(frozen=True)

@@ -13,12 +13,12 @@ Verification level is raised only when a request needs it:
 |---|---|---|
 | `none` | n/a | General knowledge-base answers |
 | `order` | Order number + email on the order (email channel: sender match + SPF/DKIM) | Order status and tracking |
-| `account` | `order` + one-time code sent to the email on file | Account actions |
-| `account` (embedded) | Signed identity token (JWT) from the brand's website for logged-in shoppers | Account actions without a code |
+| `account` | One-time code sent to an email address on file | Account actions |
 
 - Verification state is enforced by the **action executor and tools in code**, not by the model.
 - Attempts are rate-limited, locked out after repeated failures, and audited.
 - The demo includes an inbox page showing one-time codes sent to synthetic customers.
+- **Update (item 2.1):** the code can be requested with just an email address, without an order verified first, so a customer without an order number can still verify. The answer is the same whether or not the address is on an account, so it reveals nothing. Signing in from the brand's website (a signed identity token for logged-in shoppers) became a per-customer integration, chosen once a customer's sign-in system is known (DESIGN.md §14.2): not every store can sign tokens, and the method depends on how its site signs people in.
 
 ## Alternatives considered
 - **Always require login:** strongest, but blocks anonymous help and email support.
@@ -30,7 +30,7 @@ Verification level is raised only when a request needs it:
 - **+** Low friction for most requests; strong protection for risky ones.
 - **+** Enforcement in code resists prompt-injection attempts to skip verification.
 - **−** Email-based codes depend on the customer's email account security.
-- **−** Signed-token integration requires work from the customer's web team.
+- **−** Letting signed-in shoppers skip the code requires work from the customer's web team, different for each sign-in system.
 
 ## Revisit when
 - Customers require stronger factors (passkeys, SMS, authenticator apps) or regulatory requirements change.

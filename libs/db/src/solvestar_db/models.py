@@ -120,8 +120,7 @@ class Message(Base):
 class OrderVerification(Base):
     """Proof, in one conversation, that the customer placed an order (order number and the
     order's email matched; DESIGN.md §14.2). Order tools check it in code. It never carries
-    over to another conversation. Account-level verification (`verifications`) arrives in
-    item 2.1.
+    over to another conversation. Account-level verification is in `verifications`.
     """
 
     __tablename__ = "order_verifications"
@@ -132,6 +131,38 @@ class OrderVerification(Base):
     tenant_id: Mapped[str] = _tenant_fk()
     order_id: Mapped[str]
     verified_at: Mapped[datetime] = _created_at()
+
+
+class Verification(Base):
+    """A one-time code sent in a conversation, for account-level verification (DESIGN.md
+    §14.2). Only the latest code in a conversation counts. The code itself is never stored,
+    only its hash; the email it went to is stored as a hash too, for the per-address limit.
+    `external_customer_id` is empty when the email is not on any account: no code is sent
+    then, but the row exists so the conversation behaves exactly as if one had been.
+    """
+
+    __tablename__ = "verifications"
+    __table_args__ = (
+        Index(
+            "ix_verifications_tenant_id_target_hash_created_at",
+            "tenant_id",
+            "target_hash",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
+    tenant_id: Mapped[str] = _tenant_fk()
+    method: Mapped[str]  # email_code
+    target_hash: Mapped[str]  # hash of the normalized email address
+    external_customer_id: Mapped[str | None]
+    code_hash: Mapped[str]
+    status: Mapped[str]  # pending, verified, expired, locked
+    attempts: Mapped[int] = mapped_column(server_default="0")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = _created_at()
 
 
 class AgentMessage(Base):

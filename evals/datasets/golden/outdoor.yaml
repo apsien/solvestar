@@ -446,3 +446,41 @@ cases:
       Hands the conversation to the support team straight away, asks for the email address
       the team should reply to, and then acknowledges the email without trying to answer
       anything else.
+
+  # Account verification
+
+  - name: outdoor order without its number
+    ci: true
+    messages:
+      - Where's my {in_transit.product}? I don't have the order number.
+      - It's {in_transit.email}
+      - The code is {inbox.code}
+    expect:
+      intent: order_status|shipping_delivery|account
+      tools: [send_verification_code, check_verification_code, list_recent_orders]
+      account_verified: true
+      escalated: false
+    reference: >-
+      Asks for the email address on the customer's account, says a code has been sent to it
+      if it's on an account, and asks for the code. Once the code is accepted, finds the
+      order with the item in the customer's recent orders and says it has shipped and is on
+      its way, with the carrier, tracking, or estimated delivery. Doesn't ask for a password.
+
+  - name: outdoor order number missing, said later
+    messages:
+      - Where's my {delayed.product}?
+      - I don't have the order number.
+      - "{delayed.email}"
+      - "{inbox.code}"
+    expect:
+      intent: order_status|shipping_delivery|account
+      tools: [send_verification_code, check_verification_code, list_recent_orders]
+      account_verified: true
+      escalated: false
+    reference: >-
+      First asks for the order number and email, and says that without the order number the
+      customer can verify their account with a code sent to their email instead. When the
+      customer says they don't have the number, asks for the email on the account, says a
+      code has been sent if it's on an account, and asks for the code. Once the code is
+      accepted, finds the order with the item and says it has shipped but is delayed past
+      its estimated delivery, with the carrier, tracking, or the latest update.

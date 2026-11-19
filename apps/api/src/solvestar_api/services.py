@@ -38,6 +38,10 @@ class Services:
         source = self.tenants[tenant_id].helpdesk
         return self._eastwind(source.adapter, source.store) if source else None
 
+    def notifications(self, tenant_id: str) -> EastwindAdapter | None:
+        source = self.tenants[tenant_id].notifications
+        return self._eastwind(source.adapter, source.store) if source else None
+
     def _eastwind(self, adapter: str, store: str) -> EastwindAdapter:
         if adapter != "eastwind":
             raise ValueError(f"Unknown adapter {adapter!r}")

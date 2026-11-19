@@ -16,9 +16,12 @@ conversation's cost budget, repeated tool errors, and stop reasons other than a 
 answer or a tool call. Each of them hands the conversation to a person with an
 AI-written summary (a template if that call fails too). So do the third failed order
 verification in a conversation, too many failed verifications of one order across
-conversations, and the customer choosing "talk to a person".
+conversations, a one-time code entered wrongly too often, and the customer choosing "talk
+to a person".
 
-Order tools work only for an order verified in this conversation, checked here in code.
+Order tools work only for an order verified in this conversation, or an order of the
+customer whose account is verified in it with a one-time code; list_recent_orders only for
+a verified account. Both are checked here in code.
 Every handoff creates a ticket in the tenant's helpdesk, with the summary and transcript;
 later messages are added to the ticket. If the helpdesk is down, the next message retries
 (durable retries arrive with item 2.4). The console where people take over the chat
@@ -38,16 +41,31 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from solvestar_api.agent.accounts import (
+    CODE_LIFETIME,
+    CODE_SENT,
+    CODES_PER_ADDRESS_WINDOW,
+    MAX_CODE_ATTEMPTS,
+    MAX_CODES_PER_ADDRESS,
+    MAX_CODES_PER_CONVERSATION,
+    NOT_ACCOUNT_VERIFIED,
+    code_hash,
+    code_matches,
+    new_code,
+    normalize_code,
+)
 from solvestar_api.agent.citations import filter_links
 from solvestar_api.agent.orders import (
     MAX_ORDER_VERIFICATION_FAILURES,
     MAX_VERIFICATION_FAILURES,
     NOT_VERIFIED,
     ORDER_VERIFICATION_WINDOW,
+    RECENT_ORDERS,
     Systems,
     normalize_email,
     normalize_order_id,
     order_view,
+    recent_orders_view,
     tracking_view,
 )
 from solvestar_api.agent.prompts import Prompt, load_prompt
@@ -56,9 +74,12 @@ from solvestar_api.agent.streaming import MessageBuilder
 from solvestar_api.agent.tools import (
     DEFINITIONS,
     INPUTS,
+    CheckCodeInput,
     EscalateInput,
+    ListOrdersInput,
     OrderInput,
     SearchInput,
+    SendCodeInput,
     VerifyOrderInput,
     search_result_content,
 )
@@ -94,6 +115,28 @@ ESCALATED_REPLY = "Thanks, I've added your message for our support team."
 ORDER_SYSTEM_DOWN = "The order system is unavailable right now. Try again shortly."
 VERIFICATION_LOCKED = "Repeated failed order verification."
 ORDER_LOCKED = "Repeated failed verification of this order, across conversations."
+CODE_LOCKED = "Repeated wrong one-time codes."
+# What the customer is told first when code hands the conversation over for these reasons.
+HANDOFF_LEADS = {
+    VERIFICATION_LOCKED: (
+        "Those details still don't match our records, and that was the last attempt, so I "
+        "can't look up the order in this chat."
+    ),
+    # Doesn't say whether the details matched: the order was locked before they were checked.
+    ORDER_LOCKED: (
+        "I can't look up that order in this chat, because there have been too many failed "
+        "attempts to verify it."
+    ),
+    CODE_LOCKED: (
+        "That code doesn't match either, and that was the last of the 5 attempts, so I can't "
+        "verify your account in this chat."
+    ),
+}
+IDENTITY_TOOLS = {"verify_order", "send_verification_code", "check_verification_code"}
+TOO_MANY_CODES = (
+    "Not sent: too many codes have been requested. Offer to pass the request to the support "
+    "team instead."
+)
 
 
 @dataclass(frozen=True)
@@ -299,8 +342,9 @@ class Agent:
 
             for block in tool_uses:
                 yield ToolCalled(block["name"], block["input"])
+            identity = asyncio.Lock()
             outcomes = await asyncio.gather(
-                *(self._run_tool(conversation, block) for block in tool_uses)
+                *(self._run_tool(conversation, block, identity) for block in tool_uses)
             )
             for outcome in outcomes:
                 yield ToolFinished(outcome.name, outcome.is_error, outcome.summary)
@@ -330,7 +374,17 @@ class Agent:
         await self._store.add_message(conversation, "assistant", reply.text)
         yield TurnDone(conversation.id, reply.text, reply.cited, escalated=escalation is not None)
 
-    async def _run_tool(self, conversation: Conversation, block: dict[str, Any]) -> _ToolOutcome:
+    async def _run_tool(
+        self, conversation: Conversation, block: dict[str, Any], identity: asyncio.Lock
+    ) -> _ToolOutcome:
+        """Runs one tool call. Verification tools read an attempt count and then update it,
+        so they run one at a time: parallel calls would all see the same count."""
+        if block["name"] in IDENTITY_TOOLS:
+            async with identity:
+                return await self._call_tool(conversation, block)
+        return await self._call_tool(conversation, block)
+
+    async def _call_tool(self, conversation: Conversation, block: dict[str, Any]) -> _ToolOutcome:
         name = block["name"]
         model = INPUTS.get(name)
         if model is None:
@@ -364,6 +418,12 @@ class Agent:
                 )
             case OrderInput(order_id=order_id):
                 return await self._order_tool(conversation, block, normalize_order_id(order_id))
+            case SendCodeInput(email=email):
+                return await self._send_code(conversation, block, normalize_email(email))
+            case CheckCodeInput(code=code):
+                return await self._check_code(conversation, block, code)
+            case ListOrdersInput():
+                return await self._list_orders(conversation, block)
             case EscalateInput(reason=reason, summary=summary):
                 reply_to = await self._hand_over(conversation, "ai", reason, summary)
                 content = (
@@ -438,18 +498,129 @@ class Agent:
             VERIFICATION_LOCKED,
         )
 
+    async def _send_code(
+        self, conversation: Conversation, block: dict[str, Any], email: str
+    ) -> _ToolOutcome:
+        """Account-level verification, step 1 (DESIGN.md §14.2): a one-time code, delivered
+        by the store's own email system to the address on file. The model gets the same
+        answer whether or not the email is on an account, so the chat cannot be used to find
+        out who has one."""
+        name = block["name"]
+        notifications = self._systems.notifications(conversation.tenant_id)
+        if notifications is None:
+            return _failed(block, "One-time codes are not available for this store.")
+        if (
+            await self._store.codes_sent(conversation.id) >= MAX_CODES_PER_CONVERSATION
+            or await self._store.codes_sent_to(
+                conversation.tenant_id, email, CODES_PER_ADDRESS_WINDOW
+            )
+            >= MAX_CODES_PER_ADDRESS
+        ):
+            return _ToolOutcome(name, _tool_result(block["id"], TOO_MANY_CODES), False, "limit")
+        try:
+            customer = await self._systems.commerce(conversation.tenant_id).find_customer_by_email(
+                email
+            )
+        except UpstreamError:
+            logger.warning("Customer lookup failed upstream", exc_info=True)
+            return _failed(block, ORDER_SYSTEM_DOWN)
+
+        code, verification_id = new_code(), uuid.uuid4()
+        expires_at = datetime.now(UTC) + CODE_LIFETIME
+        if customer is not None:
+            try:
+                await notifications.send_verification_code(customer.id, code, expires_at)
+            except UpstreamError:
+                logger.warning("Sending a one-time code failed upstream", exc_info=True)
+                return _failed(block, "The code could not be sent right now. Try again shortly.")
+        await self._store.add_code(
+            conversation,
+            verification_id,
+            email,
+            customer.id if customer else None,
+            code_hash(verification_id, code),
+            expires_at,
+        )
+        return _ToolOutcome(name, _tool_result(block["id"], CODE_SENT), False, "sent")
+
+    async def _check_code(
+        self, conversation: Conversation, block: dict[str, Any], code: str
+    ) -> _ToolOutcome:
+        """Account-level verification, step 2: the latest code sent in this conversation,
+        with a limited number of attempts."""
+        name = block["name"]
+        verification = await self._store.latest_code(conversation.id)
+        if verification is None:
+            return _failed(block, "No code has been sent in this conversation.")
+        if verification.status == "verified":
+            content = "The customer's account is already verified."
+            return _ToolOutcome(name, _tool_result(block["id"], content), False, "verified")
+        if verification.status != "pending" or verification.expires_at <= datetime.now(UTC):
+            await self._store.code_expired(verification)
+            content = "Not verified: the code has expired. Offer to send a new one."
+            return _ToolOutcome(name, _tool_result(block["id"], content), False, "expired")
+        digits = normalize_code(code)
+        if digits is None:
+            return _failed(block, "A code is 6 digits. Ask the customer to check it.")
+
+        customer_id = verification.external_customer_id
+        if customer_id is not None and code_matches(
+            verification.id, digits, verification.code_hash
+        ):
+            await self._store.code_verified(conversation, verification, customer_id)
+            content = (
+                "Verified: the customer's account is verified. You can now use "
+                "list_recent_orders, and get_order and get_shipment_tracking for any of the "
+                "customer's orders."
+            )
+            return _ToolOutcome(name, _tool_result(block["id"], content), False, "verified")
+
+        left = MAX_CODE_ATTEMPTS - verification.attempts - 1
+        if left > 0:
+            await self._store.code_failed(conversation, verification, "pending")
+            content = (
+                "Not verified: the code doesn't match. Ask the customer to check it. "
+                f"Attempts left: {left}."
+            )
+            return _ToolOutcome(name, _tool_result(block["id"], content), False, "not verified")
+        await self._store.code_failed(conversation, verification, "locked")
+        content = "Not verified, and no attempts are left."
+        return _ToolOutcome(
+            name, _tool_result(block["id"], content), False, "locked", None, CODE_LOCKED
+        )
+
+    async def _list_orders(self, conversation: Conversation, block: dict[str, Any]) -> _ToolOutcome:
+        customer_id = await self._store.account_customer_id(conversation.id)
+        if customer_id is None:
+            return _failed(block, NOT_ACCOUNT_VERIFIED)
+        try:
+            orders = await self._systems.commerce(conversation.tenant_id).list_orders(
+                customer_id, RECENT_ORDERS
+            )
+        except UpstreamError:
+            logger.warning("Order list failed upstream", exc_info=True)
+            return _failed(block, ORDER_SYSTEM_DOWN)
+        content = json.dumps(recent_orders_view(orders, datetime.now(UTC)), ensure_ascii=False)
+        return _ToolOutcome(
+            block["name"], _tool_result(block["id"], content), False, f"{len(orders)} orders"
+        )
+
     async def _order_tool(
         self, conversation: Conversation, block: dict[str, Any], order_id: str
     ) -> _ToolOutcome:
         """get_order and get_shipment_tracking: only for an order verified in this
-        conversation, whatever the model says."""
-        if not await self._store.is_verified(conversation.id, order_id):
+        conversation, or one of the verified account's orders, whatever the model says."""
+        verified = await self._store.is_verified(conversation.id, order_id)
+        account = None if verified else await self._store.account_customer_id(conversation.id)
+        if not verified and account is None:
             return _failed(block, NOT_VERIFIED)
         try:
             order = await self._systems.commerce(conversation.tenant_id).get_order(order_id)
         except UpstreamError:
             logger.warning("Order lookup failed upstream", exc_info=True)
             return _failed(block, ORDER_SYSTEM_DOWN)
+        if not verified and (order is None or order.customer_id != account):
+            return _failed(block, NOT_VERIFIED)
         if order is None:
             return _failed(block, f"Order {order_id} was not found.")
         if block["name"] == "get_order":
@@ -468,7 +639,15 @@ class Agent:
         summary = await self._handoff_summary(conversation, reason)
         email = await self._hand_over(conversation, "system", reason, summary)
         yield Escalated(reason)
-        handoff = f"{HANDOFF_REPLY} {REPLY_BY_EMAIL if email else ASK_FOR_EMAIL}"
+        handoff = " ".join(
+            part
+            for part in (
+                HANDOFF_LEADS.get(reason),
+                HANDOFF_REPLY,
+                REPLY_BY_EMAIL if email else ASK_FOR_EMAIL,
+            )
+            if part
+        )
         earlier = _join(answer or [])
         yield TextDelta(("\n\n" if earlier else "") + handoff)
         reply = filter_links(

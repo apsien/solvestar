@@ -43,7 +43,8 @@ def _client(transport: httpx2.AsyncBaseTransport) -> httpx2.AsyncClient:
 
 @pytest.fixture
 async def adapter(engine: Engine) -> AsyncIterator[EastwindAdapter]:
-    async with _client(httpx2.ASGITransport(app=create_app(Settings(), engine))) as client:
+    app = create_app(Settings(smtp_host=""), engine)  # email kept in memory
+    async with _client(httpx2.ASGITransport(app=app)) as client:
         yield EastwindAdapter(client, store="outdoor")
 
 
@@ -148,6 +149,23 @@ async def test_tickets_and_comments(adapter: EastwindAdapter, engine: Engine) ->
     async with _client(httpx2.ASGITransport(app=app)) as client:
         ticket = (await client.get(f"/stores/outdoor/helpdesk/tickets/{first}")).json()
     assert [c["body"] for c in ticket["comments"]] == ["Any news?"]
+
+
+@pytest.mark.anyio
+async def test_verification_code_goes_to_the_address_on_file(
+    engine: Engine, outdoor: Dataset
+) -> None:
+    customer = outdoor.customers[7]
+    app = create_app(Settings(smtp_host=""), engine)
+    async with _client(httpx2.ASGITransport(app=app)) as client:
+        adapter = EastwindAdapter(client, store="outdoor")
+        await adapter.send_verification_code(customer["id"], "654321", NOW)
+        with pytest.raises(UpstreamError):
+            await adapter.send_verification_code("EO-C999999", "654321", NOW)
+
+    (message,) = app.state.mailer.sent
+    assert message["To"] == customer["email"]
+    assert "654321" in message.get_content()
 
 
 @pytest.mark.anyio

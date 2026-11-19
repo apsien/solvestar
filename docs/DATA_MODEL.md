@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), and `0004_agent_messages` and `0005_order_verifications` (item 1.5). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), and `0006_verifications` (item 2.1). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -62,6 +62,7 @@ erDiagram
     conversations ||--o{ ai_decisions : "records"
     conversations ||--o{ agent_messages : "model transcript"
     conversations ||--o{ order_verifications : "proves orders"
+    conversations ||--o{ verifications : "one-time codes"
     ai_decisions |o--o| metering : "call_id"
 
     tenants {
@@ -109,6 +110,20 @@ erDiagram
         string tenant_id FK
         string order_id
         timestamptz verified_at
+    }
+    verifications {
+        uuid id PK
+        uuid conversation_id FK
+        string tenant_id FK
+        string method "email_code"
+        string target_hash
+        string external_customer_id "nullable"
+        string code_hash
+        string status
+        int attempts
+        timestamptz expires_at
+        timestamptz verified_at
+        timestamptz created_at
     }
     agent_messages {
         uuid id PK
@@ -202,7 +217,7 @@ A **pointer** to a customer in the tenant's own systems. No profile data (name, 
 | `tenant_id` | text, FK → `tenants.id`, indexed | |
 | `external_customer_id` | text | The customer's id in the tenant's system, e.g. `EO-C100189`. Unique per tenant |
 | `email_hash` | text, nullable, indexed | Hash of the normalized email, to find a returning customer without storing the address |
-| `verification_state` | text, default `none` | Highest verification level reached: `none`, `order`, `account` (DESIGN.md §14.2). A record only: tools check `order_verifications`, so proof never carries over to another conversation |
+| `verification_state` | text, default `none` | Highest verification level reached: `none`, `order`, `account` (DESIGN.md §14.2). A record only: tools check `order_verifications` and `verifications`, so proof never carries over to another conversation |
 | `created_at` | timestamptz | |
 
 Constraint: `uq_customers_ref_tenant_id_external_customer_id` (`tenant_id`, `external_customer_id`).
@@ -254,7 +269,27 @@ Proof, within one conversation, that the customer placed an order: the order num
 | `order_id` | text | The order's id in the tenant's system, e.g. `EO-101734` |
 | `verified_at` | timestamptz | |
 
-Constraint: `uq_order_verifications_conversation_id_order_id`. Failed attempts are not stored here; they are `verification.failed` audit events (order number only), and the third in a conversation hands it to the support team. Account-level verification (one-time codes, signed tokens) arrives with the `verifications` table in item 2.1.
+Constraint: `uq_order_verifications_conversation_id_order_id`. Failed attempts are not stored here; they are `verification.failed` audit events (order number only), and the third in a conversation hands it to the support team. Account-level verification is in `verifications`.
+
+#### `verifications`
+One-time codes for account-level verification, one row per code requested in a conversation (item 2.1, DESIGN.md §14.2). Only the latest code in a conversation counts; a verified one opens the customer's orders for that conversation, never another.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | Also salts the code's hash |
+| `conversation_id` | uuid, FK, indexed | |
+| `tenant_id` | text, FK, indexed | |
+| `method` | text | `email_code` |
+| `target_hash` | text | SHA-256 of the normalized email address the customer gave; counts codes per address for the hourly limit |
+| `external_customer_id` | text, nullable | The account the address belongs to. Empty when it is on no account: no code is sent, but the row exists so the conversation behaves the same either way |
+| `code_hash` | text | SHA-256 of the row id and the code; the code itself is never stored |
+| `status` | text | `pending`, `verified`, `expired`, `locked` (the fifth wrong code) |
+| `attempts` | int, default 0 | Codes checked against this row |
+| `expires_at` | timestamptz | 10 minutes after sending |
+| `verified_at` | timestamptz, nullable | |
+| `created_at` | timestamptz | |
+
+Index: `ix_verifications_tenant_id_target_hash_created_at`, for the per-address limit. Sends, wrong codes, and successes are audit events (`verification.code_sent`, `verification.code_failed`, `verification.code_verified`) with neither the code nor the address.
 
 #### `agent_messages`
 The resolution model's transcript (item 1.5): one row per model turn, as the Messages API `messages` list. `messages` holds what the customer saw; this holds what the model saw, including tool calls, tool results, and thinking blocks.
@@ -458,7 +493,6 @@ From DESIGN.md §12, with the implementation item that adds each. Columns are in
 
 ```mermaid
 erDiagram
-    conversations ||--o{ verifications : "attempts"
     conversations ||--o{ actions : "requests"
     actions ||--o| approvals : "may need"
     conversations ||--o{ feedback : "receives"
@@ -486,20 +520,11 @@ erDiagram
         string status
         string decided_by
     }
-    verifications {
-        uuid id PK
-        uuid conversation_id FK
-        string method "order, otp, jwt"
-        string status
-        int attempts
-        timestamptz expires_at
-    }
 ```
 
 | Table(s) | Purpose | Item |
 |---|---|---|
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version. **Decided (1.7):** files for now (`evals/reports/<run>/results.json`, git-ignored; baselines committed in `evals/baselines/`); tables when the console shows eval history | 5.x |
-| `verifications` | Verification attempts: method, status, attempts, expiry | 2.1 |
 | `policies` | Active policy version per tenant (policy content lives in versioned YAML) | 2.2 |
 | `actions` | Every side-effect attempt with idempotency key, policy outcome, mode, result | 2.3 |
 | `approvals` | Human approval for an action, linked to its Temporal workflow | 2.4 |

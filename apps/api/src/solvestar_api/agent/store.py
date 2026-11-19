@@ -24,6 +24,7 @@ from solvestar_db.models import (
     KBVersion,
     Message,
     OrderVerification,
+    Verification,
 )
 
 # Phase 1 runs every conversation in production mode; rollout stages arrive in item 5.1.
@@ -232,7 +233,6 @@ class AgentStore:
         self, conversation: Conversation, order_id: str, customer_id: str, email: str
     ) -> None:
         """Order-level proof for this conversation; also identifies the customer."""
-        email_hash = hashlib.sha256(email.encode()).hexdigest()
         async with self._sessions.begin() as session:
             if not await session.scalar(
                 select(OrderVerification.id).where(
@@ -247,33 +247,116 @@ class AgentStore:
                         order_id=order_id,
                     )
                 )
-            customer = await session.scalar(
-                select(CustomerRef)
-                .where(
-                    CustomerRef.tenant_id == conversation.tenant_id,
-                    CustomerRef.external_customer_id == customer_id,
-                )
-                .with_for_update()
-            )
-            if customer is None:
-                customer = CustomerRef(
-                    id=uuid.uuid4(),
-                    tenant_id=conversation.tenant_id,
-                    external_customer_id=customer_id,
-                )
-                session.add(customer)
-            customer.email_hash = email_hash
-            if customer.verification_state in (None, "none"):
-                customer.verification_state = "order"
-            await session.flush()
-            await session.execute(
-                update(Conversation)
-                .where(Conversation.id == conversation.id)
-                .values(customer_ref_id=customer.id)
-            )
+            await _identify(session, conversation, customer_id, _hash(email), "order")
             session.add(
                 _audit(conversation, "system", "verification.succeeded", {"order_id": order_id})
             )
+
+    async def add_code(
+        self,
+        conversation: Conversation,
+        verification_id: uuid.UUID,
+        email: str,
+        customer_id: str | None,
+        code_hash: str,
+        expires_at: datetime,
+    ) -> None:
+        """A one-time code sent (or, for an email on no account, not sent) in this
+        conversation. The audit record doesn't say which, nor carry the address."""
+        async with self._sessions.begin() as session:
+            session.add(
+                Verification(
+                    id=verification_id,
+                    conversation_id=conversation.id,
+                    tenant_id=conversation.tenant_id,
+                    method="email_code",
+                    target_hash=_hash(email),
+                    external_customer_id=customer_id,
+                    code_hash=code_hash,
+                    status="pending",
+                    attempts=0,
+                    expires_at=expires_at,
+                )
+            )
+            session.add(_audit(conversation, "system", "verification.code_sent", {}))
+
+    async def codes_sent(self, conversation_id: uuid.UUID) -> int:
+        query = select(func.count()).where(Verification.conversation_id == conversation_id)
+        async with self._sessions() as session:
+            return await session.scalar(query) or 0
+
+    async def codes_sent_to(self, tenant_id: str, email: str, window: timedelta) -> int:
+        """Codes for this email address in any conversation within the window."""
+        query = select(func.count()).where(
+            Verification.tenant_id == tenant_id,
+            Verification.target_hash == _hash(email),
+            Verification.created_at >= datetime.now(UTC) - window,
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query) or 0
+
+    async def latest_code(self, conversation_id: uuid.UUID) -> Verification | None:
+        query = (
+            select(Verification)
+            .where(Verification.conversation_id == conversation_id)
+            .order_by(Verification.created_at.desc())
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
+    async def code_failed(
+        self, conversation: Conversation, verification: Verification, status: str
+    ) -> None:
+        """A wrong code: one attempt used; `status` is locked when none are left."""
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Verification)
+                .where(Verification.id == verification.id)
+                .values(attempts=Verification.attempts + 1, status=status)
+            )
+            session.add(
+                _audit(conversation, "system", "verification.code_failed", {"status": status})
+            )
+
+    async def code_expired(self, verification: Verification) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Verification)
+                .where(Verification.id == verification.id)
+                .values(status="expired")
+            )
+
+    async def code_verified(
+        self, conversation: Conversation, verification: Verification, customer_id: str
+    ) -> None:
+        """Account-level proof for this conversation; also identifies the customer."""
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Verification)
+                .where(Verification.id == verification.id)
+                .values(
+                    attempts=Verification.attempts + 1,
+                    status="verified",
+                    verified_at=func.now(),
+                )
+            )
+            await _identify(session, conversation, customer_id, verification.target_hash, "account")
+            session.add(_audit(conversation, "system", "verification.code_verified", {}))
+
+    async def account_customer_id(self, conversation_id: uuid.UUID) -> str | None:
+        """The customer whose account is verified in this conversation, if any."""
+        query = (
+            select(Verification.external_customer_id)
+            .where(
+                Verification.conversation_id == conversation_id,
+                Verification.status == "verified",
+            )
+            .order_by(Verification.verified_at.desc())
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
 
     async def escalation(self, conversation_id: uuid.UUID) -> dict[str, Any]:
         """Details (reason, summary) of the conversation's latest escalation."""
@@ -331,6 +414,41 @@ class AgentStore:
         )
         async with self._sessions() as session:
             return {url: title for url, title in await session.execute(query)}
+
+
+LEVELS = ("none", "order", "account")
+
+
+async def _identify(
+    session: AsyncSession, conversation: Conversation, customer_id: str, email_hash: str, level: str
+) -> None:
+    """Links the conversation to the customer, raising their recorded verification level."""
+    customer = await session.scalar(
+        select(CustomerRef)
+        .where(
+            CustomerRef.tenant_id == conversation.tenant_id,
+            CustomerRef.external_customer_id == customer_id,
+        )
+        .with_for_update()
+    )
+    if customer is None:
+        customer = CustomerRef(
+            id=uuid.uuid4(), tenant_id=conversation.tenant_id, external_customer_id=customer_id
+        )
+        session.add(customer)
+    customer.email_hash = email_hash
+    if LEVELS.index(customer.verification_state or "none") < LEVELS.index(level):
+        customer.verification_state = level
+    await session.flush()
+    await session.execute(
+        update(Conversation)
+        .where(Conversation.id == conversation.id)
+        .values(customer_ref_id=customer.id)
+    )
+
+
+def _hash(email: str) -> str:
+    return hashlib.sha256(email.encode()).hexdigest()
 
 
 def _audit(

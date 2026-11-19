@@ -295,8 +295,8 @@ The customer provides:
 |---|---|
 | General questions | None |
 | Order status | Order number + email on the order |
-| Account actions (refund, address change, cancellation) | Above + one-time code sent to the email on file |
-| Logged-in shoppers | Signed identity token from the brand's website |
+| A customer's orders, account actions (refund, address change, cancellation) | One-time code sent to the email on file |
+| Shoppers signed in on the brand's website | Per customer, depending on their sign-in system (for example a token signed by the brand's site) |
 | Email channel | Sender matches account (with anti-spoofing checks); one-time code for high-risk actions |
 
 Attempts are rate-limited, locked out after repeated failures, and logged.

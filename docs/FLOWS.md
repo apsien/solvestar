@@ -335,11 +335,11 @@ sequenceDiagram
     actor S as Supervisor (console)
 
     Note over AG: Order-level verified (F3), intent refund_request
-    AG->>ID: start_verification(otp)
+    AG->>ID: send_verification_code(email)
     ID-->>C: One-time code by email
     C->>W: Enters code
     W->>AG: Message
-    AG->>ID: confirm_verification(code)
+    AG->>ID: check_verification_code(code)
     ID->>DB: Verification level account, audit
     AG->>AX: issue_refund(EO-..., 140.00, "arrived damaged")
     AX->>AX: Validate schema, check verification level

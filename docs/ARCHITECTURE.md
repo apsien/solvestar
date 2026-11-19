@@ -61,6 +61,7 @@ flowchart TB
 | Customer admins | Configure tenants, policies, and rollout stages; watch dashboards |
 | Commerce API | Source of truth for orders, shipments, refunds, customers, products. Reached only through an adapter (ADR-008). Simulated by `apps/eastwind-mock` |
 | Helpdesk | System of record for support cases (DESIGN.md §3.1). Reached only through the `HelpdeskService` port. Simulated by the Eastwind mock since item 1.5 |
+| Customer's email service | Sends the store's own email to its customers, such as one-time codes (DESIGN.md §14.2), with the store's templates and sending domain. Reached only through the `NotificationService` port. Simulated by the Eastwind mock since item 2.1, which sends to Mailpit locally |
 | Identity provider | Staff sign-in by OIDC. Keycloak locally |
 | Anthropic API, Bedrock | Claude models. Only the gateway calls them |
 | Embeddings provider | Vectors and reranking for retrieval. Only the gateway calls it (Voyage AI, DESIGN.md §7.4) |
@@ -234,7 +235,7 @@ flowchart TB
 | `tenants` | Load tenant config files; sync to the `tenants` table | Config files are the source of truth |
 | `admin` | Console and admin APIs: conversations, approvals, KB, policies, rollout | Role checks per endpoint and tenant |
 
-**Ports and adapters** (`libs/domain`, `libs/adapters`, ADR-008): the core depends only on the ports (`CustomerService`, `OrderService`, `ProductService`, later `HelpdeskService` and write methods). Each tenant is wired to adapters for its own systems. Replacing the Eastwind adapter with one for another commerce platform changes nothing else.
+**Ports and adapters** (`libs/domain`, `libs/adapters`, ADR-008): the core depends only on the ports (`CustomerService`, `OrderService`, `ProductService`, `HelpdeskService`, `NotificationService`, and later write methods). Each tenant is wired to adapters for its own systems. Replacing the Eastwind adapter with one for another commerce platform changes nothing else.
 
 ---
 

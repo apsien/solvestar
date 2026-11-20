@@ -64,6 +64,7 @@ from solvestar_db.models import Action, Approval, AuditEvent, Conversation, Mess
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.errors import UpstreamError
 from solvestar_domain.ports import HelpdeskService
+from solvestar_pii.personal import restore
 from solvestar_pii.prohibited import redact
 
 logger = logging.getLogger(__name__)
@@ -205,12 +206,15 @@ async def conversations(
             rows = (await session.execute(query)).all()
             ids = [conversation.id for conversation, _ in rows]
             latest = (
-                select(Message.conversation_id, Message.role, Message.body)
+                select(Message.conversation_id, Message.role, Message.body, Message.pii_tokens)
                 .where(Message.conversation_id.in_(ids))
                 .order_by(Message.conversation_id, Message.created_at.desc(), Message.id.desc())
                 .ext(distinct_on(Message.conversation_id))
             )
-            previews = {cid: (role, body) for cid, role, body in await session.execute(latest)}
+            previews = {
+                cid: (role, restore(body, values))
+                for cid, role, body, values in await session.execute(latest)
+            }
     return {
         "conversations": [
             {
@@ -235,7 +239,7 @@ async def conversation(
             if found is None:
                 raise HTTPException(404, "Unknown conversation")
             messages = await session.execute(
-                select(Message.role, Message.body, Message.created_at)
+                select(Message.role, Message.body, Message.pii_tokens, Message.created_at)
                 .where(Message.conversation_id == conversation_id)
                 .order_by(Message.created_at, Message.id)
             )
@@ -248,7 +252,10 @@ async def conversation(
                 **_summary(found),
                 "resolved_at": found.resolved_at,
                 "closed_at": found.closed_at,
-                "messages": [{"role": role, "text": body, "at": at} for role, body, at in messages],
+                "messages": [
+                    {"role": role, "text": restore(body, values), "at": at}
+                    for role, body, values, at in messages
+                ],
                 "audit": [
                     {"at": e.created_at, "actor": e.actor, "event": e.event, "details": e.details}
                     for e in events

@@ -13,6 +13,7 @@ dependencies = [
     "solvestar-db",
     "solvestar-domain",
     "solvestar-gateway",
+    "solvestar-pii",
     "sqlalchemy[asyncio]",
 ]
 
@@ -22,6 +23,7 @@ solvestar-api = { workspace = true }
 solvestar-db = { workspace = true }
 solvestar-domain = { workspace = true }
 solvestar-gateway = { workspace = true }
+solvestar-pii = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

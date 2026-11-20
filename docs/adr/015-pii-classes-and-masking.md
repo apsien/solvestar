@@ -19,6 +19,7 @@ Classify data into three classes, each with fixed handling:
 - Masking is applied in one shared library used by ingestion, telemetry exporters, and eval dataset builders.
 - Per-tenant retention (default: messages anonymized after 180 days) and a deletion workflow for data-subject requests.
 - **Update (item 2.7 part A):** prohibited data is detected with SolveStar's own rules (`libs/pii`), not Presidio: for cards, government ids, and passwords Presidio's detectors are patterns as well, and it would bring a large dependency (and a language model) for no gain. Presidio stays an option if names or addresses ever need detecting. DESIGN.md §15 has the rules and where they apply.
+- **Update (item 2.7 part B):** emails and phone numbers are found with the same kind of rules. They're masked for good in logs, content gaps, and audit details; in messages they're placeholders with the values encrypted, and the model's transcript and action arguments are encrypted whole (Fernet, one key per deployment). The model still gets the personal data its task needs, rather than placeholders: it needs the email it verifies with and the address it changes, and restoring placeholders in its tool calls and streamed replies would add complexity for no gain in what it sees. Names and street addresses in free text aren't detected.
 
 ## Alternatives considered
 - **No masking (trust the LLM provider and access controls):** simplest, but logs and traces leak personal data widely; payment card data would bring the system into PCI scope.

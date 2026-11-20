@@ -1543,12 +1543,14 @@ version = "0.1.0"
 source = { editable = "libs/db" }
 dependencies = [
     { name = "pgvector" },
+    { name = "solvestar-pii" },
     { name = "sqlalchemy" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "pgvector" },
+    { name = "solvestar-pii", editable = "libs/pii" },
     { name = "sqlalchemy" },
 ]
 
@@ -1577,6 +1579,7 @@ dependencies = [
     { name = "solvestar-db" },
     { name = "solvestar-domain" },
     { name = "solvestar-gateway" },
+    { name = "solvestar-pii" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
@@ -1591,6 +1594,7 @@ requires-dist = [
     { name = "solvestar-db", editable = "libs/db" },
     { name = "solvestar-domain", editable = "libs/domain" },
     { name = "solvestar-gateway", editable = "apps/gateway" },
+    { name = "solvestar-pii", editable = "libs/pii" },
     { name = "sqlalchemy", extras = ["asyncio"] },
 ]
 
@@ -1631,6 +1635,12 @@ requires-dist = [
 name = "solvestar-pii"
 version = "0.1.0"
 source = { editable = "libs/pii" }
+dependencies = [
+    { name = "cryptography" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "cryptography" }]
 
 [[package]]
 name = "solvestar-policy"

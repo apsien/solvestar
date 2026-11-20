@@ -42,8 +42,11 @@ class Settings(BaseSettings):
     # with, as JSON in HELPDESK_WEBHOOK_SECRETS. A tenant not listed gets none (its tickets
     # are still read every 15 minutes).
     helpdesk_webhook_secrets: dict[str, SecretStr] = {}
+    # The key personal data is encrypted with in the database (DESIGN.md §15): messages'
+    # emails and phone numbers, the model's transcript, and action arguments.
+    pii_encryption_key: SecretStr | None = None
 
-    @field_validator("gateway_api_key", mode="before")
+    @field_validator("gateway_api_key", "pii_encryption_key", mode="before")
     @classmethod
     def _empty_is_missing(cls, value: object) -> object:
         return None if value == "" else value

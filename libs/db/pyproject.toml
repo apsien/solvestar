@@ -5,8 +5,12 @@ description = "SolveStar database models, shared by the services (migrations liv
 requires-python = ">=3.12"
 dependencies = [
     "pgvector",
+    "solvestar-pii",
     "sqlalchemy",
 ]
+
+[tool.uv.sources]
+solvestar-pii = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

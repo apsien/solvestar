@@ -714,3 +714,23 @@ async def test_a_card_number_in_a_reply_is_removed(
 
     assert detail["messages"][-1]["text"] == "Is your card [REDACTED_CARD]?"
     assert helpdesk.comments[-1][1] == "Is your card [REDACTED_CARD]?"
+
+
+async def test_messages_show_emails_and_phone_numbers_as_written(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    store = AgentStore(sessions(engine))
+    conversation = await _escalated(store, OUTDOOR)
+    with tenant_scope(OUTDOOR):
+        await store.add_message(conversation, "customer", "Call 415-555-0132 or jane@example.com")
+
+    detail = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+    listed = (
+        await client.get(f"/console/stores/{OUTDOOR}/conversations", headers=_as(AGENT_OUTDOOR))
+    ).json()
+
+    assert detail["messages"][-1]["text"] == "Call 415-555-0132 or jane@example.com"
+    (preview,) = [
+        c["last_message"] for c in listed["conversations"] if c["id"] == str(conversation.id)
+    ]
+    assert preview["text"] == "Call 415-555-0132 or jane@example.com"

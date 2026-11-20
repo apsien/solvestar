@@ -5,8 +5,10 @@ crashed turn leaves a consistent record of the steps it completed.
 The caller sets the tenant scope (solvestar_db.scope); every query sees only that tenant's
 rows. `tenant_of` and `pending_approvals` look across tenants on purpose.
 
-Messages reach the store with prohibited data already removed (the agent's turn, item 2.7);
-personal data in them is masked and encrypted from 2.7 part B.
+Messages reach the store with prohibited data already removed (the agent's turn, item 2.7).
+Emails and phone numbers in them are stored as placeholders, with the values encrypted
+(Message.pii_tokens), and are restored when read; in audit details they're masked for good
+(DESIGN.md §15).
 """
 
 import hashlib
@@ -33,6 +35,7 @@ from solvestar_db.models import (
     Verification,
 )
 from solvestar_db.scope import system_scope
+from solvestar_pii.personal import mask, restore, tokenize
 
 # Phase 1 runs every conversation in production mode; rollout stages arrive in item 5.1.
 STAGE = "production"
@@ -101,24 +104,19 @@ class AgentStore:
 
     async def add_message(self, conversation: Conversation, role: str, body: str) -> None:
         async with self._sessions.begin() as session:
-            session.add(
-                Message(
-                    conversation_id=conversation.id,
-                    tenant_id=conversation.tenant_id,
-                    role=role,
-                    body=body,
-                )
-            )
+            session.add(_message(conversation.id, conversation.tenant_id, role, body))
 
     async def history(self, conversation_id: uuid.UUID) -> list[tuple[str, str]]:
-        """(role, body) of every message, oldest first."""
+        """(role, body) of every message, oldest first, as written."""
         query = (
-            select(Message.role, Message.body)
+            select(Message.role, Message.body, Message.pii_tokens)
             .where(Message.conversation_id == conversation_id)
             .order_by(Message.created_at, Message.id)
         )
         async with self._sessions() as session:
-            return [(role, body) for role, body in await session.execute(query)]
+            return [
+                (role, restore(body, values)) for role, body, values in await session.execute(query)
+            ]
 
     async def transcript(self, conversation_id: uuid.UUID) -> list[dict[str, Any]]:
         """The model transcript as Messages API messages, oldest first."""
@@ -214,14 +212,7 @@ class AgentStore:
                     {"reason": reason, "summary": summary},
                 )
             )
-            session.add(
-                Message(
-                    conversation_id=conversation.id,
-                    tenant_id=conversation.tenant_id,
-                    role="system",
-                    body=f"Handed to the support team: {reason}",
-                )
-            )
+            session.add(_notice(conversation, f"Handed to the support team: {reason}"))
 
     async def audit(
         self, conversation: Conversation, actor: str, event: str, details: dict[str, Any]
@@ -399,12 +390,7 @@ class AgentStore:
                 return False
             approval.outcome_message = message
             session.add(
-                Message(
-                    conversation_id=approval.conversation_id,
-                    tenant_id=approval.tenant_id,
-                    role="assistant",
-                    body=message,
-                )
+                _message(approval.conversation_id, approval.tenant_id, "assistant", message)
             )
             await _stop_waiting(session, approval.conversation_id)
         return True
@@ -788,22 +774,33 @@ async def _stop_waiting(session: AsyncSession, conversation_id: uuid.UUID) -> No
     )
 
 
-def _notice(conversation: Conversation, body: str) -> Message:
+def _message(conversation_id: uuid.UUID, tenant_id: str, role: str, body: str) -> Message:
+    """A message with its emails and phone numbers as placeholders, the values encrypted."""
+    masked, values = tokenize(body)
     return Message(
-        conversation_id=conversation.id,
-        tenant_id=conversation.tenant_id,
-        role="system",
-        body=body,
+        conversation_id=conversation_id,
+        tenant_id=tenant_id,
+        role=role,
+        body=masked,
+        pii_tokens=values or None,
     )
+
+
+def _notice(conversation: Conversation, body: str) -> Message:
+    return _message(conversation.id, conversation.tenant_id, "system", body)
 
 
 def _audit(
     conversation: Conversation, actor: str, event: str, details: dict[str, Any]
 ) -> AuditEvent:
+    """Emails and phone numbers in the details (a handoff summary, an error) masked."""
     return AuditEvent(
         tenant_id=conversation.tenant_id,
         actor=actor,
         event=event,
         subject=str(conversation.id),
-        details=details,
+        details={
+            name: mask(value) if isinstance(value, str) else value
+            for name, value in details.items()
+        },
     )

@@ -581,6 +581,46 @@ async def test_an_address_change_and_items_not_in_the_order(engine: AsyncEngine)
     assert "EO-NOPE" in missing["content"]
 
 
+async def test_the_arguments_and_the_transcript_are_stored_encrypted(engine: AsyncEngine) -> None:
+    shop = _shop(processing())
+    gateway = ScriptedGateway()
+    agent = _agent(engine, gateway, shop)
+    ref = _ref()
+    await _sign_in(agent, gateway, shop, ref)
+    address = {
+        "order_id": "EO-200001",
+        "line1": "742 Evergreen Terrace",
+        "line2": "",
+        "city": "Denver",
+        "region": "CO",
+        "postal_code": "80202",
+    }
+    gateway.replies += [
+        _check(shop),
+        calls(tool_use("update_shipping_address", address, "toolu_a")),
+        answer("Updated."),
+    ]
+
+    done = await _turn(agent, ref, "123456. Ship EO-200001 to 742 Evergreen Terrace")
+
+    async with engine.connect() as conn:
+        args = await conn.scalar(
+            sql("SELECT args FROM actions WHERE conversation_id = :c"), {"c": done.conversation_id}
+        )
+        transcript = (
+            await conn.scalars(
+                sql("SELECT content FROM agent_messages WHERE conversation_id = :c"),
+                {"c": done.conversation_id},
+            )
+        ).all()
+    for raw in [args, *transcript]:
+        assert isinstance(raw, bytes)
+        assert b"Evergreen" not in raw and shop.email.encode() not in raw
+    (action,) = await _actions(engine, done.conversation_id)
+    assert action.args["line1"] == "742 Evergreen Terrace"  # read back as it was
+    assert "742 Evergreen Terrace" in json.dumps(gateway.resolution_requests()[-1])
+
+
 def test_the_key_ignores_the_order_of_items_and_trailing_zeros() -> None:
     conversation = uuid.uuid4()
     one = action_key(conversation, "create_return", {"skus": ["A", "B"], "order_id": "EO-1"})

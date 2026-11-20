@@ -313,6 +313,25 @@ async def test_a_card_number_is_removed_and_the_customer_told(
     ]
 
 
+async def test_the_history_shows_an_email_as_written(engine: AsyncEngine, guard: ChatGuard) -> None:
+    gateway = ScriptedGateway(replies=[answer("Thanks, jane.doe@example.com.")])
+    async with _client(_service(engine, gateway, guard)) as client:
+        ref = await _session(client)
+        await _send(client, ref, "My email is jane.doe@example.com")
+        history = await client.get(
+            f"/chat/conversations/{ref}/messages", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY}
+        )
+
+    assert [m["text"] for m in history.json()["messages"]] == [
+        "My email is jane.doe@example.com",
+        "Thanks, jane.doe@example.com.",
+    ]
+    async with engine.connect() as conn:
+        bodies = (await conn.scalars(sql("SELECT body FROM messages"))).all()
+    assert "My email is [EMAIL_1]" in bodies
+    assert not any("jane.doe" in body for body in bodies)
+
+
 async def test_conversations_belong_to_their_store(engine: AsyncEngine, guard: ChatGuard) -> None:
     service = _service(engine, ScriptedGateway(), guard)
     async with _client(service) as client:

@@ -14,6 +14,7 @@ from solvestar_api.gateway import GatewayClient
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig, load_tenant_configs
+from solvestar_pii import crypto
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,11 @@ async def build_services(settings: Settings | None = None) -> AsyncIterator[Serv
     # Ingestion embeds up to 64 chunks per call; allow for retries inside the gateway.
     if settings.gateway_api_key is None:
         raise RuntimeError("GATEWAY_API_KEY is not set: add it to .env (README, Getting started)")
+    if settings.pii_encryption_key is None:
+        raise RuntimeError(
+            "PII_ENCRYPTION_KEY is not set: add it to .env (.env.example says how to make one)"
+        )
+    crypto.use_key(settings.pii_encryption_key.get_secret_value())
     gateway_http = httpx2.AsyncClient(
         base_url=settings.gateway_url,
         headers={"Authorization": f"Bearer {settings.gateway_api_key.get_secret_value()}"},

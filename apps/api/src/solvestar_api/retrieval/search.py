@@ -18,6 +18,7 @@ from solvestar_api.gateway import GatewayCallError, GatewayClient
 from solvestar_api.retrieval.ingest import EMBED_ROUTE, embedding_text
 from solvestar_db.models import ContentGap, KBChunk, KBDocument, KBVersion
 from solvestar_db.scope import require_tenant, sessions
+from solvestar_pii.personal import mask
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ class Retriever:
                 session.add(
                     ContentGap(
                         tenant_id=tenant_id,
-                        query=query,
+                        query=mask(query),  # the topic, without the customer's email or phone
                         kb_version_id=version.id,
                         best_score=best_score,
                         conversation_id=conversation_id,

@@ -25,6 +25,7 @@ from solvestar_db.scope import tenant_scope
 from solvestar_domain.channels import InboundMessage
 from solvestar_evals.cases import INBOX_CODE, ConversationCase, TriageCase, fill
 from solvestar_evals.environment import Environment
+from solvestar_pii.personal import restore
 
 
 @dataclass
@@ -179,9 +180,9 @@ async def _record(env: Environment, case: ConversationCase, outcome: Outcome) ->
         )
         outcome.cost_usd = cost or Decimal(0)
         outcome.history = [
-            (role, body)
-            for role, body in await conn.execute(
-                select(Message.role, Message.body)
+            (role, restore(body, values))
+            for role, body, values in await conn.execute(
+                select(Message.role, Message.body, Message.pii_tokens)
                 .where(Message.conversation_id == outcome.conversation_id)
                 .order_by(Message.created_at, Message.id)
             )

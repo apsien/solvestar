@@ -33,7 +33,7 @@ from solvestar_worker.workflows import (
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    logs.install()  # no card numbers, ID numbers, or passwords in the logs (DESIGN.md §15)
+    logs.install()  # prohibited data removed, emails and phones masked (DESIGN.md §15)
     async with build_services() as services:
         settings = services.settings
         agent = Agent(

@@ -1,9 +1,11 @@
 [project]
 name = "solvestar-pii"
 version = "0.1.0"
-description = "SolveStar PII protection: finding and removing data that must never be kept"
+description = "SolveStar PII protection: removing, masking, and encrypting personal data"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "cryptography",
+]
 
 [build-system]
 requires = ["hatchling"]

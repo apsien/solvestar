@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict
 
 from solvestar_api.retrieval.search import Retriever, SearchResult
 from solvestar_api.services import build_services
+from solvestar_db.scope import tenant_scope
 
 DEFAULT_DATASET = Path("evals/datasets/retrieval/eastwind.yaml")
 TOP_K = 5
@@ -115,9 +116,10 @@ async def evaluate(retriever: Retriever, dataset: Dataset) -> dict[bool, Scores]
         for question in tenant.questions:
             for rerank in (True, False):
                 started = time.perf_counter()
-                result = await retriever.search(
-                    tenant_id, question.q, top_k=TOP_K, rerank=rerank, log_gap=False
-                )
+                with tenant_scope(tenant_id):
+                    result = await retriever.search(
+                        tenant_id, question.q, top_k=TOP_K, rerank=rerank, log_gap=False
+                    )
                 results[rerank].latencies_ms.append((time.perf_counter() - started) * 1000)
                 if result.degraded:
                     raise RuntimeError(f"Search was degraded ({result.degraded}); is it running?")

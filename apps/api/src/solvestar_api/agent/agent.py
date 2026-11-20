@@ -39,7 +39,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from solvestar_api.agent.accounts import (
     CODE_LIFETIME,
@@ -105,6 +105,7 @@ from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_db.models import Action, Conversation
+from solvestar_db.scope import require_tenant, sessions
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.errors import UpstreamError
 
@@ -216,7 +217,7 @@ class Agent:
         # background).
         workflows: Workflows | None = None,
     ):
-        self._store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
+        self._store = AgentStore(sessions(engine))
         self._actions = ActionExecutor(self._store, systems, tenants, workflows)
         self._workflows = workflows
         self._gateway = gateway
@@ -230,6 +231,7 @@ class Agent:
         tenant_id, text = message.tenant_id, message.text
         if tenant_id not in self._tenants:
             raise ValueError(f"Unknown tenant {tenant_id!r}")
+        require_tenant(tenant_id)  # the caller works in the message's tenant
         conversation = await self._store.conversation(
             tenant_id, message.channel, message.conversation_ref
         )
@@ -316,7 +318,9 @@ class Agent:
             step = StepText()
             call: dict[str, Any] | None = None
             separate = bool(_join(answer))  # blank line between this step's text and earlier text
-            request = self._request(prompt, await self._store.transcript(conversation.id))
+            request = self._request(
+                prompt, conversation.tenant_id, await self._store.transcript(conversation.id)
+            )
             try:
                 async for model_event in self._gateway.stream(
                     RESOLUTION_ROUTE, tenant_id, request, conversation.id
@@ -433,7 +437,7 @@ class Agent:
     async def _call_tool(self, conversation: Conversation, block: dict[str, Any]) -> _ToolOutcome:
         name = block["name"]
         model = INPUTS.get(name)
-        if model is None:
+        if model is None or not self._tenants[conversation.tenant_id].agent.allows(name):
             return _failed(block, f"Unknown tool {name!r}.")
         try:
             args = model.model_validate(block["input"])
@@ -910,14 +914,17 @@ class Agent:
         text = _text_blocks(response["message"]["content"])
         return text or f"Reason: {reason}\n(No AI summary. See the transcript.)"
 
-    def _request(self, prompt: Prompt, transcript: list[dict[str, Any]]) -> dict[str, Any]:
+    def _request(
+        self, prompt: Prompt, tenant_id: str, transcript: list[dict[str, Any]]
+    ) -> dict[str, Any]:
         # Tools and the system prompt never change within a conversation, and the
         # transcript is only appended to, so each call reuses the previous call's cache.
+        agent = self._tenants[tenant_id].agent
         return {
             "system": [
                 {"type": "text", "text": prompt.text, "cache_control": {"type": "ephemeral"}}
             ],
-            "tools": DEFINITIONS,
+            "tools": [tool for tool in DEFINITIONS if agent.allows(tool["name"])],
             "thinking": {"type": "adaptive"},
             "cache_control": {"type": "ephemeral"},
             "messages": transcript,

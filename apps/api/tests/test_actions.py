@@ -5,7 +5,7 @@ worker's activities call them; the workflow around them is tested in apps/worker
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
@@ -28,7 +28,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, select
 from sqlalchemy import text as sql
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_api.agent import actions
 from solvestar_api.agent.actions import (
@@ -46,6 +46,7 @@ from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import ActionsConfig, TenantConfig, load_tenant_configs
 from solvestar_db.models import Action, AgentMessage, Approval, AuditEvent, Conversation, Message
+from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.errors import ActionRejected
 from solvestar_domain.models import Money, Order, OrderStatus, Refund, ShipmentStatus
@@ -61,6 +62,13 @@ TENT = "EO-TNT-0101"
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def scope() -> Iterator[None]:
+    """Each test works in the store's tenant scope, as a request or command for it does."""
+    with tenant_scope(TENANT):
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -578,7 +586,7 @@ async def _waiting_for_approval(
 
 
 def _steps(engine: AsyncEngine, agent: Agent, shop: Shop) -> ApprovalSteps:
-    store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
+    store = AgentStore(sessions(engine))
     return ApprovalSteps(store, shop.systems, agent.execute_approved, agent.hand_over)
 
 

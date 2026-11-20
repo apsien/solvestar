@@ -12,11 +12,12 @@ from dataclasses import dataclass, field, replace
 
 from sqlalchemy import Text, cast, func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import TSQUERY
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from solvestar_api.gateway import GatewayCallError, GatewayClient
 from solvestar_api.retrieval.ingest import EMBED_ROUTE, embedding_text
 from solvestar_db.models import ContentGap, KBChunk, KBDocument, KBVersion
+from solvestar_db.scope import require_tenant, sessions
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,7 @@ class SearchResult:
 
 class Retriever:
     def __init__(self, engine: AsyncEngine, gateway: GatewayClient, min_relevance: float):
-        self._sessions = async_sessionmaker(engine, expire_on_commit=False)
+        self._sessions = sessions(engine)
         self._gateway = gateway
         self._min_relevance = min_relevance
 
@@ -62,6 +63,7 @@ class Retriever:
     ) -> SearchResult:
         """Up to `top_k` relevant chunks. An empty result means nothing relevant was found;
         it is logged as a content gap unless `log_gap` is false (evals)."""
+        require_tenant(tenant_id)
         async with self._sessions() as session:
             version = await session.scalar(
                 select(KBVersion).where(

@@ -2,6 +2,9 @@
 decisions, and audit events (DESIGN.md §12). Every write is committed straight away, so a
 crashed turn leaves a consistent record of the steps it completed.
 
+The caller sets the tenant scope (solvestar_db.scope); every query sees only that tenant's
+rows. `tenant_of` and `pending_approvals` look across tenants on purpose.
+
 Messages and transcripts are stored as written until PII masking arrives (item 2.7).
 """
 
@@ -28,6 +31,7 @@ from solvestar_db.models import (
     OrderVerification,
     Verification,
 )
+from solvestar_db.scope import system_scope
 
 # Phase 1 runs every conversation in production mode; rollout stages arrive in item 5.1.
 STAGE = "production"
@@ -72,9 +76,11 @@ class AgentStore:
             return await session.scalar(query)
 
     async def get(self, conversation_id: uuid.UUID) -> Conversation:
+        """Raises LookupError if there's none in the tenant's scope."""
         async with self._sessions() as session:
             conversation = await session.get(Conversation, conversation_id)
-        assert conversation is not None
+        if conversation is None:
+            raise LookupError(f"No conversation {conversation_id}")
         return conversation
 
     async def add_message(self, conversation: Conversation, role: str, body: str) -> None:
@@ -318,15 +324,30 @@ class AgentStore:
         assert action is not None and conversation is not None
         return approval, action, conversation
 
+    async def tenant_of(self, model: type[Conversation | Approval], record_id: uuid.UUID) -> str:
+        """The tenant a conversation or approval belongs to, looked up across tenants, so the
+        worker can work in that tenant's scope. Raises LookupError if there's none."""
+        with system_scope():
+            async with self._sessions() as session:
+                tenant_id = await session.scalar(
+                    select(model.tenant_id).where(model.id == record_id)
+                )
+        if tenant_id is None:
+            raise LookupError(f"No {model.__name__} {record_id}")
+        return tenant_id
+
     async def pending_approvals(self) -> list[tuple[Approval, Action]]:
+        """Every tenant's."""
         query = (
             select(Approval, Action)
             .join(Action, Action.id == Approval.action_id)
             .where(Approval.status == "pending")
             .order_by(Approval.created_at)
         )
-        async with self._sessions() as session:
-            return [(approval, action) for approval, action in (await session.execute(query))]
+        with system_scope():
+            async with self._sessions() as session:
+                rows = await session.execute(query)
+                return [(approval, action) for approval, action in rows]
 
     async def decide_approval(
         self, approval_id: uuid.UUID, status: str, actor: str, note: str | None
@@ -589,7 +610,8 @@ class AgentStore:
         if its status changed meanwhile (a new message, a handoff)."""
         async with self._sessions.begin() as session:
             conversation = await session.get(Conversation, conversation_id, with_for_update=True)
-            assert conversation is not None
+            if conversation is None:
+                raise LookupError(f"No conversation {conversation_id}")
             if conversation.status != was:
                 return None
             conversation.status, conversation.resolved_at = "resolved", datetime.now(UTC)
@@ -616,7 +638,8 @@ class AgentStore:
         """Closes a conversation resolved longer ago than the window; False otherwise."""
         async with self._sessions.begin() as session:
             conversation = await session.get(Conversation, conversation_id, with_for_update=True)
-            assert conversation is not None
+            if conversation is None:
+                raise LookupError(f"No conversation {conversation_id}")
             resolved_at = conversation.resolved_at
             if conversation.status != "resolved" or resolved_at is None:
                 return False

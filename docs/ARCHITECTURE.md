@@ -245,7 +245,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 
 | # | From → To | Protocol | Sync / async | Auth | Timeout and retries | On failure | Status |
 |---|---|---|---|---|---|---|---|
-| 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE | Sync, streaming | Widget key identifies tenant; per-IP and per-conversation rate limits (per tenant in 2.5) | Widget reloads the conversation from the history endpoint; a repeated client message id gets 409 ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ✅ 1.6 |
+| 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE | Sync, streaming | Widget key identifies tenant and sets the request's tenant scope; rate limits per store, per IP, and per conversation (2.5) | Widget reloads the conversation from the history endpoint; a repeated client message id gets 409 ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ✅ 1.6 |
 | 2 | SES → api | SNS-signed webhook; raw mail in S3 | Async | SNS signature check | SNS redelivers; dedup by `Message-ID` | Mail retained in S3; processed when api recovers | ⏳ 3.1 |
 | 3 | web (console) → api | HTTPS JSON | Sync | OIDC token, role checks | Standard | Error shown to staff | ⏳ 2.6 |
 | 4 | api, worker → gateway | HTTPS JSON; SSE for streaming | Sync | None yet (localhost only); service credential in 2.5 / 4.4 | Per-attempt and time-to-first-token timeouts, set per route | `unavailable` (503) → escalate; `refused` and `max_tokens` outcomes handled by the caller | ✅ 1.3 |
@@ -254,7 +254,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 7 | gateway → Voyage AI (embeddings, rerank) | HTTPS REST | Sync | API key (`.env` locally) | Per-attempt timeout; backoff on 429/5xx honouring `retry-after`; circuit breaker; embedding cache in front | Search degrades: keyword-only without embeddings, fused order without the reranker | ✅ 1.4 |
 | 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4), writes with `Idempotency-Key` and contract tests (2.3 part A); called by the executor (2.3 part B) |
 | 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ✅ 1.5 (simulated); durable retry and ticket status (polling) 2.4 |
-| 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
+| 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service; api and worker statements filtered by tenant scope (2.5) | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
 | 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); chat rate limits and locks let requests through | ✅ gateway embedding cache (1.4); chat rate limits, turn locks, client message ids (1.6) |
 | 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries; 3 s timeout to start a workflow | Chat unaffected; an approval goes to the support team instead, and the conversation isn't followed after the turn | ✅ approvals and conversation signals (2.4); approval signals from `make approve` until the console (2.6) |
 | 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ✅ 2.4 |
@@ -288,7 +288,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Worker and approvals on Temporal | ✅ | 2.4 part A |
 | Escalations and the conversation lifecycle on Temporal | ✅ | 2.4 part B1 |
 | Ingestion workflow on Temporal | ✅ | 2.4 part B2 |
-| Tenancy hardening, console, PII | 🔜 | Phase 2 |
+| Tenancy hardening: tenant scope in the data layer, tools and chat limits per tenant, isolation tests | ✅ | 2.5 part A |
+| Gateway tenancy (2.5 part B), console, PII | 🔜 | Phase 2 |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

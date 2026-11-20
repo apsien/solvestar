@@ -26,6 +26,7 @@ from solvestar_api.retrieval.ingest import (
     ingestion_workflow_id,
 )
 from solvestar_api.services import Services, build_services
+from solvestar_db.scope import tenant_scope
 
 CONNECT_TIMEOUT = 3  # seconds
 # A running worker polls its task queue at least every minute or so; one that stopped is
@@ -120,9 +121,10 @@ def _print(tenant_id: str, result: IngestResult, started: float) -> None:
 
 
 async def _search(services: Services, tenant_id: str, query: str, top_k: int, rerank: bool) -> None:
-    result = await services.retriever.search(
-        tenant_id, query, top_k=top_k, rerank=rerank, log_gap=False
-    )
+    with tenant_scope(tenant_id):
+        result = await services.retriever.search(
+            tenant_id, query, top_k=top_k, rerank=rerank, log_gap=False
+        )
     degraded = f", degraded: {', '.join(result.degraded)}" if result.degraded else ""
     print(f"KB version {result.kb_version}, {len(result.hits)} results{degraded}")
     if not result.hits:

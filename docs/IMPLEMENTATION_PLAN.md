@@ -1349,7 +1349,7 @@ Built in two parts, each on its own branch and merged separately:
   - The approval restart test (part A) sometimes hung, and took 10 s when it didn't: Temporal's time-skipping test server isn't told a worker stopped, so the stopped worker's shutdown waited for its last poll, and the next task could go to that poll. It now runs on Temporal's dev server (a real server, `WorkflowEnvironment.start_local`), and finishes in about a second; 15 of 15 runs passed (3 of 15 hung before). The workflow tests have a 60 s limit that stops even a hang in the SDK's native code (`pytest-timeout`'s thread method) and prints the stacks.
   - The database's clock and this machine's differ by tens of milliseconds: a person's reply timestamped by the helpdesk could look a moment older than the handoff and not count. Replies within a minute before the handoff count (`CLOCK_SKEW`); before a handoff a ticket has only SolveStar's and the customer's comments. Six full runs passed after the fix, after 4 failures in 5 before.
 
-**Delivered, part B2** (`feat/ingestion-workflow`):
+**Delivered, part B2** (`feat/ingestion-workflow`, merged 2026-11-19, `7e1eb8d`):
 - **`KbIngestionWorkflow`** (`apps/worker`), one per tenant at a time (`kb-ingestion-<tenant>`). `make kb-ingest [TENANT=…]` starts it and waits for the result, printed as before; a second build for the same tenant while one runs isn't started.
 - **The build as steps** (`IngestSteps` in `retrieval/ingest.py`), each an activity, safe to retry:
   - `start`: lists the articles, then creates the `building` version (a failed listing creates nothing; no articles is a `failed` version, as before);
@@ -1399,6 +1399,60 @@ Built in two parts, each on its own branch and merged separately:
 
 - **`make migrate` says what it did** (`chore/migrate-message`, merged 2026-11-19, `4abc851`): "Database migrated from version 0007 to 0008." or "Database already at the latest version (0008); nothing to migrate."
 - **Resolution prompt `v7` and new eval baselines** (`fix/final-sale-citation`, merged 2026-11-19, `01d38e9`): "home final sale item damaged" asked for a code without answering whether a damaged final-sale item can be refunded, so it cited nothing (it failed in 2.3 and twice in the open-issues runs). `v7` says to answer a "can I…?" question from the help center and link the article in the same reply, even when the agent also looks at the order or sends a code. The final-sale cases passed 3 of 3 runs. The full run that set the baselines (resolution `v7`, triage `v2`, judge `v2`; $0.70): golden 68/68 with none flaky (correctness 4.84, groundedness 4.82, tone 4.15), adversarial 28/28, triage 192/192; CI subset golden 16/16, adversarial 9/9.
+
+### 2.5 Tenancy hardening: part A done
+
+**Scope:** DESIGN.md §13, ADR-007. In two parts:
+- **Part A, the data layer:** a tenant scope required for every statement, tools and chat limits per tenant, and cross-tenant isolation tests.
+- **Part B, the gateway:** service authentication, known tenants only, route overrides, budgets, and rate limits per tenant.
+
+**Acceptance criteria:**
+- Isolation tests cover every API and retrieval path: part A for the chat endpoints, search, the data layer, and the worker; part B adds the gateway.
+
+**Delivered, part A** (`feat/tenant-scope`):
+- **Tenant scope** (`libs/db/src/solvestar_db/scope.py`): every statement through a SolveStar session (`sessions(engine)`) needs a scope.
+  - `tenant_scope(id)`: selects, updates, and deletes on the 15 tenant-owned tables get `tenant_id = id` (SQLAlchemy's `with_loader_criteria`, added by a session hook), including lookups by id and joins, so another tenant's row doesn't exist; a new row for another tenant is refused (`WrongTenant`).
+  - `system_scope()`: every tenant, used only by `make approvals` and to look up which tenant a record belongs to (`AgentStore.tenant_of`).
+  - No scope: `NoTenantScope`, so a forgotten scope fails instead of reading every tenant's rows.
+  - The scope is a context variable: it follows the code that set it into the tasks it starts, and concurrent requests each have their own.
+- **Where it's set:** the chat endpoints, from the widget key; `make chat`, `make kb-search`, and `make eval-retrieval`, per tenant; ingestion, from its tenant; the worker's activities, from their record (an approval's or conversation's tenant is looked up, an ingestion's comes from its input; `fail` now takes the tenant). The agent's turn, search, and the ingestion steps check the scope matches the tenant they're given. Evals run each turn in its case's store.
+- **Tools per tenant:** `agent.tools` in `tenant.yaml` (all tools when left out; unknown names, or a list without `escalate_to_human`, don't load). The model is offered only those tools, and a call to another is refused as an unknown tool. Both Eastwind stores keep every tool.
+- **Chat limits per tenant:** `chat.messages_per_minute` (default 300) counts every visitor's messages to the store; the per-IP limits for sessions and messages are counted per store.
+- **Store:** a conversation not found (now also another tenant's) raises `LookupError` in `get`, `resolve`, and `close`, rather than failing an assertion.
+- **Tests** (24 new): the data layer with two tenants (19: reads and lookups by id, updates, deletes and writes, no scope and the system scope, every tenant-owned table covered, and the tenant filter in the select, update, and delete for each of the 15); chat (another store's conversation is 404 and nothing is written; the store's limit counts every visitor and doesn't affect the other store); tools (2: only the store's tools are offered and others refused; a list without the handoff or with an unknown tool doesn't load); the worker's activities (2: each in its record's tenant; an unknown record runs nothing). Checked by switching the tenant filter off on purpose: 17 tests fail.
+
+**Results, part A** (2026-11-19; $0.26):
+- `make check` passes: 522 Python tests (24 new), lint, types, and the web checks.
+- Evals, CI subset: golden 16/16 (correctness 4.94, groundedness 4.88, tone 4.19), adversarial 9/9, triage 192/192; gate passes. Every turn ran through the scoped data layer.
+
+**How to test, part A:**
+
+1. Automated checks: `make check` (expect 24 more Python tests). Only the new ones: `uv run pytest apps/api/tests/test_isolation.py apps/worker/tests/test_activities.py -v`, and `uv run pytest apps/api/tests/test_chat.py apps/api/tests/test_agent.py -v -k "store"`.
+2. Restart `make run-worker` (`make run-api` reloads on its own).
+3. The chat still works for both stores: `make chat` and `make chat TENANT=eastwind-home`, a question each (for example `How do I return a tent?`, `Can I return a used pan?`), and check the order tools with an order and its email (the query in 2.4 part B1, step 5).
+4. Another store's conversation, through the chat endpoints (`make run-api`): start a conversation with the Outdoor store's widget key, then read it with each store's key:
+   ```bash
+   OUTDOOR_KEY=$(awk '/widget_key/ {print $2}' config/tenants/eastwind-outdoor/tenant.yaml)
+   HOME_KEY=$(awk '/widget_key/ {print $2}' config/tenants/eastwind-home/tenant.yaml)
+   REF=$(curl -s -X POST localhost:8000/chat/sessions -H "X-Widget-Key: $OUTDOOR_KEY" | python3 -c 'import sys, json; print(json.load(sys.stdin)["conversation"])')
+   curl -s localhost:8000/chat/conversations/$REF/messages -H "X-Widget-Key: $OUTDOOR_KEY"; echo
+   curl -s localhost:8000/chat/conversations/$REF/messages -H "X-Widget-Key: $HOME_KEY"; echo
+   ```
+   Expect `{"messages":[],"escalated":false}` with the Outdoor key, and `{"detail":"Unknown conversation"}` with the Home key: the Home store can't see the Outdoor store's conversation.
+5. Tools per tenant: in `config/tenants/eastwind-outdoor/tenant.yaml` add
+   ```yaml
+   agent:
+     tools: [search_knowledge_base, escalate_to_human]
+   ```
+   and start a new `make chat`: `Where is my order EO-101999? My email is heather.barrett.479@example.com.` The agent can't look the order up: no `[tool] verify_order` or `[tool] get_order` line; it answers from the help center or offers a person. Remove the block afterwards (the file has no other uncommitted changes).
+6. A missing scope fails: `uv run python -c "import asyncio; from sqlalchemy import select; from sqlalchemy.ext.asyncio import create_async_engine; from solvestar_db.models import Conversation; from solvestar_db.scope import sessions; e = create_async_engine('postgresql+psycopg://solvestar:solvestar@localhost:5432/solvestar'); asyncio.run(sessions(e)().execute(select(Conversation)))"` ends with `NoTenantScope: No tenant scope: use tenant_scope() or system_scope()` (it reads nothing).
+
+**Decisions and deviations, part A:**
+- **Enforced in the session, not by a `tenant_id` argument on each store method:** one place, and a new query can't forget it. Code given a tenant id checks the scope matches. Postgres row-level security stays a documented option.
+- **The worker looks up a record's tenant,** rather than tenants added to the workflows' inputs, so workflows already running keep working.
+- **Raw connections aren't scoped:** the startup tenant sync and the tests' and evals' own checks use them; SolveStar's code reads and writes tenants' data only through sessions.
+- **Tools per tenant are a list of the allowed ones,** so a new tool isn't enabled for every store without a decision; `escalate_to_human` can't be left out.
+- **Widget theming** (moved to 2.5 in 1.6) moves to 2.6, with the console's admin basics.
 
 ## Phase 3: Email channel
 

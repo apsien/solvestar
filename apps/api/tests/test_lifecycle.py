@@ -3,7 +3,7 @@ ConversationWorkflow runs, against the database, and the agent's part (reopening
 workflow). The workflow around the steps is tested in apps/worker."""
 
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,7 +14,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, select, update
 from sqlalchemy import text as sql
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_api.agent.agent import Agent, AgentEvent, TurnDone
 from solvestar_api.agent.lifecycle import STILL_WITH_THE_TEAM, LifecycleSteps
@@ -24,6 +24,7 @@ from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import load_tenant_configs
 from solvestar_db.models import Approval, Conversation, Message
+from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
 
 pytestmark = pytest.mark.anyio
@@ -37,6 +38,13 @@ TENANTS = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants"
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def scope() -> Iterator[None]:
+    """Each test works in the store's tenant scope, as a request or command for it does."""
+    with tenant_scope(TENANT):
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -95,7 +103,7 @@ def _setup(engine: AsyncEngine) -> Setup:
         Settings(prompts_dir=REPO_ROOT / "config" / "prompts"),
         workflows,
     )
-    store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
+    store = AgentStore(sessions(engine))
     steps = LifecycleSteps(store, systems, TENANTS, agent.ensure_ticket, agent.file_resolved)
     return Setup(agent, store, steps, systems, gateway, workflows)
 

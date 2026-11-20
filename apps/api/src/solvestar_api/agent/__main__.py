@@ -14,8 +14,6 @@ import asyncio
 import sys
 import uuid
 
-from sqlalchemy.ext.asyncio import async_sessionmaker
-
 from solvestar_api.agent.agent import (
     Agent,
     Escalated,
@@ -27,6 +25,7 @@ from solvestar_api.agent.agent import (
 )
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.services import build_services
+from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
 
 CHANNEL = "chat"
@@ -48,7 +47,7 @@ async def chat(tenant_id: str, conversation: str) -> None:
             services.settings,
             services.workflows,
         )
-        store = AgentStore(async_sessionmaker(services.engine, expire_on_commit=False))
+        store = AgentStore(sessions(services.engine))
         seen = len(await _history(store, tenant_id, conversation))
         _note(f"{tenant_id}, conversation {conversation}. Ctrl-D to quit.")
         while True:
@@ -114,7 +113,8 @@ def main() -> None:
     parser.add_argument("--conversation", default=f"cli-{uuid.uuid4().hex[:8]}")
     args = parser.parse_args()
     try:
-        asyncio.run(chat(args.tenant, args.conversation))
+        with tenant_scope(args.tenant):  # the chat's task starts with this scope
+            asyncio.run(chat(args.tenant, args.conversation))
     except KeyboardInterrupt:
         sys.exit(130)
 

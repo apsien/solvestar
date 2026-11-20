@@ -3,7 +3,7 @@ retention; and each step retried on its own, as the worker's KbIngestionWorkflow
 workflow is tested in apps/worker). Uses the fake gateway and the repository's help-center
 articles."""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from solvestar_api.gateway import GatewayCallError
 from solvestar_api.retrieval.ingest import IngestError, IngestSteps, ingest
 from solvestar_db.models import KBChunk, KBDocument, KBVersion
+from solvestar_db.scope import tenant_scope
 from solvestar_domain.errors import UpstreamError
 from solvestar_domain.models import Article
 
@@ -28,6 +29,13 @@ TENANT = "eastwind-outdoor"
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def scope() -> Iterator[None]:
+    """Each test works in the store's tenant scope, as a request or command for it does."""
+    with tenant_scope(TENANT):
+        yield
 
 
 @pytest.fixture
@@ -199,7 +207,7 @@ async def test_a_version_missing_a_document_is_not_activated(engine: AsyncEngine
 
     with pytest.raises(IngestError, match="13 documents, expected 14"):
         await steps.activate(TENANT, new.version_id, [*built, built[0]])
-    await steps.fail(new.version_id, "a document was missing")
+    await steps.fail(TENANT, new.version_id, "a document was missing")
 
     assert await _versions(engine) == [(1, "failed")]
     assert await _counts(engine, 1) == (0, 0)  # its rows are removed

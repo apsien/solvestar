@@ -674,6 +674,13 @@ Tenant-ready, not full multi-tenant SaaS (ADR-007):
 - Postgres row-level security is a documented hardening option, not enabled by default.
 - Not included: self-service onboarding, per-tenant billing, per-tenant databases.
 
+**As built (2.5 part A):**
+- **Tenant scope in the data layer** (`libs/db/.../scope.py`). Every statement through a SolveStar session needs a scope. `tenant_scope(id)` adds `tenant_id = id` to every select, update, and delete on the 15 tenant-owned tables (lookups by id and joins included), and refuses new rows for another tenant. `system_scope()` sees every tenant. Without a scope, the statement fails (`NoTenantScope`) rather than reading every tenant's rows.
+- **Where the scope comes from:** the chat endpoints, from the widget key (the turn's task inherits it); `make chat` and `make kb-search`, from `--tenant`; ingestion, from its tenant; the worker's activities, from their record: a conversation's or approval's tenant is looked up across tenants (`AgentStore.tenant_of`), then the step runs in that tenant's scope. Code given a tenant id (the agent's turn, search, ingestion steps) checks it matches the scope. Only `make approvals` (every tenant's pending approvals) and the startup tenant sync work across tenants.
+- **Tools per tenant:** `agent.tools` in `tenant.yaml` lists the tools the store's agent may use (all when left out; `escalate_to_human` is required). The model is offered only those, and a call to another is refused in code.
+- **Chat limits per tenant:** `chat.messages_per_minute` (default 300) counts every visitor's messages to the store; the per-IP limits are counted per store.
+- **Isolation tests** (`make check`, so CI): the data layer with two tenants (reads, lookups by id, updates, deletes, writes, a missing scope, and the tenant filter in each statement on every tenant-owned table); the chat endpoints (another store's conversation is 404, and nothing is written); search; the worker's activities.
+
 ---
 
 ## 14. Identity and Access

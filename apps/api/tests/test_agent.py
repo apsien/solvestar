@@ -4,7 +4,7 @@ recorded. Model replies are scripted; searches run against the outdoor help cent
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -33,6 +33,7 @@ from agent_fakes import (
 from alembic import command
 from alembic.config import Config
 from kb_fakes import FakeGateway, StaticHelpCenter, load_articles
+from pydantic import ValidationError
 from sqlalchemy import create_engine, func, select, update
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -58,7 +59,7 @@ from solvestar_api.agent.orders import NOT_VERIFIED
 from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
-from solvestar_api.tenants.config import load_tenant_configs
+from solvestar_api.tenants.config import AgentConfig, TenantConfig, load_tenant_configs
 from solvestar_db.models import (
     AgentMessage,
     AIDecision,
@@ -69,6 +70,7 @@ from solvestar_db.models import (
     OrderVerification,
     Verification,
 )
+from solvestar_db.scope import tenant_scope
 from solvestar_domain.channels import InboundMessage
 
 pytestmark = pytest.mark.anyio
@@ -83,6 +85,13 @@ UNVERIFIED_HANDOFF = f"{HANDOFF_REPLY} {ASK_FOR_EMAIL}"
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def scope() -> Iterator[None]:
+    """Each test works in the store's tenant scope, as a request or command for it does."""
+    with tenant_scope(TENANT):
+        yield
 
 
 @pytest.fixture(scope="module")
@@ -121,6 +130,7 @@ def _agent(
     engine: AsyncEngine,
     gateway: ScriptedGateway,
     systems: FakeSystems | None = None,
+    tenants: dict[str, TenantConfig] | None = None,
     **settings: Any,
 ) -> Agent:
     client = gateway.client()
@@ -129,7 +139,7 @@ def _agent(
         client,
         Retriever(engine, client, min_relevance=0.3),
         systems or FakeSystems(),
-        {config.id: config for config in load_tenant_configs(REPO_ROOT / "config" / "tenants")},
+        tenants or {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")},
         Settings(prompts_dir=REPO_ROOT / "config" / "prompts", **settings),
     )
 
@@ -267,6 +277,37 @@ async def test_parallel_tool_calls_return_together(engine: AsyncEngine) -> None:
 
     results = (await _rows(engine, AgentMessage, done.conversation_id))[2].content
     assert [r["tool_use_id"] for r in results] == ["toolu_a", "toolu_b"]
+
+
+async def test_a_store_offers_only_its_tools(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(
+                tool_use(
+                    "issue_refund",
+                    {"order_id": ORDER_ID, "amount": "10.00", "reason": "damaged", "skus": []},
+                )
+            ),
+            answer("A refund needs our team."),
+        ]
+    )
+    tenants = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
+    read_only = frozenset({"search_knowledge_base", "escalate_to_human"})
+    tenants[TENANT] = tenants[TENANT].model_copy(update={"agent": AgentConfig(tools=read_only)})
+
+    events = await _turn(_agent(engine, gateway, tenants=tenants), _ref(), "Refund my order")
+
+    offered = {tool["name"] for tool in gateway.resolution_requests()[0]["tools"]}
+    assert offered == read_only
+    finished = next(e for e in events if isinstance(e, ToolFinished))
+    assert finished.is_error and "Unknown tool" in finished.summary  # refused in code too
+
+
+def test_a_store_must_keep_the_handoff_tool() -> None:
+    with pytest.raises(ValidationError, match="escalate_to_human is required"):
+        AgentConfig(tools=frozenset({"search_knowledge_base"}))
+    with pytest.raises(ValidationError, match="unknown tools"):
+        AgentConfig(tools=frozenset({"escalate_to_human", "delete_everything"}))
 
 
 async def test_invalid_tool_input_goes_back_to_the_model(engine: AsyncEngine) -> None:

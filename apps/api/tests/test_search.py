@@ -4,6 +4,7 @@ degraded modes, and content gaps. Uses the fake gateway's word-overlap embedding
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic import command
@@ -13,8 +14,9 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_api.retrieval.ingest import ingest
-from solvestar_api.retrieval.search import Retriever
+from solvestar_api.retrieval.search import Retriever, SearchResult
 from solvestar_db.models import ContentGap
+from solvestar_db.scope import tenant_scope
 
 pytestmark = pytest.mark.anyio
 
@@ -63,8 +65,19 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
     await engine.dispose()
 
 
-def _retriever(engine: AsyncEngine, gateway: FakeGateway | None = None) -> Retriever:
-    return Retriever(engine, (gateway or FakeGateway()).client(), min_relevance=0.3)
+class _Scoped:
+    """Each search in its tenant's scope, as the agent's turn for that store runs it."""
+
+    def __init__(self, retriever: Retriever):
+        self._retriever = retriever
+
+    async def search(self, tenant_id: str, query: str, **options: Any) -> SearchResult:
+        with tenant_scope(tenant_id):
+            return await self._retriever.search(tenant_id, query, **options)
+
+
+def _retriever(engine: AsyncEngine, gateway: FakeGateway | None = None) -> _Scoped:
+    return _Scoped(Retriever(engine, (gateway or FakeGateway()).client(), min_relevance=0.3))
 
 
 async def _gaps(engine: AsyncEngine) -> list[str]:

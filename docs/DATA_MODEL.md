@@ -765,7 +765,7 @@ Each tenant is configured with its adapter and store (`config/tenants/eastwind-o
 
 | Topic | Convention |
 |---|---|
-| Tenant scoping | Every tenant-owned row has `tenant_id`; every query filters by it (enforced by the repository layer in item 2.5; isolation tests in CI) |
+| Tenant scoping | Every tenant-owned row has `tenant_id`; every statement through a SolveStar session is filtered by the current tenant scope, and fails without one (`solvestar_db.scope`, 2.5); isolation tests in CI |
 | Primary keys | UUID for SolveStar rows; identity `bigint` for `audit_events` (ordering); text for `tenants` (readable ids from config) |
 | Status-like columns | Plain text validated in application code, so adding a value needs no migration |
 | Timestamps | `timestamptz`, stored in UTC, defaulting to `now()` |

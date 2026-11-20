@@ -33,7 +33,7 @@ Run a service locally (each in its own terminal):
 make run-api              # SolveStar API on :8000 (chat endpoints; needs the gateway and Redis)
 make run-gateway          # LLM gateway on :8001
 make run-eastwind         # simulated Eastwind Commerce API on :8002
-make run-worker           # workflows on Temporal (approvals); Temporal's UI at http://localhost:8080
+make run-worker           # workflows on Temporal (approvals, conversations); Temporal's UI at http://localhost:8080
 make run-web              # web app on :3000: demo storefronts with the chat widget
 ```
 
@@ -93,7 +93,7 @@ apps/
   api/            API service: agent, knowledge-base ingestion and search (SolveStar database migrations)
   gateway/        LLM gateway: routes, retries, fallbacks, metering, embeddings and reranking
   eastwind-mock/  simulated Eastwind Commerce systems and help-center content
-  worker/         durable workflows on Temporal: approvals
+  worker/         durable workflows on Temporal: approvals, conversations (escalations, idle, close)
   web/            Next.js web app: the chat widget and its loader script, demo storefronts
 libs/
   domain/         domain models and ports (interfaces to customer systems)
@@ -131,7 +131,7 @@ docs/             plan, design, ADRs
 | `make eval-retrieval` | Measure retrieval quality on the test questions (calls Voyage; about a cent per run) |
 | `make clear-embedding-cache` | Delete cached embeddings; the next ingest embeds every chunk again |
 | `make chat [TENANT=…] [CONVERSATION=…]` | Chat with the agent in the terminal (calls Claude and Voyage; about a cent per message) |
-| `make run-worker` | The worker: workflows on Temporal, such as approvals (needs `make up`) |
+| `make run-worker` | The worker: workflows on Temporal for approvals and conversations (needs `make up`) |
 | `make approvals` | Approvals waiting for a decision |
 | `make approve ID=… BY=… [NOTE=…]`, `make reject ID=… BY=… NOTE=…` | Decide an approval; the worker makes an approved change and tells the customer (until the console, item 2.6) |
 | `make eval [SUITE=…] [ONLY=…] [PROMPT=…] [MODEL=…]` | Run the evals (golden conversations, adversarial cases, triage) against the real models in throwaway databases, with a report and a regression gate (about $0.50; needs `make up`) |

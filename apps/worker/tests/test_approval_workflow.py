@@ -19,7 +19,9 @@ from solvestar_worker.workflows import REFUSED, ApprovalWorkflow
 
 # A hung test (Temporal's test server, a worker that doesn't shut down) fails with a stack
 # dump instead of blocking the run; each takes a few seconds.
-pytestmark = [pytest.mark.anyio, pytest.mark.timeout(60)]
+# "thread": a hang inside the Temporal SDK's native code is stopped too, with every
+# thread's stack printed.
+pytestmark = [pytest.mark.anyio, pytest.mark.timeout(60, method="thread")]
 
 QUEUE = "test-approvals"
 SLA = timedelta(hours=24)
@@ -33,6 +35,15 @@ def anyio_backend() -> str:
 @pytest.fixture(scope="module")
 async def env() -> AsyncIterator[WorkflowEnvironment]:
     async with await WorkflowEnvironment.start_time_skipping() as env:
+        yield env
+
+
+@pytest.fixture(scope="module")
+async def real_server() -> AsyncIterator[WorkflowEnvironment]:
+    """Temporal's dev server: a real server, for stopping a worker (the time-skipping test
+    server isn't told a worker stopped, so the worker's shutdown can wait over a minute for
+    its last poll)."""
+    async with await WorkflowEnvironment.start_local() as env:
         yield env
 
 
@@ -135,12 +146,13 @@ async def test_no_answer_is_retried_then_handed_over(env: WorkflowEnvironment) -
     assert never.calls[-1] == ("finish", "no_answer", "")
 
 
-async def test_a_waiting_approval_survives_a_restart(env: WorkflowEnvironment) -> None:
+async def test_a_waiting_approval_survives_a_restart(real_server: WorkflowEnvironment) -> None:
     before, after = Steps(), Steps()
-    async with _worker(env.client, before):
-        handle = await _start(env.client)
+    client = real_server.client
+    async with _worker(client, before):
+        handle = await _start(client)
     # The worker is gone; the workflow waits in Temporal. A new worker picks it up.
-    async with _worker(env.client, after):
+    async with _worker(client, after):
         await handle.signal(DECIDE_SIGNAL, Decision(approved=True, by="sam"))
 
         assert await handle.result() == "done"

@@ -44,7 +44,7 @@ run-gateway:
 run-eastwind:
 	uv run uvicorn eastwind_mock.main:app --reload --port 8002
 
-# The worker: workflows on Temporal (`make up`), such as approvals (DESIGN.md §11).
+# The worker: workflows on Temporal (`make up`): approvals and conversations (DESIGN.md §11).
 run-worker:
 	uv run python -m solvestar_worker
 

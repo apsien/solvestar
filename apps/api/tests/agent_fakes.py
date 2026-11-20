@@ -34,6 +34,8 @@ from solvestar_domain.models import (
     ReturnStatus,
     Shipment,
     ShipmentStatus,
+    Ticket,
+    TicketComment,
     TrackingEvent,
 )
 
@@ -409,6 +411,8 @@ class FakeHelpdesk:
             "requester_email": requester_email,
             "key": idempotency_key,
             "comments": [],
+            "comment_times": [],
+            "status": "open",
         }
         return ticket_id
 
@@ -416,6 +420,24 @@ class FakeHelpdesk:
         if self.down:
             raise UpstreamError("Helpdesk returned 503")
         self.tickets[ticket_id]["comments"].append((author, body))
+        self.tickets[ticket_id]["comment_times"].append(datetime.now(UTC))
+
+    async def get_ticket(self, ticket_id: str) -> Ticket | None:
+        if self.down:
+            raise UpstreamError("Helpdesk returned 503")
+        ticket = self.tickets.get(ticket_id)
+        if ticket is None:
+            return None
+        comments = [
+            TicketComment(author=author, created_at=at)
+            for (author, _), at in zip(ticket["comments"], ticket["comment_times"], strict=True)
+        ]
+        return Ticket(id=ticket_id, status=ticket["status"], comments=comments)
+
+    async def set_status(self, ticket_id: str, status: str) -> None:
+        if self.down:
+            raise UpstreamError("Helpdesk returned 503")
+        self.tickets[ticket_id]["status"] = status
 
 
 @dataclass

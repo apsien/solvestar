@@ -4,6 +4,7 @@ activities (activities.py), which do everything that touches the database or oth
 
 from contextlib import suppress
 from datetime import timedelta
+from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -11,6 +12,8 @@ from temporalio.exceptions import ActivityError, ApplicationError
 
 with workflow.unsafe.imports_passed_through():
     from solvestar_api.agent.approvals import DECIDE_SIGNAL, WORKFLOW, ApprovalInput, Decision
+    from solvestar_api.agent.lifecycle import ConversationState, TicketState
+    from solvestar_api.agent.workflows import CONVERSATION_WORKFLOW, ConversationInput
 
 STEP_TIMEOUT = timedelta(seconds=30)
 # Making an approved change: retried with the same key while the store doesn't answer, for
@@ -77,3 +80,118 @@ async def _step(name: str, *args: object) -> None:
 async def _finish(approval_id: str, outcome: str, detail: str | None = None) -> str:
     await _step("finish", approval_id, outcome, detail)
     return outcome
+
+
+# A handoff's ticket, while the helpdesk doesn't answer: every 5 s doubling to 10 min, for a
+# day.
+TICKET_RETRY = RetryPolicy(
+    initial_interval=timedelta(seconds=5),
+    backoff_coefficient=2,
+    maximum_interval=timedelta(minutes=10),
+)
+TICKET_TIMEOUT = timedelta(days=1)
+TICKET_POLL = timedelta(minutes=15)  # how often an escalated conversation's ticket is read
+HELPDESK_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=5), maximum_attempts=20)
+
+
+@workflow.defn(name=CONVERSATION_WORKFLOW)
+class ConversationWorkflow:
+    """One per conversation, from its first answered turn until it's closed. Its state is
+    the conversation's status in the database, read at each step; signals only wake it up:
+    `message` (the AI answered, so the idle timer starts again) and `escalated` (handed to
+    the support team). Returns why it ended."""
+
+    def __init__(self) -> None:
+        self._events = 0
+
+    @workflow.signal(name="message")
+    def message(self) -> None:
+        self._events += 1
+
+    @workflow.signal(name="escalated")
+    def escalated(self) -> None:
+        self._events += 1
+
+    @workflow.run
+    async def run(self, request: ConversationInput) -> str:
+        conversation_id = request.conversation_id
+        while True:
+            if workflow.info().is_continue_as_new_suggested():
+                workflow.continue_as_new(request)
+            state: ConversationState = await _call(
+                "state", conversation_id, result_type=ConversationState
+            )
+            match state.status:
+                case "active" | "pending_approval":
+                    if not await self._quiet_for(state.wait_seconds):
+                        continue  # a new event: read the status again
+                    if state.status == "active" and await _call("resolve_idle", conversation_id):
+                        await _call("file_resolved", conversation_id, retry=HELPDESK_RETRY)
+                case "escalated":
+                    ended = await self._follow_ticket(conversation_id)
+                    if ended:
+                        return ended
+                case "resolved":
+                    if await self._quiet_for(state.wait_seconds):
+                        await _call("close", conversation_id)
+                case _:
+                    return state.status  # closed
+
+    async def _quiet_for(self, seconds: float) -> bool:
+        """Waits up to `seconds` for a signal; True if none came."""
+        seen = self._events
+        try:
+            await workflow.wait_condition(
+                lambda: self._events != seen, timeout=timedelta(seconds=max(seconds, 1))
+            )
+        except TimeoutError:
+            return True
+        return False
+
+    async def _follow_ticket(self, conversation_id: str) -> str | None:
+        """Follows an escalated conversation's ticket until it's solved. Returns why the
+        workflow ends, or None to read the conversation again."""
+        try:
+            ticket_id = await workflow.execute_activity(
+                "ensure_ticket",
+                conversation_id,
+                schedule_to_close_timeout=TICKET_TIMEOUT,
+                start_to_close_timeout=STEP_TIMEOUT,
+                retry_policy=TICKET_RETRY,
+            )
+        except ActivityError:
+            return "no_ticket"  # recorded as ticket.failed; the team can still find it
+        if ticket_id is None:
+            return "no_helpdesk"
+        while not workflow.info().is_continue_as_new_suggested():
+            ticket: TicketState = await _call(
+                "ticket", conversation_id, retry=HELPDESK_RETRY, result_type=TicketState
+            )
+            if ticket.status is None:
+                return "no_ticket"
+            if ticket.status == "solved":
+                await _call("ticket_solved", conversation_id)
+                return None
+            waiting_for_reply = (
+                not ticket.replied and not ticket.missed and ticket.due_in is not None
+            )
+            if waiting_for_reply and ticket.due_in is not None and ticket.due_in <= 0:
+                await _call("sla_missed", conversation_id, retry=HELPDESK_RETRY)
+                continue
+            pause = TICKET_POLL.total_seconds()
+            if waiting_for_reply and ticket.due_in is not None:
+                pause = min(pause, ticket.due_in + 1)
+            await workflow.sleep(timedelta(seconds=pause))
+        return None
+
+
+async def _call(
+    name: str, *args: object, retry: RetryPolicy | None = None, result_type: type | None = None
+) -> Any:
+    return await workflow.execute_activity(
+        name,
+        args=list(args),
+        start_to_close_timeout=STEP_TIMEOUT,
+        retry_policy=retry,
+        result_type=result_type,
+    )

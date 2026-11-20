@@ -19,3 +19,9 @@ notifications:
   store: home
 brand:
   description: "home goods: bedding, bath, cookware, kitchen, lighting, rugs, furniture, and decor"
+# The support team's hours: a conversation handed to it should get a first reply within
+# first_response_hours of these hours (Eastwind's help center doesn't say; assumed).
+support:
+  timezone: America/Los_Angeles
+  hours: {mon: "09:00-17:00", tue: "09:00-17:00", wed: "09:00-17:00", thu: "09:00-17:00", fri: "09:00-17:00"}
+  first_response_hours: 4

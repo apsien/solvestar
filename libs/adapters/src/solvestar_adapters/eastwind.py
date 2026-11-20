@@ -27,6 +27,8 @@ from solvestar_domain.models import (
     ReturnStatus,
     Shipment,
     ShipmentStatus,
+    Ticket,
+    TicketComment,
     TrackingEvent,
 )
 
@@ -87,6 +89,20 @@ class EastwindAdapter:
         await self._post(
             f"/helpdesk/tickets/{ticket_id}/comments", {"body": body, "author": author}
         )
+
+    async def get_ticket(self, ticket_id: str) -> Ticket | None:
+        data = await self._get(f"/helpdesk/tickets/{ticket_id}")
+        return None if data is None else _parse(_ticket, data)
+
+    async def set_status(self, ticket_id: str, status: str) -> None:
+        try:
+            response = await self._client.patch(
+                f"/stores/{self._store}/helpdesk/tickets/{ticket_id}", json={"status": status}
+            )
+        except httpx2.HTTPError as exc:
+            raise UpstreamError(f"Eastwind API request failed: {exc!r}") from exc
+        if response.status_code != 200:
+            raise UpstreamError(f"Eastwind API returned {response.status_code} for a ticket status")
 
     async def send_verification_code(
         self, customer_id: str, code: str, expires_at: datetime
@@ -193,6 +209,17 @@ class EastwindAdapter:
         except ValueError as exc:
             raise UpstreamError(f"Eastwind API returned invalid JSON for {path}") from exc
         return data
+
+
+def _ticket(data: Json) -> Ticket:
+    return Ticket(
+        id=str(data["id"]),
+        status=data["status"],
+        comments=[
+            TicketComment(author=c["author"], created_at=datetime.fromisoformat(c["created_at"]))
+            for c in data["comments"]
+        ],
+    )
 
 
 def _parse[T](mapper: Callable[[Json], T], data: Json) -> T:

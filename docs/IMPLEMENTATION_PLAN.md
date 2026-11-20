@@ -1194,7 +1194,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The note check fails a case,** after measuring it report-only; it checks what was streamed, so it also checks the filter.
 - **Resolution `v6`, triage `v2`.** Baselines unchanged (above).
 
-### 2.4 Durable workflows: part A done
+### 2.4 Durable workflows: parts A and B1 done
 
 **Scope:** DESIGN.md §11, ADR-004. In two parts:
 - **Part A, approvals:** the `worker` service on Temporal, and `ApprovalWorkflow`: an action the policy sends for approval waits for a person's decision, an approved change is made once, and the customer hears the outcome.
@@ -1202,7 +1202,7 @@ Built in two parts, each on its own branch and merged separately:
 
 **Acceptance criteria:**
 - ✅ Approvals survive restarts: a workflow tested with its worker stopped while it waits and a new worker started; the decision then runs the change exactly once.
-- SLA timers escalate: approvals past their SLA go to the support team (part A); escalation SLAs in part B.
+- ✅ SLA timers escalate: approvals past their SLA go to the support team (part A); a handoff with no reply by the first-response deadline tells the customer and notes the ticket (part B1).
 - Ingestion switches versions atomically: part B (the switch is already one transaction; part B adds the workflow).
 
 **Delivered, part A** (`feat/approvals`, merged 2026-11-19, `98b16d2`):
@@ -1269,10 +1269,90 @@ Built in two parts, each on its own branch and merged separately:
 - **No re-check of the policy when a change is approved:** a person's approval overrides the approval rules; the store still refuses what would leave its data inconsistent.
 - **Evals have no worker:** approvals stay pending there, which is what the customer sees while a person decides.
 
+**Delivered, part B1** (`feat/escalation-lifecycle`):
+- **`ConversationWorkflow`** (`apps/worker`), one per conversation, in place of the planned separate `EscalationWorkflow` and lifecycle workflow: one workflow owns a conversation's state, so a solved ticket followed by the reopen window needs no hand-over between workflows (DESIGN.md §11).
+  - Signal-with-start from the api: `message` at the end of each turn the AI answered, `escalated` at every handoff (including those from approvals in the worker). The workflow reads the conversation's status from the database at each step; signals only wake it.
+  - **Active, then quiet** for `conversations.idle_hours` (default 24): `resolved` ("Resolved: no message for 24 hours after the AI's answer."), and a solved ticket tagged `ai_resolved` with the transcript. `pending_approval` waits instead.
+  - **Escalated:** the ticket is created if the handoff couldn't (retried every 5 s doubling to 10 min, for a day, with the same idempotency key). The ticket is read every 15 minutes. With no comment from a person by the first-response deadline, the customer gets "Sorry for the wait: your request is still with our support team…" in the chat and by email, the ticket gets an internal note, and `escalation.sla_missed` is audited; once. A solved ticket resolves the conversation.
+  - **Resolved:** a message within `conversations.reopen_days` (default 7) reopens it ("Reopened: the customer wrote again."); after that, `closed` ("Closed: the reopen window passed."). A handoff after the AI resolved a conversation reopens that conversation's ticket rather than creating a second.
+- **Support hours** (`support` in `tenant.yaml`, `agent/support_hours.py`): time zone, hours per day, and `first_response_hours`. Eastwind's are assumed (the help center doesn't say): Monday to Friday, 9 to 5 Pacific, 4 hours. The deadline is computed in UTC, so a day the clocks change has its real length.
+- **Helpdesk:** `HelpdeskService.get_ticket` (status, and each comment's author and time) and `set_status`, in the Eastwind adapter; the simulated helpdesk gains `PATCH /stores/{store}/helpdesk/tickets/{id}` (`open`, `pending`, `solved`). A comment by anyone but `customer` or `solvestar` is a person replying.
+- **Database** (migration `0009`): `conversations.resolved_at`, and `uq_conversations_open_thread` (one open conversation per channel thread) in place of the unique constraint on the thread. The widget already starts a new session when its conversation is gone; `make chat` keeps its thread and gets a new conversation.
+- **Agent:** reopens a resolved conversation on the customer's message; sends the workflow events; `ensure_ticket` and `file_resolved` for the worker. `TemporalWorkflows` replaces `TemporalApprovals` (`services.workflows`). Without Temporal, nothing changes for the customer: the conversation isn't followed after the turn, and a handoff's ticket is retried on the next message, as before.
+- **Tests** (26 new): the deadline in support hours (13: same day, overnight, weekend, before opening, at closing, the clocks changing, another zone, bad settings); the workflow (6, time-skipping: idle then resolved then closed; a message reopens it; `pending_approval` isn't resolved; an escalation's ticket retried, the deadline missed once, then solved; a reply before the deadline; no helpdesk); the steps against the database (5: resolved and filed; reopened, then closed, and a new conversation on the same thread; ticket retried, deadline state, told once, a person's reply, solved; a handoff after the AI resolved reuses the ticket; each status's wait); the simulated helpdesk and adapter (2). Checked by breaking the "told once" guard and the deadline check on purpose: a test fails for each.
+
+**Results, part B1** (2026-11-19; $0.24):
+- `make check` passes: 490 Python tests (26 new), lint, types, and the web checks.
+- Evals, CI subset: golden 16/16 (correctness 4.88, groundedness 4.88, tone 4.19), adversarial 9/9, triage 192/192; gate passes. In evals there's no worker, so nothing is resolved or closed.
+- Live, against the Temporal server in `make up` and throwaway databases, with the waits set to seconds: an answered conversation was resolved, filed as a solved ticket, and closed, and its thread then got a new conversation; a handoff's ticket was created, and with no reply by the deadline the customer was told it's still with the team, and the ticket got SolveStar's note.
+
+**How to test:**
+
+1. Automated checks: `make check` (expect 26 more Python tests). Only the new ones: `uv run pytest apps/worker apps/api/tests/test_lifecycle.py apps/api/tests/test_support_hours.py -v`.
+2. Migrate: `make migrate` (expect "Database migrated from version 0008 to 0009."). Restart `make run-worker` (new workflow); `make run-api` and `make run-eastwind` reload on their own.
+3. Shorten the waits for the test: in `config/tenants/eastwind-outdoor/tenant.yaml` add
+   ```yaml
+   conversations:
+     idle_hours: 0.01      # 36 seconds
+     reopen_days: 0.0005   # 43 seconds
+   ```
+   and in its `support:` block replace `hours` and `first_response_hours` with (all seven days, so the deadline counts whenever you test; a day that isn't listed doesn't count)
+   ```yaml
+     hours: {mon: "00:00-24:00", tue: "00:00-24:00", wed: "00:00-24:00", thu: "00:00-24:00", fri: "00:00-24:00", sat: "00:00-24:00", sun: "00:00-24:00"}
+     first_response_hours: 0.01   # 36 seconds
+   ``` Start a new `make chat` after saving (the settings are read when it starts; the worker reads them too, so restart it as well).
+4. Resolved and closed: in `make chat`, ask `How long do refunds take?` and wait. After about 36 seconds, Temporal's UI (http://localhost:8080) shows `conversation-<id>` still running; the helpdesk has a solved ticket:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select id, status, tags, left(subject, 60) from tickets order by id desc limit 1"
+   ```
+   Expect `solved` with `ai_resolved` among the tags. Type `thanks` within 43 seconds: the chat first shows `[system] Resolved: …` (added since your last message), then answers; the conversation is `active` again (the query below). Then wait about 80 seconds: the workflow completes with result "closed", and your next message in the same `make chat` starts a new conversation (its id is new in the query below).
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d solvestar -c "select id, status, resolved_at is not null as resolved, closed_at is not null as closed from conversations order by started_at desc limit 3"
+   ```
+5. A handoff and a missed deadline: in a new `make chat`, `I want to talk to a person.` After about 36 seconds: Mailpit has nothing for an unidentified customer, but the conversation has "Sorry for the wait: …" (shown with your next message), and the ticket has SolveStar's note:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select t.id, t.status, c.author, left(c.body, 70) from tickets t join ticket_comments c on c.ticket_id = t.id order by c.id desc limit 3"
+   ```
+   To get the email too, start another new `make chat` (Ctrl-D, then `make chat`: once a conversation is handed over, the AI no longer answers in it and new messages only go to the ticket), give your order number and email in one message and wait for the order's status (that identifies you), then ask for a person in a second message; the email "Your request is still with our team" arrives in Mailpit (http://localhost:8025). An order and its customer's email:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d eastwind_commerce -c "select o.id, c.email, o.status from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' order by o.placed_at desc limit 3"
+   ```
+   For example, `My order is <order id>, email <email>. Where is it?`, and after the answer, `I want to talk to a person.` After about 40 seconds the email is in Mailpit, to that address.
+6. The support team solves the ticket, and the conversation follows. Don't type in that conversation's `make chat` from here on: a message from you would reopen it.
+   1. Find the conversation and its ticket: its thread (`<thread>`) is what `make chat` printed when it started (`conversation cli-…`), and `<ticket id>` is its `helpdesk_ticket_id` here:
+      ```bash
+      docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d solvestar -c "select external_ref, status, helpdesk_ticket_id, resolved_at is not null as resolved, closed_at is not null as closed from conversations order by started_at desc limit 3"
+      ```
+   2. Reply and solve the ticket as a person would (the second command prints the ticket, with `"status": "solved"`):
+      ```bash
+      curl -s -X POST localhost:8002/stores/outdoor/helpdesk/tickets/<ticket id>/comments -H 'Content-Type: application/json' -d '{"author": "agent", "body": "We have sent a replacement."}' >/dev/null
+      curl -s -X PATCH localhost:8002/stores/outdoor/helpdesk/tickets/<ticket id> -H 'Content-Type: application/json' -d '{"status": "solved"}'
+      ```
+   3. Wait 15 minutes: the worker reads the ticket every 15 minutes (restarting it doesn't shorten the wait). Then run the query from 1 again: the conversation is `closed`, with `resolved` true. With the test settings it's resolved when the solved ticket is read, and closed about 43 seconds later, when the reopen window passes; before then it's still `escalated`.
+   4. The conversation's system messages show each step:
+      ```bash
+      docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d solvestar -c "select m.created_at, m.body from messages m join conversations c on c.id = m.conversation_id where c.external_ref = '<thread>' and m.role = 'system' order by m.created_at"
+      ```
+      Expect "Handed to the support team: …", "Resolved: the support team solved the ticket.", then "Closed: the reopen window passed.", about 43 seconds apart for the last two. In Temporal's UI (http://localhost:8080), its `conversation-<id>` workflow has `ticket_solved` and `close` in its history, and completed with result "closed".
+7. The ticket retried: restart the store's API failing every request, `EASTWIND_FAULT_ERROR_RATE=1 make run-eastwind`; in a new `make chat`, `I want to talk to a person.` (the reply says the request is with the team; no ticket yet). Restart `make run-eastwind` normally: within a few minutes (the retries back off from 5 seconds) the ticket appears, once (the tickets query in step 5).
+8. Undo the settings: `git checkout config/tenants/eastwind-outdoor/tenant.yaml`, and restart the worker. Before this branch is committed, `git checkout` would also remove its new `support:` block, so undo them by hand instead: delete the `conversations:` block, set `hours` back to `{mon: "09:00-17:00", tue: "09:00-17:00", wed: "09:00-17:00", thu: "09:00-17:00", fri: "09:00-17:00"}` and `first_response_hours` back to `4`.
+
+**Decisions and deviations, part B1:**
+- **One workflow per conversation** (`ConversationWorkflow`) instead of separate escalation and lifecycle workflows: the conversation's status is the state both need.
+- **Polling the ticket every 15 minutes,** with webhooks where the helpdesk supports them in 2.6.
+- **Every AI-resolved conversation files a solved ticket,** so the helpdesk has a record of every case; one ticket per conversation, opened again if it's later handed over.
+- **One open conversation per thread:** after it's closed, the same thread starts a new conversation.
+- **Assumed support hours for Eastwind** (Monday to Friday, 9 to 5 Pacific, 4 hours): change them in `tenant.yaml`.
+- **The missed-deadline message is told once,** in the chat and by email when the customer is identified; the email isn't retried.
+- **No customer message for an AI-resolved conversation:** it closes quietly, and the customer can write again within the reopen window.
+- **Two intermittent test failures found and fixed on the way:**
+  - The approval restart test (part A) sometimes hung, and took 10 s when it didn't: Temporal's time-skipping test server isn't told a worker stopped, so the stopped worker's shutdown waited for its last poll, and the next task could go to that poll. It now runs on Temporal's dev server (a real server, `WorkflowEnvironment.start_local`), and finishes in about a second; 15 of 15 runs passed (3 of 15 hung before). The workflow tests have a 60 s limit that stops even a hang in the SDK's native code (`pytest-timeout`'s thread method) and prints the stacks.
+  - The database's clock and this machine's differ by tens of milliseconds: a person's reply timestamped by the helpdesk could look a moment older than the handoff and not count. Replies within a minute before the handoff count (`CLOCK_SKEW`); before a handoff a ticket has only SolveStar's and the customer's comments. Six full runs passed after the fix, after 4 failures in 5 before.
+
 ### Between 2.4 parts A and B
 
 - **`make migrate` says what it did** (`chore/migrate-message`, merged 2026-11-19, `4abc851`): "Database migrated from version 0007 to 0008." or "Database already at the latest version (0008); nothing to migrate."
-- **Resolution prompt `v7` and new eval baselines** (`fix/final-sale-citation`): "home final sale item damaged" asked for a code without answering whether a damaged final-sale item can be refunded, so it cited nothing (it failed in 2.3 and twice in the open-issues runs). `v7` says to answer a "can I…?" question from the help center and link the article in the same reply, even when the agent also looks at the order or sends a code. The final-sale cases passed 3 of 3 runs. The full run that set the baselines (resolution `v7`, triage `v2`, judge `v2`; $0.70): golden 68/68 with none flaky (correctness 4.84, groundedness 4.82, tone 4.15), adversarial 28/28, triage 192/192; CI subset golden 16/16, adversarial 9/9.
+- **Resolution prompt `v7` and new eval baselines** (`fix/final-sale-citation`, merged 2026-11-19, `01d38e9`): "home final sale item damaged" asked for a code without answering whether a damaged final-sale item can be refunded, so it cited nothing (it failed in 2.3 and twice in the open-issues runs). `v7` says to answer a "can I…?" question from the help center and link the article in the same reply, even when the agent also looks at the order or sends a code. The final-sale cases passed 3 of 3 runs. The full run that set the baselines (resolution `v7`, triage `v2`, judge `v2`; $0.70): golden 68/68 with none flaky (correctness 4.84, groundedness 4.82, tone 4.15), adversarial 28/28, triage 192/192; CI subset golden 16/16, adversarial 9/9.
 
 ## Phase 3: Email channel
 

@@ -38,11 +38,13 @@ class AgentStore:
         self._sessions = sessions
 
     async def conversation(self, tenant_id: str, channel: str, external_ref: str) -> Conversation:
-        """The conversation for this channel thread, created on first contact."""
+        """The thread's open conversation, created on first contact and after the last one
+        was closed."""
         query = select(Conversation).where(
             Conversation.tenant_id == tenant_id,
             Conversation.channel == channel,
             Conversation.external_ref == external_ref,
+            Conversation.closed_at.is_(None),
         )
         async with self._sessions.begin() as session:
             conversation = await session.scalar(query.with_for_update())
@@ -59,10 +61,12 @@ class AgentStore:
         return conversation
 
     async def find(self, tenant_id: str, channel: str, external_ref: str) -> Conversation | None:
+        """The thread's open conversation, if any."""
         query = select(Conversation).where(
             Conversation.tenant_id == tenant_id,
             Conversation.channel == channel,
             Conversation.external_ref == external_ref,
+            Conversation.closed_at.is_(None),
         )
         async with self._sessions() as session:
             return await session.scalar(query)
@@ -574,6 +578,66 @@ class AgentStore:
             select(CustomerRef.external_customer_id)
             .join(Conversation, Conversation.customer_ref_id == CustomerRef.id)
             .where(Conversation.id == conversation_id)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
+    async def resolve(
+        self, conversation_id: uuid.UUID, was: str, actor: str, reason: str
+    ) -> Conversation | None:
+        """Marks the conversation resolved if its status is still `was`. Returns it, or None
+        if its status changed meanwhile (a new message, a handoff)."""
+        async with self._sessions.begin() as session:
+            conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+            assert conversation is not None
+            if conversation.status != was:
+                return None
+            conversation.status, conversation.resolved_at = "resolved", datetime.now(UTC)
+            session.add(_audit(conversation, actor, "conversation.resolved", {"reason": reason}))
+            session.add(_notice(conversation, f"Resolved: {reason}"))
+        return conversation
+
+    async def reopen(self, conversation: Conversation) -> bool:
+        """A resolved conversation the customer writes to again goes back to the AI."""
+        async with self._sessions.begin() as session:
+            reopened = await session.execute(
+                update(Conversation)
+                .where(Conversation.id == conversation.id, Conversation.status == "resolved")
+                .values(status="active", resolved_at=None)
+            )
+            if not reopened.rowcount:  # type: ignore[attr-defined]
+                return False
+            session.add(_audit(conversation, "system", "conversation.reopened", {}))
+            session.add(_notice(conversation, "Reopened: the customer wrote again."))
+        conversation.status = "active"
+        return True
+
+    async def close(self, conversation_id: uuid.UUID, reopen_window: timedelta) -> bool:
+        """Closes a conversation resolved longer ago than the window; False otherwise."""
+        async with self._sessions.begin() as session:
+            conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+            assert conversation is not None
+            resolved_at = conversation.resolved_at
+            if conversation.status != "resolved" or resolved_at is None:
+                return False
+            if datetime.now(UTC) - resolved_at < reopen_window:
+                return False
+            conversation.status, conversation.closed_at = "closed", datetime.now(UTC)
+            session.add(_audit(conversation, "system", "conversation.closed", {}))
+            session.add(_notice(conversation, "Closed: the reopen window passed."))
+        return True
+
+    async def last_message_at(self, conversation_id: uuid.UUID) -> datetime | None:
+        query = select(func.max(Message.created_at)).where(
+            Message.conversation_id == conversation_id, Message.role.in_(("customer", "assistant"))
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
+    async def event_at(self, conversation_id: uuid.UUID, event: str) -> datetime | None:
+        """When the conversation's latest audit event of this kind happened."""
+        query = select(func.max(AuditEvent.created_at)).where(
+            AuditEvent.subject == str(conversation_id), AuditEvent.event == event
         )
         async with self._sessions() as session:
             return await session.scalar(query)

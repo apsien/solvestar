@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), and `0008_approvals` (item 2.4). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -269,16 +269,17 @@ One row per support conversation on any channel. SolveStar's working record; the
 | `channel` | text | `chat` or `email` (later `sms`, `whatsapp`, `voice`) |
 | `external_ref` | text, nullable | Channel thread id: chat session id or email thread id |
 | `customer_ref_id` | uuid, FK → `customers_ref.id`, nullable, indexed | Set once the customer is identified |
-| `status` | text | Lifecycle state ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)): `active` and `escalated` from item 1.5; `pending_approval`, `resolved`, `closed` from Phase 2 |
+| `status` | text | Lifecycle state ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)): `active` and `escalated` from item 1.5; `pending_approval`, `resolved`, `closed` from item 2.4 |
 | `intent` | text, nullable | Latest specific triage intent, e.g. `order_status`; `other` (greetings, thanks) does not replace an earlier one |
 | `stage` | text | Rollout stage applied to this conversation (`shadow`, `assist`, `canary`, `production`), fixed at start so behaviour is consistent within a conversation |
 | `assigned_to` | text, nullable | Human agent or queue after escalation |
-| `helpdesk_ticket_id` | text, nullable | The ticket created in the tenant's helpdesk at escalation (item 1.5) |
+| `helpdesk_ticket_id` | text, nullable | The conversation's ticket in the tenant's helpdesk: created at escalation (item 1.5), or when the AI resolved it (item 2.4); one per conversation |
 | `started_at` | timestamptz | |
-| `closed_at` | timestamptz, nullable | |
+| `resolved_at` | timestamptz, nullable | When it was last resolved; the reopen window counts from here (item 2.4) |
+| `closed_at` | timestamptz, nullable | Set when the reopen window passes (item 2.4) |
 
 Constraints and indexes:
-- `uq_conversations_tenant_id_channel_external_ref`: the same chat session or email thread maps to one conversation, so redelivered email or a reconnecting widget cannot create duplicates.
+- `uq_conversations_open_thread` (unique on tenant, channel, and `external_ref` where `closed_at` is null; item 2.4, replacing `uq_conversations_tenant_id_channel_external_ref`): a chat session or email thread has one open conversation, so redelivered email or a reconnecting widget cannot create duplicates; after it's closed, the thread's next message starts a new one.
 - `ix_conversations_tenant_id_status`: the console's "open conversations for this tenant" queries.
 
 #### `messages`

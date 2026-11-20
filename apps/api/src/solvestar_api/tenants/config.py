@@ -1,11 +1,13 @@
 """Tenant configuration files: config/tenants/<tenant-id>/tenant.yaml (DESIGN.md §13), and
 the tenant's policy for the agent's actions beside it, policy.yaml (DESIGN.md §8)."""
 
+import re
 from pathlib import Path
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from solvestar_policy.rules import Policy, load_policy
 
@@ -70,6 +72,52 @@ class ApprovalsConfig(BaseModel):
     sla_hours: float = Field(default=24, gt=0)
 
 
+Day = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+class SupportConfig(BaseModel):
+    """When the support team works, and how soon it answers a conversation handed to it
+    (DESIGN.md §11). The first-response deadline counts only these hours."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    timezone: str  # IANA, such as America/Los_Angeles
+    hours: dict[Day, str]  # "09:00-17:00"; days left out are closed
+    first_response_hours: float = Field(gt=0)
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_zone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown time zone {value!r}") from exc
+        return value
+
+    @field_validator("hours")
+    @classmethod
+    def _ranges(cls, value: dict[Day, str]) -> dict[Day, str]:
+        if not value:
+            raise ValueError("at least one day needs support hours")
+        for day, span in value.items():
+            match = re.fullmatch(r"(\d\d):(\d\d)-(\d\d):(\d\d)", span)
+            if not match:
+                raise ValueError(f"{day}: expected HH:MM-HH:MM, got {span!r}")
+            start, end = (int(match[1]) * 60 + int(match[2]), int(match[3]) * 60 + int(match[4]))
+            if not 0 <= start < end <= 24 * 60:
+                raise ValueError(f"{day}: {span!r} must start before it ends, within the day")
+        return value
+
+
+class ConversationsConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # A conversation the AI answered is resolved after this long without a message, and
+    # can be reopened by the customer for reopen_days after it's resolved; then it's closed.
+    idle_hours: float = Field(default=24, gt=0)
+    reopen_days: float = Field(default=7, gt=0)
+
+
 class TenantConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -86,6 +134,8 @@ class TenantConfig(BaseModel):
     brand: BrandConfig | None = None
     actions: ActionsConfig = ActionsConfig()
     approvals: ApprovalsConfig = ApprovalsConfig()
+    support: SupportConfig | None = None  # without it, no first-response deadline
+    conversations: ConversationsConfig = ConversationsConfig()
     policy: Policy  # from policy.yaml, not tenant.yaml
 
 

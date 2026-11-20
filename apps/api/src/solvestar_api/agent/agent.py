@@ -54,7 +54,7 @@ from solvestar_api.agent.accounts import (
     new_code,
     normalize_code,
 )
-from solvestar_api.agent.actions import ActionExecutor, ApprovalStarter
+from solvestar_api.agent.actions import ActionExecutor
 from solvestar_api.agent.citations import filter_links
 from solvestar_api.agent.notes import StepText, without_note
 from solvestar_api.agent.orders import (
@@ -99,6 +99,7 @@ from solvestar_api.agent.triage import (
     escalation_reason,
     render_conversation,
 )
+from solvestar_api.agent.workflows import Workflows
 from solvestar_api.gateway import GatewayCallError, GatewayClient
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
@@ -210,10 +211,14 @@ class Agent:
         systems: Systems,
         tenants: dict[str, TenantConfig],
         settings: Settings,
-        approvals: ApprovalStarter | None = None,  # None: approvals go to the support team
+        # The worker's workflows. None: approvals go to the support team, and conversations
+        # aren't followed after the turn (no idle resolution, no ticket retries in the
+        # background).
+        workflows: Workflows | None = None,
     ):
         self._store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
-        self._actions = ActionExecutor(self._store, systems, tenants, approvals)
+        self._actions = ActionExecutor(self._store, systems, tenants, workflows)
+        self._workflows = workflows
         self._gateway = gateway
         self._retriever = retriever
         self._systems = systems
@@ -229,6 +234,8 @@ class Agent:
             tenant_id, message.channel, message.conversation_ref
         )
         await self._store.add_message(conversation, "customer", text)
+        if conversation.status == "resolved":
+            await self._store.reopen(conversation)  # within the reopen window: back to the AI
 
         if conversation.status == "escalated":
             # A person has the conversation; the AI no longer answers (FLOWS.md §2).
@@ -283,6 +290,8 @@ class Agent:
         )
         async for event in self._resolve(conversation):
             yield event
+        if self._workflows is not None:
+            await self._workflows.conversation_event(conversation.id, "message")
 
     async def _resolve(self, conversation: Conversation) -> AsyncIterator[AgentEvent]:
         tenant_id = conversation.tenant_id
@@ -740,32 +749,103 @@ class Agent:
         await self._store.escalate(conversation, actor, reason, summary)
         email = await self._customer_email(conversation)
         await self._open_ticket(conversation, reason, summary, email)
+        if self._workflows is not None:  # follows the ticket, and retries it if it failed
+            await self._workflows.conversation_event(conversation.id, "escalated")
         return email
+
+    async def ensure_ticket(self, conversation_id: uuid.UUID) -> str | None:
+        """The escalated conversation's ticket, created if the handoff couldn't (for the
+        worker's ConversationWorkflow). None without a helpdesk; raises UpstreamError."""
+        conversation = await self._store.get(conversation_id)
+        if (
+            conversation.helpdesk_ticket_id
+            or self._systems.helpdesk(conversation.tenant_id) is None
+        ):
+            return conversation.helpdesk_ticket_id
+        audit = await self._store.escalation(conversation.id)
+        await self._create_ticket(
+            conversation,
+            audit.get("reason", "Escalated"),
+            audit.get("summary", ""),
+            await self._customer_email(conversation),
+        )
+        return (await self._store.get(conversation_id)).helpdesk_ticket_id
+
+    async def file_resolved(self, conversation: Conversation, reason: str) -> None:
+        """Records a conversation the AI resolved in the helpdesk, as a solved ticket tagged
+        ai_resolved (one ticket per conversation: solved again if it was reopened). Raises
+        UpstreamError."""
+        helpdesk = self._systems.helpdesk(conversation.tenant_id)
+        if helpdesk is None:
+            return
+        if conversation.helpdesk_ticket_id is None:
+            await self._create_ticket(
+                conversation,
+                reason,
+                "Resolved by the AI.",
+                await self._customer_email(conversation),
+                tags=["ai_resolved"],
+            )
+            conversation = await self._store.get(conversation.id)
+        else:
+            await helpdesk.add_comment(
+                conversation.helpdesk_ticket_id,
+                f"Resolved again by the AI: {reason}\n\n{await self._transcript(conversation)}",
+                "solvestar",
+            )
+        assert conversation.helpdesk_ticket_id is not None
+        await helpdesk.set_status(conversation.helpdesk_ticket_id, "solved")
 
     async def _open_ticket(
         self, conversation: Conversation, reason: str, summary: str, email: str | None
     ) -> None:
+        try:
+            await self._create_ticket(conversation, reason, summary, email)
+        except UpstreamError as exc:
+            logger.warning("Ticket creation failed for %s: %s", conversation.id, exc)
+            await self._store.audit(conversation, "system", "ticket.failed", {"error": str(exc)})
+
+    async def _create_ticket(
+        self,
+        conversation: Conversation,
+        reason: str,
+        summary: str,
+        email: str | None,
+        tags: list[str] | None = None,
+    ) -> None:
+        """The conversation's ticket: created, or, if the AI resolved the conversation
+        before (its ticket is solved), opened again with the handoff. Raises UpstreamError."""
         helpdesk = self._systems.helpdesk(conversation.tenant_id)
         if helpdesk is None:
             return
         current = await self._store.get(conversation.id)
         intent = current.intent
-        transcript = "\n\n".join(
+        transcript = await self._transcript(conversation)
+        if current.helpdesk_ticket_id is not None:
+            await helpdesk.add_comment(
+                current.helpdesk_ticket_id,
+                f"{summary}\n\nReason for the handoff: {reason}\n\nConversation:\n\n{transcript}",
+                "solvestar",
+            )
+            await helpdesk.set_status(current.helpdesk_ticket_id, "open")
+            return
+        if tags is None:  # a handoff
+            body = f"{summary}\n\nReason for the handoff: {reason}\n\nConversation:\n\n{transcript}"
+            tags = ["ai_escalated"]
+        else:
+            body = f"{summary}\n\n{reason}\n\nConversation:\n\n{transcript}"
+        subject = f"{(intent or 'support request').replace('_', ' ').capitalize()}: {reason}"
+        tags = ["solvestar", *tags, *([f"intent:{intent}"] if intent else [])]
+        ticket_id = await helpdesk.create_ticket(
+            subject[:150], body, tags, email, idempotency_key=f"solvestar-{conversation.id}"
+        )
+        await self._store.set_ticket(conversation, ticket_id)
+
+    async def _transcript(self, conversation: Conversation) -> str:
+        return "\n\n".join(
             f"{_SPEAKERS.get(role, role)}: {body}"
             for role, body in await self._store.history(conversation.id)
         )
-        body = f"{summary}\n\nReason for the handoff: {reason}\n\nConversation:\n\n{transcript}"
-        subject = f"{(intent or 'support request').replace('_', ' ').capitalize()}: {reason}"
-        tags = ["solvestar", "ai_escalated", *([f"intent:{intent}"] if intent else [])]
-        try:
-            ticket_id = await helpdesk.create_ticket(
-                subject[:150], body, tags, email, idempotency_key=f"solvestar-{conversation.id}"
-            )
-        except UpstreamError as exc:
-            logger.warning("Ticket creation failed for %s: %s", conversation.id, exc)
-            await self._store.audit(conversation, "system", "ticket.failed", {"error": str(exc)})
-            return
-        await self._store.set_ticket(conversation, ticket_id)
 
     async def _forward_to_ticket(self, conversation: Conversation, text: str) -> None:
         """A message after the handoff goes to the ticket; if the ticket could not be

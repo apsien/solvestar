@@ -217,6 +217,24 @@ def test_repeated_ticket_request_returns_the_same_ticket(client: TestClient) -> 
     assert first.json()["id"] == second.json()["id"]
 
 
+def test_a_person_solves_a_ticket(client: TestClient) -> None:
+    created = client.post(
+        "/stores/home/helpdesk/tickets", json={"subject": "Lost rug", "body": "Summary"}
+    ).json()
+    path = f"/stores/home/helpdesk/tickets/{created['id']}"
+
+    client.post(f"{path}/comments", json={"author": "agent", "body": "We've reshipped it."})
+    solved = client.patch(path, json={"status": "solved"})
+    unknown = client.patch(path, json={"status": "deleted"})
+    other_store = client.patch(
+        f"/stores/outdoor/helpdesk/tickets/{created['id']}", json={"status": "open"}
+    )
+
+    assert solved.status_code == 200 and solved.json()["status"] == "solved"
+    assert [c["author"] for c in solved.json()["comments"]] == ["agent"]
+    assert (unknown.status_code, other_store.status_code) == (422, 404)
+
+
 def test_tickets_belong_to_their_store(client: TestClient) -> None:
     ticket_id = client.post(
         "/stores/outdoor/helpdesk/tickets", json={"subject": "Help", "body": "Summary"}

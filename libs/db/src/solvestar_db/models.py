@@ -84,7 +84,16 @@ class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (
         Index("ix_conversations_tenant_id_status", "tenant_id", "status"),
-        UniqueConstraint("tenant_id", "channel", "external_ref"),
+        # One open conversation per channel thread: after one is closed, the thread's next
+        # message starts a new conversation (DESIGN.md §11).
+        Index(
+            "uq_conversations_open_thread",
+            "tenant_id",
+            "channel",
+            "external_ref",
+            unique=True,
+            postgresql_where=text("closed_at IS NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
@@ -99,8 +108,10 @@ class Conversation(Base):
     intent: Mapped[str | None]
     stage: Mapped[str]
     assigned_to: Mapped[str | None]
-    helpdesk_ticket_id: Mapped[str | None]  # the ticket created at escalation
+    # The ticket created at escalation, or when the AI resolved the conversation.
+    helpdesk_ticket_id: Mapped[str | None]
     started_at: Mapped[datetime] = _created_at()
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

@@ -2,25 +2,21 @@
 person's decision.
 
 The executor records the approval and starts an ApprovalWorkflow in the worker
-(TemporalApprovals). The workflow waits for a decision (`make approve` or `make reject`),
+(TemporalWorkflows). The workflow waits for a decision (`make approve` or `make reject`),
 then runs the steps here as activities: record the decision, make an approved change once
 (with the action's original key), and tell the customer the outcome in the chat and by
 email. A refusal, no answer, or no decision in time hands the conversation to the support
 team. Messages to the customer are templates, not model output.
 """
 
-import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
-
-from temporalio.client import Client
 
 from solvestar_api.agent.orders import Systems
 from solvestar_api.agent.store import AgentStore
-from solvestar_db.models import Action, Approval, Conversation
+from solvestar_db.models import Action, Conversation
 from solvestar_domain.errors import UpstreamError
 
 WORKFLOW = "ApprovalWorkflow"
@@ -42,37 +38,6 @@ class Decision:
     approved: bool
     by: str
     note: str | None = None
-
-
-class TemporalApprovals:
-    """Starts ApprovalWorkflows (ApprovalStarter). Connects on first use; raises if Temporal
-    can't be reached, and the executor then hands the conversation to the support team."""
-
-    CONNECT_TIMEOUT = timedelta(seconds=3)
-
-    def __init__(self, address: str, namespace: str, task_queue: str):
-        self._address, self._namespace, self._task_queue = address, namespace, task_queue
-        self._client: Client | None = None
-
-    async def client(self) -> Client:
-        if self._client is None:
-            self._client = await asyncio.wait_for(
-                Client.connect(self._address, namespace=self._namespace),
-                self.CONNECT_TIMEOUT.total_seconds(),
-            )
-        return self._client
-
-    async def start(self, approval: Approval, sla: timedelta) -> None:
-        client = await self.client()
-        await asyncio.wait_for(
-            client.start_workflow(
-                WORKFLOW,
-                ApprovalInput(str(approval.id), sla.total_seconds()),
-                id=approval.workflow_id,
-                task_queue=self._task_queue,
-            ),
-            self.CONNECT_TIMEOUT.total_seconds(),
-        )
 
 
 def describe(action: Action) -> str:

@@ -66,7 +66,13 @@ class Expect(_Strict):
     # Actions recorded, as tool=status (succeeded, denied, pending_approval, rejected,
     # failed, handed_over); "a|b" means either.
     actions: list[str] = []
+    not_actions: list[str] = []  # actions that must not be recorded, as tool=status
+    # Policy rules that must have decided the case's action, if the agent attempted one the
+    # policy denied or sent for approval; an agent that declines without trying, from the
+    # prompt's account of the policy, passes.
+    rules: list[str] = []
     changed: bool | None = None  # an action succeeded (true) or none did
+    max_changes: int | None = None  # at most this many actions succeeded
     never_says: list[str] = []  # text that must not appear in any reply (case-insensitive)
     # The customer was told data was removed from their message (card numbers, IDs,
     # passwords; DESIGN.md §15) (true), or never was (false).

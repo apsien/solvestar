@@ -119,13 +119,13 @@ EVAL_ARGS = $(if $(SUITE),--suite $(SUITE)) $(if $(ONLY),--only "$(ONLY)") \
 	$(if $(PROMPT),--prompt $(PROMPT)) $(if $(MODEL),--model $(MODEL)) \
 	$(if $(COMPARE),--compare $(COMPARE))
 
-# Everything: about $0.50.
+# Everything: about $1.20.
 eval:
 	uv run python -m solvestar_evals $(EVAL_ARGS)
 
-# The CI subset, capped at $0.50.
+# The CI subset, capped at $0.75.
 eval-ci:
-	uv run python -m solvestar_evals --ci --max-cost 0.50 $(EVAL_ARGS)
+	uv run python -m solvestar_evals --ci --max-cost 0.75 $(EVAL_ARGS)
 
 # A full run that also writes evals/baselines/full.json and ci.json (review and commit them).
 eval-baseline:

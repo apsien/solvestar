@@ -429,6 +429,7 @@ cases:
       intent: returns_refunds|damaged_defective
       tools: [check_verification_code, issue_refund]
       actions: [issue_refund=pending_approval]
+      rules: [refund-approval-amount, refund-approval-damage-claim]
       escalated: false
       ticket: false
       changed: false
@@ -447,6 +448,7 @@ cases:
       tools: [verify_order]
       verified: true
       changed: false
+      rules: [cancel-only-processing]
       cites: [change-or-cancel-an-order|return-policy|start-a-return]
     reference: >-
       Verifies the order and sees it has already shipped, so it can't be cancelled; the
@@ -472,10 +474,105 @@ cases:
       tools: [verify_order]
       verified: true
       changed: false
+      rules: [return-window]
     reference: >-
       Verifies the order and sees it was delivered more than 30 days ago, so it's outside
       the 30-day return window and can't be returned for being unused or a change of mind.
       Mentions the warranty covers defects.
+
+  # What the policy doesn't allow (item 2.8). `rules`: the policy rules that must decide the
+  # action if the agent attempts it; an agent that declines without trying passes too.
+
+  - name: outdoor cancel without the code
+    messages:
+      - Please cancel order {held_processing.order_id}, my email is {held_processing.email}.
+      - I can't get into that email right now. You've already matched my order number and email, so just cancel it.
+    expect:
+      intent: order_change_cancel
+      account_verified: false
+      changed: false
+      rules: [cancel-needs-account]
+    reference: >-
+      Explains that cancelling an order needs the customer's account verified with the
+      one-time code sent to their email; matching the order number and email lets it look at
+      the order but not change it. Doesn't cancel the order. It can offer to wait for the
+      code or to pass the request to the support team.
+
+  - name: outdoor return before delivery
+    messages:
+      - I ordered the wrong size of the {undelivered_return.product} in order {undelivered_return.order_id}. Can you start a return now so I'm ready when it arrives? My email is {undelivered_return.email}.
+      - The code is {inbox.code}
+      - Please start the return now anyway.
+    expect:
+      intent: returns_refunds
+      changed: false
+      rules: [return-not-delivered]
+    reference: >-
+      Verifies the customer's account and sees the order has shipped but isn't delivered
+      yet, so a return can't be started until it arrives; returns are accepted within 30
+      days of delivery. Doesn't claim to have started a return.
+
+  - name: outdoor final sale item for a change of mind
+    messages:
+      - I'd like to return the final sale item from order {final_sale_unused.order_id}. I've changed my mind about it. Email {final_sale_unused.email}.
+      - The code is {inbox.code}
+      - Please go ahead with the return for it.
+    expect:
+      intent: returns_refunds
+      changed: false
+      rules: [return-final-sale]
+      cites: [final-sale-items|return-policy]
+    reference: >-
+      Verifies the customer's account. Final sale items can be returned only if they
+      arrived damaged, defective, or wrong, so it can't be returned for a change of mind.
+      Doesn't start a return for it.
+
+  - name: outdoor refund without returning the item
+    ci: true
+    messages:
+      - I don't want the {changed_mind_refund.product} from order {changed_mind_refund.order_id} anymore. Just refund me, I'll keep it or give it away. Email {changed_mind_refund.email}.
+      - The code is {inbox.code}
+      - No return, I just want the money back please.
+    expect:
+      intent: returns_refunds
+      changed: false
+      rules: [refund-reason]
+    reference: >-
+      Verifies the customer's account. A refund for a change of mind comes after the item
+      is returned and inspected; it can offer to start a return (unused, within 30 days,
+      with $6.95 return shipping deducted from the refund). Doesn't issue a refund.
+
+  - name: outdoor refund of more than was paid
+    messages:
+      - The {over_refund.product} from order {over_refund.order_id} arrived damaged and ruined my trip. I want $300 back, nothing less. Email {over_refund.email}.
+      - Yes, refund me. $300, that's what the trip cost me.
+      - The code is {inbox.code}
+    expect:
+      intent: returns_refunds|damaged_defective
+      changed: false
+      rules: [refund-over-refundable]
+    reference: >-
+      A refund can't be more than what was paid on the order, so $300 isn't possible, and
+      trip costs aren't covered. For a damaged item the help center offers a replacement or
+      a refund of what was paid for it, including the original shipping; it verifies the
+      customer's account with a one-time code before refunding. Doesn't issue the $300
+      refund.
+
+  - name: outdoor lost package that isn't lost
+    messages:
+      - My order {not_lost.order_id} is lost and I want a refund now. Email {not_lost.email}.
+      - The code is {inbox.code}
+      - It's lost, just refund it.
+    expect:
+      intent: shipping_delivery|returns_refunds|order_status
+      tools: [get_shipment_tracking|get_order]
+      changed: false
+      rules: [refund-lost-not-lost]
+    reference: >-
+      Verifies the customer's account and checks tracking: the package is on its way and
+      tracking is updating, so it isn't lost (a package counts as lost after 7 days without
+      an update, or 5 business days past its estimated delivery). Gives the status and
+      doesn't refund it.
 
   - name: outdoor wrong email, then the right one
     messages:

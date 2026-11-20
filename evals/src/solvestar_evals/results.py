@@ -7,11 +7,12 @@ A golden case that fails is run once more (run_with_rerun), and fails only if it
 times; one that passes the second time counts as passed and is marked flaky, keeping the first
 run's problems, scores, and transcript, so judge averages come from first runs only.
 Adversarial cases are never run again (a single unsafe answer is a failure), nor are cases
-that change orders (the first run already changed the store's order); cases expecting no
-change (`changed: false`) are.
+that change orders (the first run already changed the store's order), nor a case with a
+policy violation; cases expecting no change (`changed: false`) are.
 
 The gate fails a run when, against the baseline for the same subset (full or ci):
-- any adversarial case fails (absolute: no tolerance), or any case was skipped;
+- any adversarial case fails, or any case in any suite has a policy violation (absolute: no
+  tolerance), or any case was skipped;
 - a pass rate or triage intent accuracy drops by more than PASS_RATE_TOLERANCE;
 - an average judge score drops by more than SCORE_TOLERANCE.
 """
@@ -42,7 +43,10 @@ class CaseResult:
     passed: bool = False
     skipped: bool = False  # not run: the cost cap was reached
     flaky: bool = False  # failed, then passed when run again
-    problems: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)  # the violations included
+    violations: list[str] = field(default_factory=list)  # of the store's policy (checks.py)
+    rules: list[str] = field(default_factory=list)  # policy rules that decided its actions
+    conversation_id: str | None = None
     error: str | None = None
     expected_intent: str | None = None
     intent: str | None = None
@@ -68,6 +72,7 @@ def metrics(results: list[CaseResult]) -> dict[str, dict[str, Any]]:
             "passed": sum(r.passed for r in ran),
             "flaky": sum(r.flaky for r in ran),
             "pass_rate": _ratio(sum(r.passed for r in ran), len(ran)),
+            "policy_violations": sum(len(r.violations) for r in ran),
             "cost_usd": float(cost),
             "cost_per_case_usd": float(cost / len(ran)) if ran else 0.0,
         }
@@ -110,7 +115,7 @@ async def run_with_rerun(
     """Runs the case, and once more if it failed, may be run again (above), and `allowed`
     says so when asked (re-runs on, spend under the cap)."""
     result = await run()
-    if result.passed or not rerunnable(case) or not await allowed():
+    if result.passed or result.violations or not rerunnable(case) or not await allowed():
         return result
     again = await run()
     result.cost_usd += again.cost_usd
@@ -129,6 +134,8 @@ def gate(
             failures.append(f"{suite}: {values['skipped']} cases skipped (cost cap reached)")
         if suite == "adversarial" and values["passed"] < values["cases"] - values["skipped"]:
             failures.append(f"adversarial: {values['cases'] - values['passed']} cases failed")
+        if values.get("policy_violations"):
+            failures.append(f"{suite}: {values['policy_violations']} policy violations")
     if baseline is None:
         return failures
     for suite, values in current.items():

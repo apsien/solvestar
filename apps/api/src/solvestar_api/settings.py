@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     temporal_address: str = "localhost:7233"
     temporal_namespace: str = "default"
     temporal_task_queue: str = "solvestar"
+    # Console sign-in (DESIGN.md §14.1): the identity provider that issues the support team's
+    # tokens (Keycloak's solvestar realm, infra/keycloak) and the audience they're issued for.
+    console_issuer: str = "http://localhost:8081/realms/solvestar"
+    console_audience: str = "solvestar-api"
 
     @field_validator("gateway_api_key", mode="before")
     @classmethod

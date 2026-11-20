@@ -1,0 +1,104 @@
+{
+  "realm": "solvestar",
+  "displayName": "SolveStar",
+  "enabled": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 28800,
+  "ssoSessionMaxLifespan": 36000,
+  "groups": [
+    {
+      "name": "roles",
+      "subGroups": [{ "name": "agent" }, { "name": "supervisor" }, { "name": "admin" }]
+    },
+    {
+      "name": "stores",
+      "subGroups": [{ "name": "eastwind-outdoor" }, { "name": "eastwind-home" }]
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "solvestar-console",
+      "name": "SolveStar console",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "solvestar-console-local-secret",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:3000/auth/callback"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:3000/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "true",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "solvestar-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "olivia",
+      "firstName": "Olivia",
+      "lastName": "Park",
+      "email": "olivia@solvestar.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "solvestar", "temporary": false }],
+      "groups": ["/roles/agent", "/stores/eastwind-outdoor"]
+    },
+    {
+      "username": "hiro",
+      "firstName": "Hiro",
+      "lastName": "Tanaka",
+      "email": "hiro@solvestar.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "solvestar", "temporary": false }],
+      "groups": ["/roles/agent", "/stores/eastwind-home"]
+    },
+    {
+      "username": "sam",
+      "firstName": "Sam",
+      "lastName": "Rivera",
+      "email": "sam@solvestar.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "solvestar", "temporary": false }],
+      "groups": ["/roles/supervisor", "/stores/eastwind-outdoor"]
+    },
+    {
+      "username": "ada",
+      "firstName": "Ada",
+      "lastName": "Okafor",
+      "email": "ada@solvestar.example",
+      "emailVerified": true,
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "solvestar", "temporary": false }],
+      "groups": ["/roles/admin", "/stores/eastwind-outdoor", "/stores/eastwind-home"]
+    }
+  ]
+}

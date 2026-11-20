@@ -1,9 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
 // Two projects:
-// - mocked: the widget against canned api responses (tests/mocked). A test server on :3100
-//   with a stand-in api on :3199 that only answers the server-side widget lookup (proxy.ts);
-//   the browser's api calls are intercepted by each test. No models, no cost.
+// - mocked: the widget and the console against canned api responses (tests/mocked). A test
+//   server on :3100 with a stand-in api on :3199 (tests/mock-api.mjs) for the calls the
+//   Next.js server makes: the widget lookup (proxy.ts), the console's sign-in and endpoints.
+//   The browser's chat calls are intercepted by each test. No models, no cost.
 // - live: a real conversation per brand against the running stack (tests/live), on :3000
 //   (the origin the tenants allow). Run with `make e2e-live`.
 const live = process.env.SOLVESTAR_LIVE === "1";
@@ -43,7 +44,12 @@ export default defineConfig({
           url: "http://localhost:3100",
           reuseExistingServer: false,
           timeout: 120_000,
-          env: { NEXT_PUBLIC_SOLVESTAR_API_URL: MOCK_API, NEXT_DIST_DIR: ".next-test" },
+          env: {
+            NEXT_PUBLIC_SOLVESTAR_API_URL: MOCK_API,
+            NEXT_DIST_DIR: ".next-test",
+            CONSOLE_OIDC_ISSUER: `${MOCK_API}/oidc`,
+            CONSOLE_SESSION_SECRET: "test-session-secret-0123456789abcdef",
+          },
         },
       ],
 });

@@ -1,0 +1,67 @@
+// The api's console endpoints (apps/api: solvestar_api/console/routes.py), called by the
+// Next.js server with the signed-in user's access token.
+
+import "server-only";
+
+import { cookies } from "next/headers";
+import { notFound, redirect } from "next/navigation";
+
+import { API_URL } from "@/lib/chat";
+
+import { SESSION_COOKIE, type Session, unseal } from "./session";
+
+export type Role = "agent" | "supervisor" | "admin";
+export type Store = { id: string; name: string };
+export type Me = { username: string; name: string; role: Role; stores: Store[] };
+export type Status = "active" | "escalated" | "resolved" | "closed";
+
+type Summary = {
+  id: string;
+  channel: string;
+  status: Status;
+  intent: string | null;
+  assigned_to: string | null;
+  ticket: string | null;
+  started_at: string;
+};
+export type ConversationRow = Summary & {
+  last_activity_at: string;
+  last_message: { role: string; text: string } | null;
+};
+export type Conversation = Summary & {
+  resolved_at: string | null;
+  closed_at: string | null;
+  messages: { role: string; text: string; at: string }[];
+  audit: { at: string; actor: string; event: string; details: Record<string, unknown> }[];
+};
+
+/** The endpoint's answer, or "forbidden" (403). Signs in again on 401; 404 is not found. */
+export async function consoleApi<T>(path: string): Promise<T | "forbidden"> {
+  const session = unseal<Session>((await cookies()).get(SESSION_COOKIE)?.value);
+  if (!session) {
+    redirect("/auth/login");
+  }
+  const response = await fetch(`${API_URL}/console${path}`, {
+    headers: { Authorization: `Bearer ${session.accessToken}` },
+    cache: "no-store",
+  });
+  if (response.status === 401) {
+    redirect("/auth/login");
+  }
+  if (response.status === 403) {
+    return "forbidden";
+  }
+  if (response.status === 404) {
+    notFound();
+  }
+  if (!response.ok) {
+    throw new Error(`The api answered ${response.status} for /console${path}`);
+  }
+  return (await response.json()) as T;
+}
+
+const TIME = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
+
+export function formatTime(iso: string): string {
+  return TIME.format(new Date(iso));
+}

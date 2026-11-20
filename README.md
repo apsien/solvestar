@@ -33,14 +33,14 @@ Run a service locally (each in its own terminal):
 make run-api              # SolveStar API on :8000 (chat endpoints; needs the gateway and Redis)
 make run-gateway          # LLM gateway on :8001
 make run-eastwind         # simulated Eastwind Commerce API on :8002
-make run-worker           # workflows on Temporal (approvals, conversations); Temporal's UI at http://localhost:8080
+make run-worker           # workflows on Temporal (approvals, conversations, ingestion); Temporal's UI at http://localhost:8080
 make run-web              # web app on :3000: demo storefronts with the chat widget
 ```
 
-Build the knowledge base from the help-center articles (needs the gateway and the Eastwind API running) and search it:
+Build the knowledge base from the help-center articles (needs the gateway, the Eastwind API, and the worker running) and search it:
 
 ```bash
-make kb-ingest
+make kb-ingest            # DIRECT=1 builds it in this terminal, without the worker
 make kb-search Q="Can I return a tent I used once?"
 ```
 
@@ -126,7 +126,7 @@ docs/             plan, design, ADRs
 | `make web-check` | The web app only: lint, type-check, and the widget's browser tests against canned api responses |
 | `make e2e-live` | One real conversation per brand in the browser, against the running api, gateway, and Eastwind API (a few cents) |
 | `make smoke-llm` | Call the real Anthropic and Voyage APIs through the gateway's routes (needs `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` in `.env`; costs well under a cent) |
-| `make kb-ingest [TENANT=…]` | Build and activate a new knowledge-base version from the help-center articles |
+| `make kb-ingest [TENANT=…] [DIRECT=1]` | Build and activate a new knowledge-base version from the help-center articles, in the worker (`DIRECT=1`: in this terminal) |
 | `make kb-search Q="…" [TENANT=…]` | Search a tenant's knowledge base (default `eastwind-outdoor`) |
 | `make eval-retrieval` | Measure retrieval quality on the test questions (calls Voyage; about a cent per run) |
 | `make clear-embedding-cache` | Delete cached embeddings; the next ingest embeds every chunk again |

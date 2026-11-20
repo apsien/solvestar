@@ -1,5 +1,6 @@
-"""Runs the worker: the workflows (approvals, conversations) and their activities on the
-task queue (DESIGN.md §11). Needs Temporal (`make up`), the database, and the store's API.
+"""Runs the worker: the workflows (approvals, conversations, knowledge-base ingestion) and
+their activities on the task queue (DESIGN.md §11). Needs Temporal (`make up`), the
+database, the store's API, and the gateway.
 
 uv run python -m solvestar_worker
 """
@@ -15,9 +16,18 @@ from solvestar_api.agent.agent import Agent
 from solvestar_api.agent.approvals import ApprovalSteps
 from solvestar_api.agent.lifecycle import LifecycleSteps
 from solvestar_api.agent.store import AgentStore
+from solvestar_api.retrieval.ingest import IngestSteps
 from solvestar_api.services import build_services
-from solvestar_worker.activities import ApprovalActivities, LifecycleActivities
-from solvestar_worker.workflows import ApprovalWorkflow, ConversationWorkflow
+from solvestar_worker.activities import (
+    ApprovalActivities,
+    IngestionActivities,
+    LifecycleActivities,
+)
+from solvestar_worker.workflows import (
+    ApprovalWorkflow,
+    ConversationWorkflow,
+    KbIngestionWorkflow,
+)
 
 
 async def main() -> None:
@@ -42,14 +52,23 @@ async def main() -> None:
                 store, services, services.tenants, agent.ensure_ticket, agent.file_resolved
             )
         )
+        ingestion = IngestionActivities(
+            IngestSteps(services.engine, services.gateway, services.help_center)
+        )
         client = await Client.connect(
             settings.temporal_address, namespace=settings.temporal_namespace
         )
         worker = Worker(
             client,
             task_queue=settings.temporal_task_queue,
-            workflows=[ApprovalWorkflow, ConversationWorkflow],
-            activities=[approvals.decide, approvals.execute, approvals.finish, *lifecycle.all()],
+            workflows=[ApprovalWorkflow, ConversationWorkflow, KbIngestionWorkflow],
+            activities=[
+                approvals.decide,
+                approvals.execute,
+                approvals.finish,
+                *lifecycle.all(),
+                *ingestion.all(),
+            ],
         )
         logging.info("Worker running on task queue %s", settings.temporal_task_queue)
         await worker.run()

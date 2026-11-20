@@ -1194,7 +1194,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The note check fails a case,** after measuring it report-only; it checks what was streamed, so it also checks the filter.
 - **Resolution `v6`, triage `v2`.** Baselines unchanged (above).
 
-### 2.4 Durable workflows: parts A and B1 done
+### 2.4 Durable workflows: Done
 
 **Scope:** DESIGN.md §11, ADR-004. In two parts:
 - **Part A, approvals:** the `worker` service on Temporal, and `ApprovalWorkflow`: an action the policy sends for approval waits for a person's decision, an approved change is made once, and the customer hears the outcome.
@@ -1203,7 +1203,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ Approvals survive restarts: a workflow tested with its worker stopped while it waits and a new worker started; the decision then runs the change exactly once.
 - ✅ SLA timers escalate: approvals past their SLA go to the support team (part A); a handoff with no reply by the first-response deadline tells the customer and notes the ticket (part B1).
-- Ingestion switches versions atomically: part B (the switch is already one transaction; part B adds the workflow).
+- ✅ Ingestion switches versions atomically: one transaction, as before, now at the end of `KbIngestionWorkflow`, after checking every document is there; a failed document fails the version and the active one stays (part B2).
 
 **Delivered, part A** (`feat/approvals`, merged 2026-11-19, `98b16d2`):
 - **Worker** (`apps/worker`, package `solvestar_worker`, `make run-worker`): runs `ApprovalWorkflow` and its activities on the `solvestar` task queue (settings `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`). It reuses the api's code (store, adapters, executor), as ADR-003 intends.
@@ -1269,7 +1269,7 @@ Built in two parts, each on its own branch and merged separately:
 - **No re-check of the policy when a change is approved:** a person's approval overrides the approval rules; the store still refuses what would leave its data inconsistent.
 - **Evals have no worker:** approvals stay pending there, which is what the customer sees while a person decides.
 
-**Delivered, part B1** (`feat/escalation-lifecycle`):
+**Delivered, part B1** (`feat/escalation-lifecycle`, merged 2026-11-19, `212a254`):
 - **`ConversationWorkflow`** (`apps/worker`), one per conversation, in place of the planned separate `EscalationWorkflow` and lifecycle workflow: one workflow owns a conversation's state, so a solved ticket followed by the reopen window needs no hand-over between workflows (DESIGN.md §11).
   - Signal-with-start from the api: `message` at the end of each turn the AI answered, `escalated` at every handoff (including those from approvals in the worker). The workflow reads the conversation's status from the database at each step; signals only wake it.
   - **Active, then quiet** for `conversations.idle_hours` (default 24): `resolved` ("Resolved: no message for 24 hours after the AI's answer."), and a solved ticket tagged `ai_resolved` with the transcript. `pending_approval` waits instead.
@@ -1286,7 +1286,7 @@ Built in two parts, each on its own branch and merged separately:
 - Evals, CI subset: golden 16/16 (correctness 4.88, groundedness 4.88, tone 4.19), adversarial 9/9, triage 192/192; gate passes. In evals there's no worker, so nothing is resolved or closed.
 - Live, against the Temporal server in `make up` and throwaway databases, with the waits set to seconds: an answered conversation was resolved, filed as a solved ticket, and closed, and its thread then got a new conversation; a handoff's ticket was created, and with no reply by the deadline the customer was told it's still with the team, and the ticket got SolveStar's note.
 
-**How to test:**
+**How to test, part B1:**
 
 1. Automated checks: `make check` (expect 26 more Python tests). Only the new ones: `uv run pytest apps/worker apps/api/tests/test_lifecycle.py apps/api/tests/test_support_hours.py -v`.
 2. Migrate: `make migrate` (expect "Database migrated from version 0008 to 0009."). Restart `make run-worker` (new workflow); `make run-api` and `make run-eastwind` reload on their own.
@@ -1348,6 +1348,52 @@ Built in two parts, each on its own branch and merged separately:
 - **Two intermittent test failures found and fixed on the way:**
   - The approval restart test (part A) sometimes hung, and took 10 s when it didn't: Temporal's time-skipping test server isn't told a worker stopped, so the stopped worker's shutdown waited for its last poll, and the next task could go to that poll. It now runs on Temporal's dev server (a real server, `WorkflowEnvironment.start_local`), and finishes in about a second; 15 of 15 runs passed (3 of 15 hung before). The workflow tests have a 60 s limit that stops even a hang in the SDK's native code (`pytest-timeout`'s thread method) and prints the stacks.
   - The database's clock and this machine's differ by tens of milliseconds: a person's reply timestamped by the helpdesk could look a moment older than the handoff and not count. Replies within a minute before the handoff count (`CLOCK_SKEW`); before a handoff a ticket has only SolveStar's and the customer's comments. Six full runs passed after the fix, after 4 failures in 5 before.
+
+**Delivered, part B2** (`feat/ingestion-workflow`):
+- **`KbIngestionWorkflow`** (`apps/worker`), one per tenant at a time (`kb-ingestion-<tenant>`). `make kb-ingest [TENANT=…]` starts it and waits for the result, printed as before; a second build for the same tenant while one runs isn't started.
+- **The build as steps** (`IngestSteps` in `retrieval/ingest.py`), each an activity, safe to retry:
+  - `start`: lists the articles, then creates the `building` version (a failed listing creates nothing; no articles is a `failed` version, as before);
+  - `build_document`, per article, 4 at a time: chunks, context sentences (reused when the article is unchanged), embeddings, and its rows in one transaction that replaces an earlier attempt's;
+  - `activate`: checks every article's document is there and one embedding model was used, then switches in one transaction, as before; a retry after the switch returns the same result;
+  - `fail`: marks the version `failed` and removes its rows.
+- **Retries:** each step 3 times (5 s, then 10 s); no articles or mixed models aren't retried. A document that fails every retry fails the version, naming up to three failed articles; the active version stays.
+- **Without the worker:** `make kb-ingest DIRECT=1` runs the same steps one after another here (tests and evals use this too). If Temporal can't be reached, `make kb-ingest` says so and suggests `DIRECT=1`; if no worker has polled the task queue in the last 90 seconds, it says the build runs when `make run-worker` starts, and waits.
+- **Tests** (8 new): the workflow (4, time-skipping: a document failing once is retried on its own and the version activates; one failing every time fails the version, with `fail` called and no switch; no articles isn't retried; many failures are counted); the steps against the database (3: a failed listing creates no version; each step retried gives the same rows and result; a version missing a document isn't activated, and its rows are removed); the worker check (1, on Temporal's dev server: no worker, then one running). Checked by removing the `fail` step on purpose: a test fails.
+
+**Results, part B2** (2026-11-19; under a cent):
+- `make check` passes: 498 Python tests (8 new), lint, types, and the web checks.
+- Live, against the Temporal server in `make up`, the real gateway, and throwaway databases: after a direct build (version 1), the workflow built version 2 in 0.4 s, with 14 documents and 35 chunks (the same as the active Outdoor version in the working database), all 35 contexts reused and all 35 embeddings cached, and searches then used version 2. With the gateway unreachable, the build failed after 61 s (each document tried 3 times), naming three articles "and 11 more"; the version was `failed`, and searches kept using the active one.
+- No eval run: the agent and search are unchanged, and evals build their knowledge base with the same steps (`DIRECT`).
+
+**How to test, part B2:**
+
+1. Automated checks: `make check` (expect 8 more Python tests). Only the new ones: `uv run pytest apps/worker/tests/test_ingestion_workflow.py apps/api/tests/test_ingest.py -v`.
+2. Restart `make run-worker` (new workflow). The gateway and the Eastwind API must be running (`make run-gateway`, `make run-eastwind`).
+3. Build in the worker: `make kb-ingest TENANT=eastwind-outdoor`. Expect
+   ```
+   eastwind-outdoor: started kb-ingestion-eastwind-outdoor; waiting for the worker (`make run-worker`)
+   eastwind-outdoor: version <n> active, 14 documents, 35 chunks (35 contexts reused, 35 embeddings cached) in <s>s
+   ```
+   No model calls when nothing changed (embeddings come from the cache for 30 days after they were computed). In Temporal's UI (http://localhost:8080), `kb-ingestion-eastwind-outdoor` is completed, with `start`, 14 `build_document`, and `activate` in its history. The versions:
+   ```bash
+   docker compose -f infra/compose/docker-compose.yml exec postgres psql -U solvestar -d solvestar -c "select tenant_id, version, status, document_count, chunk_count, left(error, 120) from kb_versions order by tenant_id, version"
+   ```
+   The new version is `active`, and the previous one `retired`.
+4. The worker stopped: stop `make run-worker` (Ctrl-C), wait 90 seconds, then `make kb-ingest TENANT=eastwind-outdoor`: after the first line it prints "No worker is running: the build runs when `make run-worker` starts. …" and waits. Start `make run-worker` again: the build runs and the result line appears. (Within 90 seconds of stopping, the stopped worker still counts as running, so the warning isn't printed.)
+5. A failed build: stop the gateway (Ctrl-C in `make run-gateway`), then `make kb-ingest TENANT=eastwind-outdoor`. After about a minute (each document is tried 3 times, 15 seconds in all, 4 documents at a time), expect
+   ```
+   eastwind-outdoor: Version <n> failed: 14 of 14 documents failed: <article>: Gateway request failed: ConnectError('All connection attempts failed'); …; and 11 more. The active version is unchanged.
+   ```
+   The versions query in step 3 shows it `failed` with that error, and the active version unchanged; `make kb-search Q="Can I return a tent I used once?"` still answers from it. Start `make run-gateway` again.
+6. Without the worker: `make kb-ingest TENANT=eastwind-outdoor DIRECT=1` builds the same way in the terminal, with the same output as before 2.4 (no "started" line).
+7. Temporal down: `docker compose -f infra/compose/docker-compose.yml stop temporal`, then `make kb-ingest TENANT=eastwind-outdoor`. Expect "Couldn't reach Temporal at localhost:7233: start it (`make up`), or ingest without the worker: `make kb-ingest DIRECT=1`." Then `docker compose -f infra/compose/docker-compose.yml start temporal`.
+
+**Decisions and deviations, part B2:**
+- **Embeddings per article** instead of batches of 64 across all articles: more calls with the same tokens, so the same cost; a few seconds longer for a full build, and only the failed article is redone on a retry.
+- **The articles travel in the workflow's history** (their markdown, about 15 KB per store): simple at the size of a help center like Eastwind's; one with thousands of articles would need the documents fetched per activity (a `get_article` on the port).
+- **Up to 32 context calls at once in the worker** (4 articles, 8 calls each), against 8 before; only when many articles change, since unchanged chunks reuse their contexts.
+- **One build per tenant at a time,** by the workflow id; the version-number lock stays for direct builds.
+- **Not scheduled or triggered by help-center changes yet:** `make kb-ingest` starts it (RAG.md §10).
 
 ### Between 2.4 parts A and B
 

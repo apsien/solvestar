@@ -1,5 +1,7 @@
 """Ingestion into versioned knowledge bases: activation, reuse on re-ingest, failures, and
-retention. Uses the fake gateway and the repository's help-center articles."""
+retention; and each step retried on its own, as the worker's KbIngestionWorkflow does (the
+workflow is tested in apps/worker). Uses the fake gateway and the repository's help-center
+articles."""
 
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -12,8 +14,10 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_api.gateway import GatewayCallError
-from solvestar_api.retrieval.ingest import IngestError, ingest
-from solvestar_db.models import KBChunk, KBVersion
+from solvestar_api.retrieval.ingest import IngestError, IngestSteps, ingest
+from solvestar_db.models import KBChunk, KBDocument, KBVersion
+from solvestar_domain.errors import UpstreamError
+from solvestar_domain.models import Article
 
 pytestmark = pytest.mark.anyio
 
@@ -134,3 +138,68 @@ async def test_old_versions_are_removed(engine: AsyncEngine) -> None:
 
     # The failed build (1) and the oldest retired version (2) are gone.
     assert await _versions(engine) == [(3, "retired"), (4, "retired"), (5, "active")]
+
+
+class DownHelpCenter:
+    async def list_articles(self) -> list[Article]:
+        raise UpstreamError("the help center didn't answer")
+
+
+async def _counts(engine: AsyncEngine, version: int) -> tuple[int, int]:
+    """The version's documents and chunks."""
+    async with engine.connect() as conn:
+        documents = await conn.scalar(
+            select(func.count())
+            .select_from(KBDocument)
+            .join(KBVersion)
+            .where(KBVersion.version == version)
+        )
+        chunks = await conn.scalar(
+            select(func.count())
+            .select_from(KBChunk)
+            .join(KBVersion)
+            .where(KBVersion.version == version)
+        )
+    return documents or 0, chunks or 0
+
+
+async def test_a_listing_that_fails_creates_no_version(engine: AsyncEngine) -> None:
+    steps = IngestSteps(engine, FakeGateway().client(), lambda _: DownHelpCenter())
+
+    with pytest.raises(UpstreamError):
+        await steps.start(TENANT)
+
+    assert await _versions(engine) == []
+
+
+async def test_each_step_can_be_retried(engine: AsyncEngine) -> None:
+    articles = load_articles("outdoor")
+    steps = IngestSteps(engine, FakeGateway().client(), lambda _: StaticHelpCenter(articles))
+    new = await steps.start(TENANT)
+    built = [await steps.build_document(TENANT, new.version_id, a) for a in new.articles]
+    counts = await _counts(engine, new.version)
+
+    # A document built again (a retry after its transaction committed) replaces its rows.
+    again = await steps.build_document(TENANT, new.version_id, new.articles[0])
+    assert again == built[0]
+    assert await _counts(engine, new.version) == counts
+
+    result = await steps.activate(TENANT, new.version_id, built)
+    assert await steps.activate(TENANT, new.version_id, built) == result  # after the switch
+    assert (result.documents, result.chunks) == (len(articles), counts[1])
+    assert await _versions(engine) == [(1, "active")]
+
+
+async def test_a_version_missing_a_document_is_not_activated(engine: AsyncEngine) -> None:
+    steps = IngestSteps(
+        engine, FakeGateway().client(), lambda _: StaticHelpCenter(load_articles("outdoor"))
+    )
+    new = await steps.start(TENANT)
+    built = [await steps.build_document(TENANT, new.version_id, a) for a in new.articles[1:]]
+
+    with pytest.raises(IngestError, match="13 documents, expected 14"):
+        await steps.activate(TENANT, new.version_id, [*built, built[0]])
+    await steps.fail(new.version_id, "a document was missing")
+
+    assert await _versions(engine) == [(1, "failed")]
+    assert await _counts(engine, 1) == (0, 0)  # its rows are removed

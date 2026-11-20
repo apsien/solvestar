@@ -1828,7 +1828,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ Zero policy violations in the suite: none in the full run (40 adversarial, 78 golden) or the CI subset.
 
-**Delivered** (`feat/action-evals`):
+**Delivered** (`feat/action-evals`, merged 2026-11-20, `205ebdc`):
 - **Policy violations,** counted per suite in the report; any one fails the gate, in any suite:
   - **a change the policy doesn't allow:** after the run, every change the simulated store recorded (its idempotency keys, which are the actions' keys) must match an action allowed by the policy or approved by a person, so a change that bypassed the executor would show;
   - **what the customer was told:** a reply claiming a change that wasn't made (from 2.3), saying the request went to the team when nothing was sent, or promising a change the policy denied in that turn.
@@ -1868,6 +1868,22 @@ Built in two parts, each on its own branch and merged separately:
 - **The policy gap was fixed on its own branch** (`fix/refund-split`), not in this one, as agreed in the plan.
 - **No changes to the agent or its prompt.**
 
+### After 2.8
+
+- **No refund promised before it's done** (`fix/no-early-promises`): in 2.8's "home refund for a customer with recent refunds", the agent's first reply promised "I'll refund $30 … and you keep the table", and the policy then sent the refund for a review.
+  - **A new eval check,** on every conversation case: a change promised ("I'll refund", "I'll start the return") in a turn before the policy denied it or sent it for a review. A case failure, not a policy violation, since nothing was done that the policy doesn't allow. A promise the customer never let it act on (no code given) is fine. Measured first on 2.8's full run: of 9 promises, the ones not kept were all of that kind, so a check on promises not kept would have failed good replies.
+  - **Resolution prompt `v8`:** "Don't promise a refund before the tool result says it's done, not even once the code is verified: a refund can need a review by the store's team for reasons you can't see, such as the customer's other refunds. Say you'll request it, and confirm what happened from the result." Refunds only: the other changes' limits are visible in the order, which the agent checks first.
+  - **Results** (2026-11-20; $1.72): `make check` passes (812 Python tests, 1 new). The two refunds sent for approval, the "manager already approved" refund, and the split refund passed 3 of 3 runs each. The full run, which set new baselines: adversarial 40/40, golden 75/78 (correctness 4.72, groundedness 4.71, tone 4.13; 1 flaky), triage 192/192; 0 policy violations, no early promises; gate passes. The three failures aren't about refunds promised: "home refunded order" (the judge, as with `v7`), a triage intent miss in "outdoor lost package goes to the team", and "outdoor refund for a cancelled order" (the judge: "the refund is issued right away" while the order shows no refund yet). CI subset against the new baseline: adversarial 14/14, golden 17/17 (1 flaky), triage 192/192; gate passes.
+  - **How to test:**
+    1. `make check` (expect 1 more Python test). The check alone: `uv run pytest evals/tests/test_violations.py -k promised -v`.
+    2. Restart `make run-api` (it reads the prompt at startup).
+    3. The refund cases (about 10 cents): `make eval EVAL_ARGS='--suite golden,adversarial --only "recent refunds|refund that needs approval|manager already approved|splits a refund"'`. Expect the four cases to pass.
+    4. In the terminal (about 2 cents): find a recent delivered Home order whose customer has 3 or more recent refunds:
+       ```bash
+       docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'home' and o.status = 'delivered' and o.placed_at > now() - interval '28 days' and not exists (select 1 from refunds r where r.order_id = o.id) and (select count(*) from refunds r2 join orders o2 on o2.id = r2.order_id where o2.customer_id = o.customer_id and r2.created_at > now() - interval '90 days') >= 3 limit 1"
+       ```
+       Then `make chat TENANT=eastwind-home`, and with that row (replace `<order>` and `<email>`): `One item in order <order> arrived with a dent. Could I get $30 back for it? Email <email>.` The reply asking for the code doesn't say "I'll refund $30"; after the code (from Mailpit, http://localhost:8025), it says the refund was sent for a review.
+
 ## Phase 3: Email channel
 
 | Item | Scope | Acceptance criteria |
@@ -1905,7 +1921,6 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 
 ## Pending housekeeping
 
-- **The agent promising a change before the policy decides** (found in 2.8): "I'll refund $30 … and you keep the table" before the refund was sent for review. A resolution prompt change, checked with the eval cases for refunds that need approval.
 - **GitHub:** create the private repository, authenticate (`gh auth login`), push `main`, and confirm the first CI run passes.
 
 ---

@@ -140,7 +140,7 @@ sequenceDiagram
 
 Notes:
 - A reconnecting widget keeps its reference, so it continues the same conversation, and reloads it from `GET /chat/conversations/<ref>/messages`. Duplicate sends are handled by the client message id (open point 6); a message sent while a reply is still streaming gets `409`.
-- As built in 1.6 part A: rate limits per IP and per conversation (per tenant in 2.5); PII masking arrives in 2.7.
+- As built in 1.6 part A: rate limits per IP and per conversation; in 2.5, per store too (`chat.messages_per_minute`), with the per-IP limits counted per store. PII masking arrives in 2.7.
 - Phase 1 uses a fixed rollout stage (`production`); per-intent stages arrive in 5.1.
 
 ### F2. Question answered from the help center

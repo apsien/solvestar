@@ -78,7 +78,7 @@ class Build:
             return IngestResult(7, len(built), chunks, len(built), 0)
 
         @activity.defn(name="fail")
-        async def fail(version_id: str, error: str) -> None:
+        async def fail(tenant_id: str, version_id: str, error: str) -> None:
             self.calls.append("fail")
             self.failed_with.append(error)
 

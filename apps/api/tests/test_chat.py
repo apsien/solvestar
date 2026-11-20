@@ -19,7 +19,7 @@ from alembic.config import Config
 from kb_fakes import FakeGateway, StaticHelpCenter, load_articles
 from sqlalchemy import create_engine
 from sqlalchemy import text as sql
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_api.agent.agent import Agent
 from solvestar_api.agent.store import AgentStore
@@ -36,7 +36,8 @@ from solvestar_api.main import create_app
 from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
-from solvestar_api.tenants.config import load_tenant_configs
+from solvestar_api.tenants.config import TenantConfig, load_tenant_configs
+from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
 
 pytestmark = pytest.mark.anyio
@@ -106,7 +107,11 @@ async def guard() -> AsyncIterator[ChatGuard]:
 
 
 def _service(
-    engine: AsyncEngine, gateway: ScriptedGateway, guard: ChatGuard, **settings: Any
+    engine: AsyncEngine,
+    gateway: ScriptedGateway,
+    guard: ChatGuard,
+    tenants: dict[str, TenantConfig] = TENANTS,
+    **settings: Any,
 ) -> ChatService:
     client = gateway.client()
     config = Settings(prompts_dir=REPO_ROOT / "config" / "prompts", **settings)
@@ -115,11 +120,11 @@ def _service(
         client,
         Retriever(engine, client, min_relevance=0.3),
         FakeSystems(),
-        TENANTS,
+        tenants,
         config,
     )
-    store = AgentStore(async_sessionmaker(engine, expire_on_commit=False))
-    return ChatService(agent, store, guard, TENANTS, config)
+    store = AgentStore(sessions(engine))
+    return ChatService(agent, store, guard, tenants, config)
 
 
 def _client(service: ChatService) -> httpx2.AsyncClient:
@@ -242,7 +247,8 @@ async def test_talk_to_person_hands_over(engine: AsyncEngine, guard: ChatGuard) 
 
 
 async def test_conversations_belong_to_their_store(engine: AsyncEngine, guard: ChatGuard) -> None:
-    async with _client(_service(engine, ScriptedGateway(), guard)) as client:
+    service = _service(engine, ScriptedGateway(), guard)
+    async with _client(service) as client:
         ref = await _session(client, OUTDOOR_KEY)
         other_store = await _send(client, ref, "Hi", key=HOME_KEY)
         made_up = await _send(client, "chat_madeup", "Hi")
@@ -253,6 +259,30 @@ async def test_conversations_belong_to_their_store(engine: AsyncEngine, guard: C
     assert other_store.status_code == 404
     assert made_up.status_code == 404
     assert history.status_code == 404
+    with tenant_scope("eastwind-outdoor"):
+        conversation = await service.store.find("eastwind-outdoor", "chat", ref)
+        assert conversation is not None
+        assert await service.store.history(conversation.id) == []  # nothing was written
+
+
+async def test_a_stores_message_limit_counts_every_visitor(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    outdoor = TENANTS["eastwind-outdoor"]
+    assert outdoor.chat is not None
+    one_a_minute = outdoor.chat.model_copy(update={"messages_per_minute": 1})
+    tenants = {**TENANTS, outdoor.id: outdoor.model_copy(update={"chat": one_a_minute})}
+    gateway = ScriptedGateway(replies=[answer("Hello!"), answer("Hello from home!")])
+    async with _client(_service(engine, gateway, guard, tenants)) as client:
+        first, second = await _session(client), await _session(client)
+        home = await _session(client, HOME_KEY)
+        responses = [
+            await _send(client, first, "Hi"),
+            await _send(client, second, "Hi"),  # another visitor's conversation, same store
+            await _send(client, home, "Hi", key=HOME_KEY),  # the other store isn't affected
+        ]
+
+    assert [r.status_code for r in responses] == [200, 429, 200]
 
 
 @pytest.mark.parametrize("text", ["", "   ", "x" * 2001])
@@ -291,7 +321,8 @@ async def test_one_turn_at_a_time(engine: AsyncEngine, guard: ChatGuard) -> None
     service = _service(engine, ScriptedGateway(replies=[answer("Hello!")]), guard)
     async with _client(service) as client:
         ref = await _session(client)
-        conversation = await service.store.find("eastwind-outdoor", "chat", ref)
+        with tenant_scope("eastwind-outdoor"):
+            conversation = await service.store.find("eastwind-outdoor", "chat", ref)
         assert conversation is not None
         await guard.lock(f"turn:{conversation.id}", 60)  # a reply in progress
 
@@ -329,7 +360,8 @@ async def test_failed_turn_sends_an_error_and_releases_the_lock(
         response = await _send(client, ref, "Hi")
 
     assert _events(response)[-1] == ("error", {"message": ERROR_MESSAGE})
-    conversation = await service.store.find("eastwind-outdoor", "chat", ref)
+    with tenant_scope("eastwind-outdoor"):
+        conversation = await service.store.find("eastwind-outdoor", "chat", ref)
     assert conversation is not None
     assert await guard.lock(f"turn:{conversation.id}", 60)
 
@@ -345,21 +377,22 @@ async def test_turn_finishes_when_the_browser_disconnects(
     )
     service = _service(engine, gateway, guard)
     ref = f"chat_{uuid.uuid4().hex}"
-    await service.store.conversation("eastwind-outdoor", "chat", ref)
-    message = InboundMessage(
-        tenant_id="eastwind-outdoor", channel="chat", conversation_ref=ref, text="Returns?"
-    )
-    queue: asyncio.Queue[str | None] = asyncio.Queue()
-    turn = asyncio.create_task(_run_turn(service, message, queue, "turn:test"))
+    with tenant_scope("eastwind-outdoor"):  # as the endpoint sets it, before the turn starts
+        await service.store.conversation("eastwind-outdoor", "chat", ref)
+        message = InboundMessage(
+            tenant_id="eastwind-outdoor", channel="chat", conversation_ref=ref, text="Returns?"
+        )
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        turn = asyncio.create_task(_run_turn(service, message, queue, "turn:test"))
 
-    stream = _stream(queue)
-    assert (await anext(stream)).startswith("event: status")
-    await stream.aclose()  # the browser goes away mid-reply
-    await turn
+        stream = _stream(queue)
+        assert (await anext(stream)).startswith("event: status")
+        await stream.aclose()  # the browser goes away mid-reply
+        await turn
 
-    conversation = await service.store.find("eastwind-outdoor", "chat", ref)
-    assert conversation is not None
-    history = await service.store.history(conversation.id)
+        conversation = await service.store.find("eastwind-outdoor", "chat", ref)
+        assert conversation is not None
+        history = await service.store.history(conversation.id)
     assert history[-1] == ("assistant", "Returns are free within 60 days.")
 
 

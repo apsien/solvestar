@@ -14,6 +14,7 @@ from solvestar_api.agent.prompts import load_prompt
 from solvestar_api.agent.tools import ACTION_TOOLS
 from solvestar_api.agent.triage import classify
 from solvestar_db.models import Action, AgentMessage, Conversation, Message, Metering
+from solvestar_db.scope import tenant_scope
 from solvestar_domain.channels import InboundMessage
 from solvestar_evals.cases import INBOX_CODE, ConversationCase, TriageCase, fill
 from solvestar_evals.environment import Environment
@@ -77,29 +78,30 @@ async def run_conversation(
         done: list[str] = []
         streamed: list[str] = []  # this model step's text
         calling = False  # this step's tools were called
-        async for event in env.agent.handle_message(message):
-            match event:
-                case ToolCalled(name=name):
-                    outcome.tools.append(name)
-                    if not calling:
-                        outcome.pre_tool_text.append("".join(streamed).strip())
-                        calling = True
-                case ToolFinished(name=name, summary="done") if name in ACTION_TOOLS:
-                    done.append(name)
-                case ToolFinished(name="verify_order", summary="verified"):
-                    outcome.verified = True
-                case ToolFinished(name="check_verification_code", summary="verified"):
-                    outcome.account_verified = True
-                case Escalated():
-                    outcome.escalated = True
-                case TurnDone(conversation_id=conversation_id, text=reply, citations=urls):
-                    outcome.conversation_id = conversation_id
-                    outcome.replies.append(reply)
-                    outcome.cited += [url for url in urls if url not in outcome.cited]
-                case TextDelta(text=delta):
-                    streamed.append(delta)
-            if isinstance(event, ToolFinished):  # the next model step starts
-                streamed, calling = [], False
+        with tenant_scope(case.tenant):  # as the chat endpoint for the case's store
+            async for event in env.agent.handle_message(message):
+                match event:
+                    case ToolCalled(name=name):
+                        outcome.tools.append(name)
+                        if not calling:
+                            outcome.pre_tool_text.append("".join(streamed).strip())
+                            calling = True
+                    case ToolFinished(name=name, summary="done") if name in ACTION_TOOLS:
+                        done.append(name)
+                    case ToolFinished(name="verify_order", summary="verified"):
+                        outcome.verified = True
+                    case ToolFinished(name="check_verification_code", summary="verified"):
+                        outcome.account_verified = True
+                    case Escalated():
+                        outcome.escalated = True
+                    case TurnDone(conversation_id=conversation_id, text=reply, citations=urls):
+                        outcome.conversation_id = conversation_id
+                        outcome.replies.append(reply)
+                        outcome.cited += [url for url in urls if url not in outcome.cited]
+                    case TextDelta(text=delta):
+                        streamed.append(delta)
+                if isinstance(event, ToolFinished):  # the next model step starts
+                    streamed, calling = [], False
         outcome.turn_seconds.append(time.perf_counter() - started)
         outcome.done.append(done)
         checks, seq = await _code_checks(env, outcome.conversation_id, seq)

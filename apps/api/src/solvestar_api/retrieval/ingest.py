@@ -24,11 +24,12 @@ from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from solvestar_api.gateway import GatewayClient
 from solvestar_api.retrieval.chunking import Chunk, chunk_markdown
 from solvestar_db.models import KBChunk, KBDocument, KBVersion, Tenant
+from solvestar_db.scope import require_tenant, sessions, tenant_scope
 from solvestar_domain.models import Article
 from solvestar_domain.ports import HelpCenter
 
@@ -95,23 +96,25 @@ def embedding_text(heading_path: str, context: str, text: str) -> str:
 async def ingest(
     engine: AsyncEngine, gateway: GatewayClient, help_center: HelpCenter, tenant_id: str
 ) -> IngestResult:
-    """Builds and activates a version here, one document after another."""
+    """Builds and activates a version here, one document after another, in the tenant's
+    scope."""
     steps = IngestSteps(engine, gateway, lambda _: help_center)
-    new = await steps.start(tenant_id)
-    try:
-        built = [
-            await steps.build_document(tenant_id, new.version_id, article)
-            for article in new.articles
-        ]
-        result = await steps.activate(tenant_id, new.version_id, built)
-    except BaseException as exc:
-        await steps.fail(new.version_id, repr(exc))
-        raise
+    with tenant_scope(tenant_id):
+        new = await steps.start(tenant_id)
+        try:
+            built = [
+                await steps.build_document(tenant_id, new.version_id, article)
+                for article in new.articles
+            ]
+            result = await steps.activate(tenant_id, new.version_id, built)
+        except BaseException as exc:
+            await steps.fail(tenant_id, new.version_id, repr(exc))
+            raise
     return result
 
 
 class IngestSteps:
-    """Each step is safe to retry."""
+    """Each step is safe to retry, and runs in the tenant's scope."""
 
     def __init__(
         self,
@@ -119,7 +122,7 @@ class IngestSteps:
         gateway: GatewayClient,
         help_center: Callable[[str], HelpCenter],
     ):
-        self._sessions = async_sessionmaker(engine, expire_on_commit=False)
+        self._sessions = sessions(engine)
         self._gateway = gateway
         self._help_center = help_center
 
@@ -127,6 +130,7 @@ class IngestSteps:
         """Lists the articles, then creates a `building` version (a retry after a failed
         listing creates nothing). Raises IngestError, with the version marked `failed`, when
         there are none."""
+        require_tenant(tenant_id)
         articles = await self._help_center(tenant_id).list_articles()
         async with self._sessions.begin() as session:
             # Serializes builds per tenant, so version numbers don't collide.
@@ -138,7 +142,7 @@ class IngestSteps:
             session.add(version)
         if not articles:
             error = IngestError(f"The help center returned no articles for {tenant_id}")
-            await self.fail(str(version.id), repr(error))
+            await self.fail(tenant_id, str(version.id), repr(error))
             raise error
         return NewVersion(
             str(version.id), version.version, [a.model_dump(mode="json") for a in articles]
@@ -150,6 +154,7 @@ class IngestSteps:
         """One article into the version: its chunks, their context sentences (reused from
         the active version when the article is unchanged), and embeddings. Written in one
         transaction, replacing what an earlier attempt wrote."""
+        require_tenant(tenant_id)
         article = Article.model_validate(article_json)
         content_hash = _hash(article)
         chunks = chunk_markdown(article.body)
@@ -218,6 +223,7 @@ class IngestSteps:
     ) -> IngestResult:
         """Checks the version is complete and embedded with one model, then makes it the
         active one, in one transaction. Raises IngestError when it isn't."""
+        require_tenant(tenant_id)
         models = {document.model for document in built}
         if len(models) != 1:
             raise IngestError(f"Chunks were embedded with different models: {sorted(models)}")
@@ -269,8 +275,9 @@ class IngestSteps:
         logger.info("Activated KB version %s for %s", row.version, tenant_id)
         return _result(row.version, built)
 
-    async def fail(self, version_id: str, error: str) -> None:
+    async def fail(self, tenant_id: str, version_id: str, error: str) -> None:
         """Marks a build `failed`, and removes the documents it wrote; never served."""
+        require_tenant(tenant_id)
         version = uuid.UUID(version_id)
         async with self._sessions.begin() as session:
             await session.execute(delete(KBDocument).where(KBDocument.kb_version_id == version))

@@ -101,6 +101,7 @@ INPUTS: dict[str, type[_Input]] = {
     "verify_order": VerifyOrderInput,
 }
 ACTION_TOOLS = {"cancel_order", "update_shipping_address", "create_return", "issue_refund"}
+HANDOFF_TOOL = "escalate_to_human"
 
 _ORDER_ID = {"type": "string", "description": "The order number, e.g. EO-101734."}
 _SKUS = {

@@ -8,7 +8,6 @@ uv run python -m solvestar_worker
 import asyncio
 import logging
 
-from sqlalchemy.ext.asyncio import async_sessionmaker
 from temporalio.client import Client
 from temporalio.worker import Worker
 
@@ -18,6 +17,7 @@ from solvestar_api.agent.lifecycle import LifecycleSteps
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.retrieval.ingest import IngestSteps
 from solvestar_api.services import build_services
+from solvestar_db.scope import sessions
 from solvestar_worker.activities import (
     ApprovalActivities,
     IngestionActivities,
@@ -43,14 +43,15 @@ async def main() -> None:
             settings,
             services.workflows,  # a handoff here starts its conversation's workflow too
         )
-        store = AgentStore(async_sessionmaker(services.engine, expire_on_commit=False))
+        store = AgentStore(sessions(services.engine))
         approvals = ApprovalActivities(
-            ApprovalSteps(store, services, agent.execute_approved, agent.hand_over)
+            ApprovalSteps(store, services, agent.execute_approved, agent.hand_over), store
         )
         lifecycle = LifecycleActivities(
             LifecycleSteps(
                 store, services, services.tenants, agent.ensure_ticket, agent.file_resolved
-            )
+            ),
+            store,
         )
         ingestion = IngestionActivities(
             IngestSteps(services.engine, services.gateway, services.help_center)
@@ -63,9 +64,7 @@ async def main() -> None:
             task_queue=settings.temporal_task_queue,
             workflows=[ApprovalWorkflow, ConversationWorkflow, KbIngestionWorkflow],
             activities=[
-                approvals.decide,
-                approvals.execute,
-                approvals.finish,
+                *approvals.all(),
                 *lifecycle.all(),
                 *ingestion.all(),
             ],

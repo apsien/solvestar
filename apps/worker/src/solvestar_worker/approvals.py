@@ -13,13 +13,14 @@ import json
 import sys
 import uuid
 
-from sqlalchemy.ext.asyncio import async_sessionmaker
 from temporalio.client import Client
 from temporalio.service import RPCError
 
 from solvestar_api.agent.approvals import DECIDE_SIGNAL, Decision
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.services import build_services
+from solvestar_db.models import Approval
+from solvestar_db.scope import sessions, tenant_scope
 
 
 def parse_args() -> argparse.Namespace:
@@ -37,7 +38,7 @@ def parse_args() -> argparse.Namespace:
 async def main() -> int:
     args = parse_args()
     async with build_services() as services:
-        store = AgentStore(async_sessionmaker(services.engine, expire_on_commit=False))
+        store = AgentStore(sessions(services.engine))
         if args.command == "list":
             pending = await store.pending_approvals()
             for approval, action in pending:
@@ -48,7 +49,13 @@ async def main() -> int:
                 )
             print(f"{len(pending)} pending")
             return 0
-        approval, _, _ = await store.approval(args.id)
+        try:
+            tenant_id = await store.tenant_of(Approval, args.id)
+        except LookupError:
+            print(f"No approval {args.id}; `make approvals` lists them.", file=sys.stderr)
+            return 1
+        with tenant_scope(tenant_id):
+            approval, _, _ = await store.approval(args.id)
         if approval.status != "pending":
             print(f"Approval {args.id} is already {approval.status}.", file=sys.stderr)
             return 1

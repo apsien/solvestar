@@ -44,6 +44,7 @@ from solvestar_api.agent.triage import MAX_MESSAGE_CHARS
 from solvestar_api.chat.guard import ChatGuard
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
+from solvestar_db.scope import tenant_scope
 from solvestar_domain.channels import InboundMessage
 
 logger = logging.getLogger(__name__)
@@ -126,14 +127,17 @@ async def widget(widget_key: WidgetKey, request: Request) -> dict[str, Any]:
 async def start_session(widget_key: WidgetKey, request: Request) -> dict[str, str]:
     chat = _chat(request)
     tenant = chat.tenant(widget_key)
-    settings = chat.settings
-    if not await chat.guard.allow(
-        f"sessions:{_client_ip(request)}", settings.chat_sessions_per_ip_per_hour, 3600
-    ):
-        raise HTTPException(429, "Too many new conversations; try again later")
-    ref = f"chat_{secrets.token_urlsafe(16)}"
-    await chat.store.conversation(tenant.id, CHANNEL, ref)
-    return {"conversation": ref}
+    with tenant_scope(tenant.id):  # every query below is this store's
+        settings = chat.settings
+        if not await chat.guard.allow(
+            f"sessions:{tenant.id}:{_client_ip(request)}",
+            settings.chat_sessions_per_ip_per_hour,
+            3600,
+        ):
+            raise HTTPException(429, "Too many new conversations; try again later")
+        ref = f"chat_{secrets.token_urlsafe(16)}"
+        await chat.store.conversation(tenant.id, CHANNEL, ref)
+        return {"conversation": ref}
 
 
 @router.post("/messages")
@@ -142,44 +146,52 @@ async def send_message(
 ) -> StreamingResponse:
     chat = _chat(request)
     tenant = chat.tenant(widget_key)
-    settings = chat.settings
-    conversation = await chat.store.find(tenant.id, CHANNEL, body.conversation)
-    if conversation is None:
-        raise HTTPException(404, "Unknown conversation")
-    if not await chat.guard.allow(
-        f"messages:ip:{_client_ip(request)}", settings.chat_messages_per_ip_per_minute, 60
-    ) or not await chat.guard.allow(
-        f"messages:conversation:{conversation.id}",
-        settings.chat_messages_per_conversation_per_hour,
-        3600,
-    ):
-        raise HTTPException(429, "Too many messages; try again later")
-    lock = f"turn:{conversation.id}"
-    if not await chat.guard.lock(lock, TURN_LOCK_SECONDS):
-        raise HTTPException(409, "The assistant is still replying to the previous message")
-    # Marked only once the turn can start, so a rejected message can be sent again.
-    if body.client_message_id and not await chat.guard.lock(
-        f"seen:{conversation.id}:{body.client_message_id}", SEEN_MESSAGE_SECONDS
-    ):
-        await chat.guard.unlock(lock)
-        raise HTTPException(409, "Duplicate message")
+    with tenant_scope(tenant.id):  # every query below is this store's
+        settings = chat.settings
+        conversation = await chat.store.find(tenant.id, CHANNEL, body.conversation)
+        if conversation is None:
+            raise HTTPException(404, "Unknown conversation")
+        assert tenant.chat is not None
+        if (
+            not await chat.guard.allow(f"messages:{tenant.id}", tenant.chat.messages_per_minute, 60)
+            or not await chat.guard.allow(
+                f"messages:{tenant.id}:ip:{_client_ip(request)}",
+                settings.chat_messages_per_ip_per_minute,
+                60,
+            )
+            or not await chat.guard.allow(
+                f"messages:conversation:{conversation.id}",
+                settings.chat_messages_per_conversation_per_hour,
+                3600,
+            )
+        ):
+            raise HTTPException(429, "Too many messages; try again later")
+        lock = f"turn:{conversation.id}"
+        if not await chat.guard.lock(lock, TURN_LOCK_SECONDS):
+            raise HTTPException(409, "The assistant is still replying to the previous message")
+        # Marked only once the turn can start, so a rejected message can be sent again.
+        if body.client_message_id and not await chat.guard.lock(
+            f"seen:{conversation.id}:{body.client_message_id}", SEEN_MESSAGE_SECONDS
+        ):
+            await chat.guard.unlock(lock)
+            raise HTTPException(409, "Duplicate message")
 
-    message = InboundMessage(
-        tenant_id=tenant.id,
-        channel=CHANNEL,
-        conversation_ref=body.conversation,
-        text=body.text or TALK_TO_PERSON,
-        wants_person=body.action == "talk_to_person",
-    )
-    queue: asyncio.Queue[str | None] = asyncio.Queue()
-    task = asyncio.create_task(_run_turn(chat, message, queue, lock))
-    chat.turns.add(task)
-    task.add_done_callback(chat.turns.discard)
-    return StreamingResponse(
-        _stream(queue),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+        message = InboundMessage(
+            tenant_id=tenant.id,
+            channel=CHANNEL,
+            conversation_ref=body.conversation,
+            text=body.text or TALK_TO_PERSON,
+            wants_person=body.action == "talk_to_person",
+        )
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        task = asyncio.create_task(_run_turn(chat, message, queue, lock))
+        chat.turns.add(task)
+        task.add_done_callback(chat.turns.discard)
+        return StreamingResponse(
+            _stream(queue),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
 
 @router.get("/conversations/{ref}/messages")
@@ -188,19 +200,20 @@ async def conversation_messages(
 ) -> dict[str, Any]:
     chat = _chat(request)
     tenant = chat.tenant(widget_key)
-    conversation = await chat.store.find(tenant.id, CHANNEL, ref)
-    if conversation is None:
-        raise HTTPException(404, "Unknown conversation")
-    history = await chat.store.history(conversation.id)
-    return {
-        # Notices (role "system") are internal: they record why a conversation was handed over.
-        "messages": [
-            {"role": role, "text": text}
-            for role, text in history
-            if role in ("customer", "assistant")
-        ],
-        "escalated": conversation.status == "escalated",
-    }
+    with tenant_scope(tenant.id):  # every query below is this store's
+        conversation = await chat.store.find(tenant.id, CHANNEL, ref)
+        if conversation is None:
+            raise HTTPException(404, "Unknown conversation")
+        history = await chat.store.history(conversation.id)
+        return {
+            # Notices (role "system") are internal: they record why a conversation was handed over.
+            "messages": [
+                {"role": role, "text": text}
+                for role, text in history
+                if role in ("customer", "assistant")
+            ],
+            "escalated": conversation.status == "escalated",
+        }
 
 
 async def _run_turn(

@@ -266,7 +266,7 @@ class KbIngestionWorkflow:
             )
         except (ActivityError, ApplicationError) as exc:
             reason = _reason(exc)
-            await _ingest_step("fail", new.version_id, reason)
+            await _ingest_step("fail", tenant_id, new.version_id, reason)
             raise ApplicationError(
                 f"Version {new.version} failed: {reason}", non_retryable=True
             ) from None

@@ -6,7 +6,6 @@ from contextlib import asynccontextmanager
 import redis.asyncio as redis
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from solvestar_api.agent.agent import Agent
 from solvestar_api.agent.store import AgentStore
@@ -15,6 +14,7 @@ from solvestar_api.chat.routes import WIDGET_KEY_HEADER, ChatService
 from solvestar_api.chat.routes import router as chat_router
 from solvestar_api.services import build_services
 from solvestar_api.settings import Settings
+from solvestar_db.scope import sessions
 
 
 def create_app(settings: Settings | None = None, chat: ChatService | None = None) -> FastAPI:
@@ -40,7 +40,7 @@ def create_app(settings: Settings | None = None, chat: ChatService | None = None
             )
             app.state.chat = ChatService(
                 agent,
-                AgentStore(async_sessionmaker(services.engine, expire_on_commit=False)),
+                AgentStore(sessions(services.engine)),
                 ChatGuard(redis_client),
                 services.tenants,
                 settings,

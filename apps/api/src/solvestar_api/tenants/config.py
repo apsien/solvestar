@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from solvestar_api.agent.tools import HANDOFF_TOOL, INPUTS
 from solvestar_policy.rules import Policy, load_policy
 
 
@@ -41,6 +42,8 @@ class ChatConfig(BaseModel):
     widget_key: str
     # Sites allowed to embed the widget (the web app sends them as CSP frame-ancestors).
     allowed_origins: list[str] = []
+    # Every visitor's messages together, so one store's traffic can't crowd out another's.
+    messages_per_minute: int = Field(default=300, gt=0)
 
 
 class NotificationsConfig(BaseModel):
@@ -118,6 +121,29 @@ class ConversationsConfig(BaseModel):
     reopen_days: float = Field(default=7, gt=0)
 
 
+class AgentConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # The tools the store's agent may use (agent/tools.py); all of them when left out. The
+    # model is offered only these, and a call to any other is refused in code.
+    tools: frozenset[str] | None = None
+
+    @field_validator("tools")
+    @classmethod
+    def _known_tools(cls, tools: frozenset[str] | None) -> frozenset[str] | None:
+        if tools is None:
+            return None
+        unknown = sorted(tools - INPUTS.keys())
+        if unknown:
+            raise ValueError(f"unknown tools: {unknown}")
+        if HANDOFF_TOOL not in tools:
+            raise ValueError(f"{HANDOFF_TOOL} is required: a customer can always ask for a person")
+        return tools
+
+    def allows(self, tool: str) -> bool:
+        return self.tools is None or tool in self.tools
+
+
 class TenantConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -136,6 +162,7 @@ class TenantConfig(BaseModel):
     approvals: ApprovalsConfig = ApprovalsConfig()
     support: SupportConfig | None = None  # without it, no first-response deadline
     conversations: ConversationsConfig = ConversationsConfig()
+    agent: AgentConfig = AgentConfig()
     policy: Policy  # from policy.yaml, not tenant.yaml
 
 

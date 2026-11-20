@@ -2,7 +2,7 @@ COMPOSE := docker compose -f infra/compose/docker-compose.yml
 
 .PHONY: install up down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
 	approvals approve reject \
-	kb-ingest kb-search eval-retrieval clear-embedding-cache chat eval eval-ci eval-baseline web-install web-check e2e-live
+	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live
 
 install: web-install
 	uv sync
@@ -108,6 +108,15 @@ eval-retrieval:
 chat:
 	uv run python -m solvestar_api.agent $(if $(TENANT),--tenant $(TENANT)) \
 		$(if $(CONVERSATION),--conversation $(CONVERSATION))
+
+# Email a store's support address as a customer, as SES would deliver it. Needs the api
+# running and EMAIL_WEBHOOK_SECRET in .env. Prints the email's Message-ID, for REPLY_TO.
+# make email FROM=pat@example.com SUBJECT="..." BODY="..." [TO=support@eastwind-home.example]
+#            [REPLY_TO="<...>"] [REPEAT=2]
+email:
+	uv run python -m solvestar_api.email.send --from "$(FROM)" --subject "$(SUBJECT)" \
+		--body "$(BODY)" $(if $(TO),--to "$(TO)") $(if $(REPLY_TO),--reply-to "$(REPLY_TO)") \
+		$(if $(REPEAT),--repeat $(REPEAT))
 
 # Evals (evals/, DESIGN.md §17): golden conversations, the adversarial set, and triage, in their
 # own throwaway databases. Need `make up` and the API keys in .env; call the real models.

@@ -223,6 +223,14 @@ sequenceDiagram
 3. The workflow runs the same agent pipeline as chat (non-streaming), with email-specific verification rules.
 4. The reply is sent via the email adapter or held for approval, depending on rollout stage.
 
+**As built (3.1): inbound email** (`email/`, steps 1 and 2 up to storing the message; the workflow and replies are 3.2).
+- **The endpoint:** `POST /webhooks/email/inbound` takes the raw email, signed with HMAC and a timestamp like the helpdesk webhooks, with one secret per deployment (`EMAIL_WEBHOOK_SECRET`; without it, 404). In AWS, an adapter in front turns SES's notification and the email in S3 into this call (4.4); locally, `make email` builds an email, puts a copy in Mailpit, and delivers it.
+- **Parsing** (Python's standard library): the plain-text part, or the HTML part as text; encoded headers; only the new text, without the quoted earlier messages ("On … wrote:", Outlook's "Original Message" and "From:" blocks, lines starting with `>`, a `<blockquote>`) and the signature after `-- `. Attachments are noted by name, not stored.
+- **The store** is the one whose `email.address` (tenant config) is among the recipients (To, Cc, Delivered-To); an email to no store's address is ignored (202).
+- **Duplicates:** an email is recorded once per `Message-ID` per store (`email_messages`, a unique key), so a repeated delivery, even at the same moment, stores nothing (202 `duplicate`). An email without a `Message-ID` gets one from a hash of its content.
+- **Threads:** an email joins the thread of the first email it names that SolveStar has: `In-Reply-To`, then `References` from the latest. Otherwise it starts a thread, whose id is its own `Message-ID`. The conversation is the store's open one for (`email`, thread id), so a reply to a closed conversation starts a new one in the same thread. Not by subject.
+- **Stored** as the customer's message, with prohibited data removed (audited as `pii.removed`) and emails and phone numbers as placeholders (§15); the sender's address is kept encrypted. The raw email isn't kept.
+
 ### 4.4 Shadow mode
 
 Identical to live processing up to the action executor, which records the intended action (`would refund $42 on order 1234`) to `shadow_actions` and returns a simulated success. Customer-facing replies are written to `shadow_messages` and not delivered. The shadow comparison job joins AI decisions with what the human agent actually did (from the helpdesk adapter, or simulator labels in the demo).

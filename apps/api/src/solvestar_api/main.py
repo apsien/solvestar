@@ -1,5 +1,6 @@
 """SolveStar API service. Endpoints so far: health, the chat channel (chat/routes.py), the
-console (console/routes.py), and helpdesk webhooks (webhooks.py)."""
+console (console/routes.py), helpdesk webhooks (webhooks.py), and inbound email
+(email/routes.py)."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -17,6 +18,8 @@ from solvestar_api.chat.routes import router as chat_router
 from solvestar_api.console.auth import IssuerKeys, TokenVerifier
 from solvestar_api.console.routes import ConsoleService
 from solvestar_api.console.routes import router as console_router
+from solvestar_api.email.routes import EmailService
+from solvestar_api.email.routes import router as email_router
 from solvestar_api.policies import Policies
 from solvestar_api.services import build_services
 from solvestar_api.settings import Settings
@@ -31,15 +34,16 @@ def create_app(
     chat: ChatService | None = None,
     console: ConsoleService | None = None,
     webhooks: WebhookService | None = None,
+    email: EmailService | None = None,
 ) -> FastAPI:
-    """Pass `chat`, `console` and `webhooks` to use ready-made services (tests); otherwise
-    they are built at startup."""
+    """Pass `chat`, `console`, `webhooks` and `email` to use ready-made services (tests);
+    otherwise they are built at startup."""
     logs.install()  # prohibited data removed, emails and phones masked (DESIGN.md §15)
     settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        if chat is not None or console is not None or webhooks is not None:
+        if any(service is not None for service in (chat, console, webhooks, email)):
             yield
             return
         async with build_services(settings) as services:
@@ -78,6 +82,12 @@ def create_app(
                 {t: s.get_secret_value() for t, s in settings.helpdesk_webhook_secrets.items()},
                 services.workflows,
             )
+            secret = settings.email_webhook_secret
+            app.state.email = EmailService(
+                sessions(services.engine),
+                services.tenants,
+                secret.get_secret_value() if secret else None,
+            )
             try:
                 yield
             finally:
@@ -92,6 +102,8 @@ def create_app(
         app.state.console = console
     if webhooks is not None:
         app.state.webhooks = webhooks
+    if email is not None:
+        app.state.email = email
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.chat_allowed_origins,
@@ -101,6 +113,7 @@ def create_app(
     app.include_router(chat_router)
     app.include_router(console_router)
     app.include_router(webhooks_router)
+    app.include_router(email_router)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

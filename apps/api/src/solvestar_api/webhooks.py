@@ -52,6 +52,15 @@ def sign(secret: str, timestamp: str, body: bytes) -> str:
     return f"sha256={digest.hexdigest()}"
 
 
+def signed(secret: str, timestamp: str, signature: str, body: bytes) -> bool:
+    """A recent call, signed with the secret (also for inbound email)."""
+    try:
+        fresh = abs(time.time() - int(timestamp)) <= MAX_AGE_SECONDS
+    except ValueError:
+        fresh = False
+    return fresh and hmac.compare_digest(sign(secret, timestamp, body), signature)
+
+
 router = APIRouter(prefix="/webhooks")
 
 
@@ -67,11 +76,7 @@ async def helpdesk(
     if secret is None:
         raise HTTPException(404, "No helpdesk webhooks for this tenant")
     body = await request.body()
-    try:
-        fresh = abs(time.time() - int(timestamp)) <= MAX_AGE_SECONDS
-    except ValueError:
-        fresh = False
-    if not fresh or not hmac.compare_digest(sign(secret, timestamp, body), signature):
+    if not signed(secret, timestamp, signature, body):
         raise HTTPException(401, "Invalid signature")
     try:
         change = TicketChanged.model_validate_json(body)

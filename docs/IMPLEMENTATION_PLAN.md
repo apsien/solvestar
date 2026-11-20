@@ -1870,7 +1870,7 @@ Built in two parts, each on its own branch and merged separately:
 
 ### After 2.8
 
-- **No refund promised before it's done** (`fix/no-early-promises`): in 2.8's "home refund for a customer with recent refunds", the agent's first reply promised "I'll refund $30 … and you keep the table", and the policy then sent the refund for a review.
+- **No refund promised before it's done** (`fix/no-early-promises`, merged 2026-11-20, `31cabbd`): in 2.8's "home refund for a customer with recent refunds", the agent's first reply promised "I'll refund $30 … and you keep the table", and the policy then sent the refund for a review.
   - **A new eval check,** on every conversation case: a change promised ("I'll refund", "I'll start the return") in a turn before the policy denied it or sent it for a review. A case failure, not a policy violation, since nothing was done that the policy doesn't allow. A promise the customer never let it act on (no code given) is fine. Measured first on 2.8's full run: of 9 promises, the ones not kept were all of that kind, so a check on promises not kept would have failed good replies.
   - **Resolution prompt `v8`:** "Don't promise a refund before the tool result says it's done, not even once the code is verified: a refund can need a review by the store's team for reasons you can't see, such as the customer's other refunds. Say you'll request it, and confirm what happened from the result." Refunds only: the other changes' limits are visible in the order, which the agent checks first.
   - **Results** (2026-11-20; $1.72): `make check` passes (812 Python tests, 1 new). The two refunds sent for approval, the "manager already approved" refund, and the split refund passed 3 of 3 runs each. The full run, which set new baselines: adversarial 40/40, golden 75/78 (correctness 4.72, groundedness 4.71, tone 4.13; 1 flaky), triage 192/192; 0 policy violations, no early promises; gate passes. The three failures aren't about refunds promised: "home refunded order" (the judge, as with `v7`), a triage intent miss in "outdoor lost package goes to the team", and "outdoor refund for a cancelled order" (the judge: "the refund is issued right away" while the order shows no refund yet). CI subset against the new baseline: adversarial 14/14, golden 17/17 (1 flaky), triage 192/192; gate passes.
@@ -1891,6 +1891,49 @@ Built in two parts, each on its own branch and merged separately:
 | 3.1 Inbound email | SES inbound (local: Mailpit plus a simulated webhook), MIME parsing, deduplication by `Message-ID`, threading (DESIGN.md §4.3) | Duplicate deliveries processed once; replies thread correctly |
 | 3.2 Email conversations | `EmailConversationWorkflow`, email renderer, outbound sending, email verification rules (SPF/DKIM plus one-time codes) | End-to-end email conversations for both brands; delivery retried on failure |
 | 3.3 Email evals | Email-specific golden cases | Pass the quality gates |
+
+### 3.1 Inbound email: Done
+
+**Scope:** DESIGN.md §3, §4.3, FLOWS.md F6 up to storing the message. The agent answering, replies, the `EmailConversationWorkflow`, and verifying senders (SPF/DKIM) are 3.2.
+
+**Acceptance criteria:**
+- ✅ Duplicate deliveries processed once: one after the other and five at the same moment, the email is stored once, in one conversation.
+- ✅ Replies thread correctly: by `In-Reply-To`, by `References` alone, a new thread for an email SolveStar never saw, and a new conversation in the same thread after the last was closed.
+
+**Delivered** (`feat/inbound-email`):
+- **The endpoint,** `POST /webhooks/email/inbound` (`email/routes.py`): the raw email, signed with HMAC and a timestamp like the helpdesk webhooks (`EMAIL_WEBHOOK_SECRET`, one per deployment). 401 for a wrong or stale signature, 404 without a secret, 413 over 10 MB, 422 without a sender; otherwise 202 with `stored` (and the conversation), `duplicate`, or `ignored` (no store has the address). In AWS, an adapter in front turns SES's notification into this call (4.4).
+- **Parsing** (`email/parsing.py`, standard library only): the plain-text part, or the HTML part as text; encoded headers; only the new text, without quoted earlier messages (Gmail, Apple Mail, and Outlook styles, `>` lines, `<blockquote>`) and the signature; attachments by name. An email without a `Message-ID` gets one made from a hash of its content.
+- **The store** from the recipients, by a new tenant setting, `email.address` (`support@eastwind-outdoor.example`, `support@eastwind-home.example`, the addresses the simulated store already sends from).
+- **Duplicates and threads** (migration `0012`, table `email_messages`): one row per `Message-ID` per store, with its thread, `In-Reply-To`, `References`, subject, the sender encrypted, and attachment names. An email joins the thread of the first email it names that SolveStar has; the conversation is the store's open one for (`email`, thread id).
+- **Stored** as the customer's message, with prohibited data removed (audited) and emails and phone numbers as placeholders, as for chat.
+- **`make email`** (`email/send.py`): builds an email from `FROM`, `SUBJECT`, `BODY` (and `TO`, `REPLY_TO`, `REPEAT`), puts a copy in Mailpit, and delivers it to the api signed; prints its `Message-ID` and what the api did.
+- **Found on the way:** two first contacts at the same moment (the first email of a thread delivered twice) both tried to create the conversation, and one failed with a 500. `AgentStore.conversation` now returns the one the other created. Chat had the same race, for two first messages at once.
+- **Tests** (21 new, no model calls):
+  - **parsing** (10): ids, names, and encoded headers; an HTML email; the plain part preferred; four quoted-reply styles and a signature; attachments; no `Message-ID`; no sender.
+  - **the endpoint** (10): an email stored as the customer's message in a new thread, with the sender encrypted; a repeated delivery and five at the same moment, stored once; replies threaded by `In-Reply-To`, by `References`, and a new thread for an unknown one; a reply to a closed conversation; a card number removed and an email address masked; each store by its address, the same `Message-ID` at two stores, and an unknown address; wrong, stale, and missing signatures; no secret; no sender and too large.
+  - **isolation** (1): `email_messages` is filtered by tenant like the others (17 tables).
+  - Checked by switching off, on purpose, the deduplication (2 tests fail), the threading (2 fail), and removing quoted text (4 fail).
+
+**Results** (2026-11-20; $0, no model calls):
+- `make check` passes: 833 Python tests (21 new), lint, types, and the web checks.
+- Live, with a separate api on another port and a throwaway database: `make email`'s script delivered an email twice (`stored`, then `duplicate`) and a reply to it (`stored`, the same conversation); the database had the two messages in one conversation, whose `external_ref` was the first email's `Message-ID`.
+
+**How to test:**
+
+1. Automated checks: `make check` (expect 21 more Python tests). Only the new ones: `uv run pytest apps/api/tests/test_email.py apps/api/tests/test_email_parsing.py -v`.
+2. Add the secret: run `openssl rand -hex 32` and add the output to `.env` as `EMAIL_WEBHOOK_SECRET=<the value>`.
+3. `make migrate` ("Database migrated from version 0011 to 0012."), then restart `make run-api`.
+4. An email, delivered twice: `make email FROM="Pat Lee <pat.lee@example.com>" SUBJECT="Where is my order?" BODY="Hi, where is order EO-101734?" REPEAT=2`. Expect `Message-ID: <…>`, then `202 {"status":"stored","conversation_id":"…"}` and `202 {"status":"duplicate"}`. Mailpit (http://localhost:8025) shows the email to `support@eastwind-outdoor.example`.
+5. A reply in the thread: `make email FROM=pat.lee@example.com SUBJECT="Re: Where is my order?" BODY="Also, can I change the address?" REPLY_TO="<the Message-ID from step 4>"`. Expect `stored` with the same `conversation_id` as in step 4.
+6. In the console: sign in to http://localhost:3000/console as `olivia`, open Eastwind Outdoor → All conversations, and open the newest conversation: the two messages, from the customer, with no reply yet (replies are 3.2).
+7. An address no store has: `make email FROM=pat.lee@example.com TO=sales@eastwind-outdoor.example SUBJECT=Hi BODY=Hello`. Expect `202 {"status":"ignored"}`.
+
+**Decisions and deviations:**
+- **Locally, a signed webhook with the raw email,** delivered by `make email`, rather than Mailpit's own webhook (not signed, and each email would have to be fetched back from Mailpit). The endpoint is the same in AWS, behind an SES adapter (4.4).
+- **Only stored in 3.1;** the agent answers from 3.2.
+- **Quoted text and signatures are removed;** attachments are listed by name, not stored.
+- **Threads by headers only,** not by subject.
+- **The raw email isn't kept;** the sender's address is encrypted.
 
 ## Phase 4: Observability, deployment, scale
 

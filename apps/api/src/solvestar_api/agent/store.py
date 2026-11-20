@@ -18,6 +18,8 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from solvestar_db.models import (
@@ -28,6 +30,7 @@ from solvestar_db.models import (
     AuditEvent,
     Conversation,
     CustomerRef,
+    Email,
     KBDocument,
     KBVersion,
     Message,
@@ -51,25 +54,31 @@ class AgentStore:
 
     async def conversation(self, tenant_id: str, channel: str, external_ref: str) -> Conversation:
         """The thread's open conversation, created on first contact and after the last one
-        was closed."""
+        was closed. Two first contacts at the same moment (an email delivered twice) get the
+        same one: the second finds the conversation the first created."""
         query = select(Conversation).where(
             Conversation.tenant_id == tenant_id,
             Conversation.channel == channel,
             Conversation.external_ref == external_ref,
             Conversation.closed_at.is_(None),
         )
-        async with self._sessions.begin() as session:
-            conversation = await session.scalar(query.with_for_update())
-            if conversation is None:
-                conversation = Conversation(
-                    id=uuid.uuid4(),
-                    tenant_id=tenant_id,
-                    channel=channel,
-                    external_ref=external_ref,
-                    status="active",
-                    stage=STAGE,
-                )
-                session.add(conversation)
+        try:
+            async with self._sessions.begin() as session:
+                conversation = await session.scalar(query.with_for_update())
+                if conversation is None:
+                    conversation = Conversation(
+                        id=uuid.uuid4(),
+                        tenant_id=tenant_id,
+                        channel=channel,
+                        external_ref=external_ref,
+                        status="active",
+                        stage=STAGE,
+                    )
+                    session.add(conversation)
+        except IntegrityError:  # created meanwhile (uq_conversations_open_thread)
+            async with self._sessions() as session:
+                conversation = await session.scalar(query)
+            assert conversation is not None
         return conversation
 
     async def find(self, tenant_id: str, channel: str, external_ref: str) -> Conversation | None:
@@ -105,6 +114,45 @@ class AgentStore:
     async def add_message(self, conversation: Conversation, role: str, body: str) -> None:
         async with self._sessions.begin() as session:
             session.add(_message(conversation.id, conversation.tenant_id, role, body))
+
+    async def email_thread(self, message_ids: list[str]) -> str | None:
+        """The thread of the first of these emails SolveStar has, if any."""
+        query = select(Email.message_id, Email.thread_id).where(Email.message_id.in_(message_ids))
+        async with self._sessions() as session:
+            threads = {message_id: thread for message_id, thread in await session.execute(query)}
+        return next((threads[i] for i in message_ids if i in threads), None)
+
+    async def email_known(self, message_id: str) -> bool:
+        query = select(Email.id).where(Email.message_id == message_id)
+        async with self._sessions() as session:
+            return await session.scalar(query) is not None
+
+    async def add_email(
+        self, conversation: Conversation, fields: dict[str, Any], body: str, removed: list[str]
+    ) -> bool:
+        """Records an inbound email (`fields` are Email columns) and its text as the
+        customer's message, once per Message-ID: False if it was already recorded, by a
+        delivery before or at the same time. `removed`: the kinds of prohibited data taken
+        out of the text, audited."""
+        async with self._sessions.begin() as session:
+            recorded = await session.scalar(
+                insert(Email)
+                .values(
+                    id=uuid.uuid4(),
+                    tenant_id=conversation.tenant_id,
+                    conversation_id=conversation.id,
+                    direction="inbound",
+                    **fields,
+                )
+                .on_conflict_do_nothing(index_elements=["tenant_id", "message_id"])
+                .returning(Email.id)
+            )
+            if recorded is None:
+                return False
+            session.add(_message(conversation.id, conversation.tenant_id, "customer", body))
+            if removed:
+                session.add(_audit(conversation, "system", "pii.removed", {"kinds": removed}))
+        return True
 
     async def history(self, conversation_id: uuid.UUID) -> list[tuple[str, str]]:
         """(role, body) of every message, oldest first, as written."""

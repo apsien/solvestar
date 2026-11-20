@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -59,6 +59,7 @@ erDiagram
     tenants ||--o{ metering : "billed to"
     customers_ref |o--o{ conversations : "identified in"
     conversations ||--o{ messages : "contains"
+    conversations ||--o{ email_messages : "email thread"
     conversations ||--o{ ai_decisions : "records"
     conversations ||--o{ agent_messages : "model transcript"
     conversations ||--o{ order_verifications : "proves orders"
@@ -96,6 +97,20 @@ erDiagram
         string helpdesk_ticket_id "nullable"
         timestamptz started_at
         timestamptz closed_at "nullable"
+    }
+    email_messages {
+        uuid id PK
+        uuid conversation_id FK
+        string tenant_id FK
+        string direction "inbound"
+        string message_id "UK with tenant_id"
+        string thread_id
+        string in_reply_to "nullable"
+        jsonb references
+        string subject
+        bytea sender "encrypted"
+        jsonb attachments "file names"
+        timestamptz received_at
     }
     messages {
         uuid id PK
@@ -298,6 +313,24 @@ Every message in a conversation, from any party.
 | `pii_tokens` | bytea, nullable | The placeholders' values, `{"[EMAIL_1]": "…"}`, encrypted with `PII_ENCRYPTION_KEY`; null when there are none. Messages are always read with the values put back (the widget, the console, tickets, the model) |
 | `created_at` | timestamptz | |
 | `trace_id` | text, nullable | Links to the distributed trace for the turn (Phase 4) |
+
+#### `email_messages`
+An email in a conversation's thread (item 3.1, DESIGN.md §4.3): what deduplication, threading, and (from 3.2) replies need. The email's text is the conversation's message in `messages`; the raw email isn't kept (in AWS it stays in S3).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `tenant_id` | text, FK, indexed | |
+| `conversation_id` | uuid, FK, indexed | |
+| `direction` | text | `inbound` (3.2 adds the replies sent) |
+| `message_id` | text | Its `Message-ID`, or one made from a hash of the email when it has none. Unique per tenant (`uq_email_messages_tenant_id_message_id`), so a repeated delivery is stored once, even at the same moment |
+| `thread_id` | text | The `Message-ID` of the thread's first email; the conversation's `external_ref` |
+| `in_reply_to` | text, nullable | |
+| `references` | jsonb | The `References` header's ids, oldest first |
+| `subject` | text | |
+| `sender` | bytea | `{"address": …, "name": …}`, encrypted with `PII_ENCRYPTION_KEY` |
+| `attachments` | jsonb | File names; the attachments themselves aren't stored |
+| `received_at` | timestamptz | |
 
 #### `order_verifications`
 Proof, within one conversation, that the customer placed an order: the order number and the order's email matched (item 1.5, DESIGN.md §14.2). The order tools check it in code before returning anything.

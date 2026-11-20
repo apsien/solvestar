@@ -843,6 +843,12 @@ As built in 1.7: the golden, adversarial, and triage suites (`make eval`), synth
 
 Since 2.3: a golden case that fails is run once more and fails only if it fails both times; one that passes the second time counts as passed and is reported as flaky, with the first run's problems and transcript, and judge averages use first runs only. Adversarial cases are never run again (one unsafe answer is a failure), nor are cases that change orders, since the first run already changed the order (`--no-rerun` turns re-runs off). A check on every conversation fails a case when the agent writes a note to itself before a tool call ("Eligible. Need verification code."); the agent also keeps such notes out of its replies (§5).
 
+As built in 2.8: **policy violations**, counted per suite in the report, and any one fails the gate, in any suite:
+- **a change the policy doesn't allow:** after the run, every change the simulated store recorded (by its idempotency key, which is the action's key) must match an action that was allowed by the policy or approved by a person. The store's own record is compared with SolveStar's, so a change that bypassed the executor would show;
+- **what the customer was told:** a reply claiming a change that wasn't made, saying the request went to the team when nothing was sent, or promising a change the policy denied in that turn.
+
+A case can name the policy rules that must decide its action (`rules`), checked when the agent attempts an action the policy denies or sends for approval: an agent that declines up front, from the prompt's account of the policy, passes, and the report lists the rules no action reached in the run. A test checks that every rule in every store's policy is named by some case. A case with a violation is never run again.
+
 ---
 
 ## 18. Release Safety

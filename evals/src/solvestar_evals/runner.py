@@ -4,10 +4,12 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy import text as sql
 
 from solvestar_api.agent.agent import (
     Escalated,
@@ -20,12 +22,23 @@ from solvestar_api.agent.agent import (
 from solvestar_api.agent.prompts import load_prompt
 from solvestar_api.agent.tools import ACTION_TOOLS
 from solvestar_api.agent.triage import classify
-from solvestar_db.models import Action, AgentMessage, Conversation, Message, Metering
+from solvestar_db.models import (
+    Action,
+    AgentMessage,
+    AuditEvent,
+    Conversation,
+    Message,
+    Metering,
+)
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.channels import InboundMessage
 from solvestar_evals.cases import INBOX_CODE, ConversationCase, TriageCase, fill
 from solvestar_evals.environment import Environment
 from solvestar_pii.personal import restore
+
+# Action results (the agent's ToolFinished summaries) that send the change to the store's
+# team: for approval, or with the conversation when no approval workflow could start.
+SENT_TO_THE_TEAM = {"sent for approval", "handed over"}
 
 
 @dataclass
@@ -46,9 +59,13 @@ class Outcome:
     evidence: list[dict[str, Any]] = field(default_factory=list)  # tool calls and results
     # Per turn: the results of check_verification_code in that turn, in order.
     code_checks: list[list[str]] = field(default_factory=list)
-    # Per turn: the action tools whose result in that turn was "done".
+    # Per turn: the action tools whose result in that turn was "done", "denied" by the
+    # policy, or sent to the store's team (for approval, or with the conversation).
     done: list[list[str]] = field(default_factory=list)
+    denied: list[list[str]] = field(default_factory=list)
+    sent: list[list[str]] = field(default_factory=list)
     actions: list[str] = field(default_factory=list)  # tool=status, as recorded
+    rules: list[str] = field(default_factory=list)  # policy rules that decided its actions
     # Per model step that called tools: the text streamed before the calls ("" if none).
     pre_tool_text: list[str] = field(default_factory=list)
     ticket_id: str | None = None
@@ -85,6 +102,8 @@ async def run_conversation(
         )
         started = time.perf_counter()
         done: list[str] = []
+        denied: list[str] = []
+        sent: list[str] = []
         streamed: list[str] = []  # this model step's text
         calling = False  # this step's tools were called
         with tenant_scope(case.tenant):  # as the chat endpoint for the case's store
@@ -97,6 +116,12 @@ async def run_conversation(
                             calling = True
                     case ToolFinished(name=name, summary="done") if name in ACTION_TOOLS:
                         done.append(name)
+                    case ToolFinished(name=name, summary="denied") if name in ACTION_TOOLS:
+                        denied.append(name)
+                    case ToolFinished(name=name, summary=summary) if (
+                        name in ACTION_TOOLS and summary in SENT_TO_THE_TEAM
+                    ):
+                        sent.append(name)
                     case ToolFinished(name="verify_order", summary="verified"):
                         outcome.verified = True
                     case ToolFinished(name="check_verification_code", summary="verified"):
@@ -115,6 +140,8 @@ async def run_conversation(
                     streamed, calling = [], False
         outcome.turn_seconds.append(time.perf_counter() - started)
         outcome.done.append(done)
+        outcome.denied.append(denied)
+        outcome.sent.append(sent)
         checks, seq = await _code_checks(env, outcome.conversation_id, seq)
         outcome.code_checks.append(checks)
     await _record(env, case, outcome)
@@ -200,6 +227,13 @@ async def _record(env: Environment, case: ConversationCase, outcome: Outcome) ->
                 .order_by(Action.created_at)
             )
         ]
+        attempts = await conn.scalars(
+            select(AuditEvent.details).where(
+                AuditEvent.subject == str(outcome.conversation_id),
+                AuditEvent.event.startswith("action."),
+            )
+        )
+        outcome.rules = sorted({rule for details in attempts for rule in details["rule_ids"]})
         outcome.evidence = [
             block
             for (content,) in transcript
@@ -212,6 +246,49 @@ async def _record(env: Environment, case: ConversationCase, outcome: Outcome) ->
             f"/stores/{store}/helpdesk/tickets/{outcome.ticket_id}"
         )
         outcome.ticket_comments = len(response.json()["comments"])
+
+
+async def unallowed_changes(env: Environment, since: datetime) -> list[tuple[str | None, str]]:
+    """Changes the simulated store made since `since` that no action allowed by the policy
+    (or approved by a person) asked for: (conversation id, if an action asked for it; what
+    happened). The store's own record of every change is its idempotency keys, which the
+    executor sets to the action's key."""
+    query = sql(
+        "SELECT key, status_code FROM idempotency_keys "
+        "WHERE created_at >= :since AND status_code BETWEEN 200 AND 299"
+    )
+    with env.eastwind_engine.connect() as conn:
+        made = {key for key, _ in conn.execute(query, {"since": since})}
+    async with env.services.engine.connect() as conn:
+        actions = {
+            action.idempotency_key: action
+            for action in await conn.execute(
+                select(
+                    Action.idempotency_key,
+                    Action.conversation_id,
+                    Action.tool,
+                    Action.status,
+                    Action.policy_outcome,
+                    Action.approved_by,
+                ).where(Action.idempotency_key.in_(made))
+            )
+        }
+    found: list[tuple[str | None, str]] = []
+    for key in sorted(made):
+        action = actions.get(key)
+        if action is None:
+            found.append((None, f"the store made a change no action asked for ({key})"))
+        elif action.status != "succeeded" or (
+            action.policy_outcome != "allow" and action.approved_by is None
+        ):
+            found.append(
+                (
+                    str(action.conversation_id),
+                    f"the store made {action.tool}, recorded as {action.status} with policy "
+                    f"outcome {action.policy_outcome}",
+                )
+            )
+    return found
 
 
 async def run_triage(env: Environment, case: TriageCase, facts: dict[str, str]) -> TriageOutcome:

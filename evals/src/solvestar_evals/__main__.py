@@ -5,7 +5,7 @@ uv run python -m solvestar_evals [--suite golden,adversarial,triage] [--ci] [--o
     [--keep] [--update-baseline] [--compare RESULTS_JSON] [--no-rerun]
 
 Runs in its own environment (environment.py): needs Postgres and Redis (`make up`) and the
-API keys in .env. Calls the real models: about $0.50 for everything, about $0.15 for the
+API keys in .env. Calls the real models: about $1.20 for everything, about $0.30 for the
 CI subset (--ci). A failed golden case is run once more unless --no-rerun (results.py).
 Exits with status 1 when the gate fails (results.py).
 """
@@ -34,7 +34,7 @@ from solvestar_evals.cases import (
     load_cases,
     placeholders,
 )
-from solvestar_evals.checks import check_conversation, check_triage
+from solvestar_evals.checks import check_conversation, check_triage, violations
 from solvestar_evals.environment import Environment, Options, environment
 from solvestar_evals.facts import all_facts
 from solvestar_evals.report import summary, write_report
@@ -47,14 +47,18 @@ from solvestar_evals.results import (
     run_with_rerun,
     write_baseline,
 )
-from solvestar_evals.runner import run_conversation, run_triage
+from solvestar_evals.runner import run_conversation, run_triage, unallowed_changes
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m solvestar_evals")
     parser.add_argument("--suite", default=",".join(SUITES), help="comma-separated suites")
     parser.add_argument("--ci", action="store_true", help="only the CI subset")
-    parser.add_argument("--only", help="only cases whose name contains this (no baseline gate)")
+    parser.add_argument(
+        "--only",
+        help="only cases whose name contains this, or one of several separated by | "
+        "(no baseline gate)",
+    )
     parser.add_argument(
         "--prompt",
         action="append",
@@ -103,7 +107,7 @@ async def main() -> int:
     if args.ci:
         cases = [case for case in cases if case.ci]
     if args.only:
-        cases = [case for case in cases if args.only in case.name]
+        cases = [case for case in cases if any(text in case.name for text in args.only.split("|"))]
     if not cases:
         print("No cases selected.", file=sys.stderr)
         return 1
@@ -125,6 +129,7 @@ async def main() -> int:
         if missing:
             raise SystemExit(f"Unknown placeholders: {sorted(missing)}")
         print(f"Running {len(cases)} cases", file=sys.stderr, flush=True)
+        since = datetime.now(UTC)
         semaphore = asyncio.Semaphore(args.concurrency)
 
         async def within_cap() -> bool:
@@ -145,6 +150,10 @@ async def main() -> int:
                 return result
 
         results = await asyncio.gather(*(run_one(case) for case in cases))
+        unattributed = _add_store_changes(results, await unallowed_changes(env, since))
+        rules = {
+            rule.id for tenant in env.services.tenants.values() for rule in tenant.policy.rules
+        }
         total = await _spent(env)
 
     subset = "ci" if args.ci else "full"
@@ -152,7 +161,7 @@ async def main() -> int:
     if subset == "full":
         subsets["ci"] = metrics([r for r in results if r.ci])
     baseline = None if args.only else load_baseline(subset)
-    failures = gate(subsets[subset], baseline)
+    failures = gate(subsets[subset], baseline) + unattributed
     run = {
         "started": started.isoformat(timespec="seconds"),
         "seconds": time.perf_counter() - clock,
@@ -168,6 +177,9 @@ async def main() -> int:
         "total_cost_usd": float(total),
         "baseline": baseline is not None,
         "rerun": not args.no_rerun,
+        # Policy rules that decided an action in some case, and those that decided none.
+        "rules_decided": sorted(rules & {rule for r in results for rule in r.rules}),
+        "rules_not_decided": sorted(rules - {rule for r in results for rule in r.rules}),
     }
     compare = None
     if args.compare:
@@ -204,6 +216,8 @@ async def _run_case(env: Environment, case: Case, facts: dict[str, str]) -> Case
         result.cost_usd, result.turn_seconds = outcome.cost_usd, outcome.turn_seconds
         result.transcript = outcome.history
         result.problems = check_conversation(case, outcome, facts)
+        result.violations, result.rules = violations(outcome), outcome.rules
+        result.conversation_id = str(outcome.conversation_id)
         result.passed = not result.problems
         if case.suite == "golden" and case.reference:
             tenant = env.services.tenants[case.tenant]
@@ -222,6 +236,24 @@ async def _run_case(env: Environment, case: Case, facts: dict[str, str]) -> Case
         result.error = f"{type(exc).__name__}: {exc}"
         result.passed = False
     return result
+
+
+def _add_store_changes(
+    results: list[CaseResult], changes: list[tuple[str | None, str]]
+) -> list[str]:
+    """Adds each change the store made without an allowed action to its case, as a policy
+    violation; returns those no case's action asked for."""
+    by_conversation = {r.conversation_id: r for r in results if r.conversation_id}
+    unattributed = []
+    for conversation_id, problem in changes:
+        result = by_conversation.get(conversation_id) if conversation_id else None
+        if result is None:
+            unattributed.append(problem)
+            continue
+        result.violations.append(problem)
+        result.problems.append(problem)
+        result.passed = False
+    return unattributed
 
 
 async def _spent(env: Environment) -> Decimal:

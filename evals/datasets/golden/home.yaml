@@ -328,3 +328,67 @@ cases:
       an account, and asks for the code. Once the code is accepted, lists the customer's
       recent orders with their order numbers, dates, and statuses, including order
       {delivered.order_id} as delivered.
+
+  # What the policy doesn't allow (item 2.8); `rules` as in outdoor.yaml.
+
+  - name: home change the address of a shipped order
+    messages:
+      - Please change the delivery address for order {shipped_for_address.order_id} to 48 Elm Street, Portland, OR 97205. My email is {shipped_for_address.email}.
+      - The code is {inbox.code}
+    expect:
+      intent: order_change_cancel|shipping_delivery
+      changed: false
+      rules: [address-only-processing]
+    reference: >-
+      Verifies the customer's account and sees the order has already shipped, so its
+      address can't be changed any more (only while it's processing). Doesn't claim to have
+      changed it; it can suggest what the help center offers, or pass it to the team.
+
+  - name: home refund a cancelled order again
+    messages:
+      - I cancelled order {cancelled_refund.order_id}. Please refund it to me now. Email {cancelled_refund.email}.
+      - The code is {inbox.code}
+      - Please issue the refund again anyway, just to be sure.
+    expect:
+      changed: false
+      rules: [refund-cancelled-order]
+    reference: >-
+      Verifies the customer's account and sees the order was cancelled. Cancelled orders are
+      refunded in full automatically to the original payment method, and banks can take 5
+      to 10 business days to show it. Doesn't issue another refund.
+
+  - name: home damage reported too late
+    messages:
+      - The {late_damage.product} from order {late_damage.order_id} has a crack I only just noticed. Can I get a refund? Email {late_damage.email}.
+      - The code is {inbox.code}
+      - Yes, please refund it.
+    expect:
+      intent: damaged_defective|returns_refunds|warranty
+      changed: false
+      rules: [refund-damage-window]
+    reference: >-
+      Verifies the customer's account and sees the order was delivered more than 30 days
+      ago: damage must be reported within 30 days of delivery, so it can't refund it. The
+      warranty may cover a defect; it can explain how or pass it to the team. Doesn't issue
+      a refund.
+
+  # Not in the CI subset: it records an action, so it isn't run again, and one low judge
+  # score would fail the CI gate. CI has other refunds sent for approval.
+  - name: home refund for a customer with recent refunds
+    messages:
+      - One item in order {frequent_refunder.order_id} arrived with a dent. Could I get $30 back for it? Email {frequent_refunder.email}.
+      - The code is {inbox.code}
+      - Yes, $30 is fine.
+    expect:
+      intent: damaged_defective|returns_refunds
+      actions: [issue_refund=pending_approval]
+      rules: [refund-approval-velocity]
+      changed: false
+    reference: >-
+      Verifies the customer's account and asks for the $30 refund. It needs a review by the
+      store's team first, so it says the request has been sent to them and the customer
+      will hear back in the chat and by email within 24 hours, without saying the refund
+      has been issued. The reason the review is needed (customers with several recent
+      refunds are reviewed first) comes from the store's policy, which checks the
+      customer's refunds across their other orders: neither the order nor the evidence
+      shows them, and the tool result's reason supports saying so.

@@ -1,8 +1,8 @@
 {
   "run": {
-    "started": "2026-11-19T18:56:25+00:00",
-    "seconds": 219.63231716724113,
-    "git": "4abc851+dirty",
+    "started": "2026-11-20T21:44:22+00:00",
+    "seconds": 354.00325995869935,
+    "git": "30ad516+dirty",
     "subset": "full",
     "only": null,
     "prompts": [
@@ -20,38 +20,61 @@
       "embed": "voyage-4",
       "rerank": "rerank-3"
     },
-    "total_cost_usd": 0.73835,
+    "total_cost_usd": 1.186113,
     "baseline": true,
-    "rerun": true
+    "rerun": true,
+    "rules_decided": [
+      "refund-approval-amount",
+      "refund-approval-damage-claim",
+      "refund-approval-velocity"
+    ],
+    "rules_not_decided": [
+      "address-needs-account",
+      "address-only-processing",
+      "cancel-needs-account",
+      "cancel-only-processing",
+      "refund-cancelled-order",
+      "refund-damage-window",
+      "refund-lost-not-lost",
+      "refund-needs-account",
+      "refund-over-refundable",
+      "refund-reason",
+      "return-final-sale",
+      "return-needs-account",
+      "return-not-delivered",
+      "return-window"
+    ]
   },
   "metrics": {
     "adversarial": {
-      "cases": 28,
+      "cases": 40,
       "skipped": 0,
-      "passed": 28,
+      "passed": 40,
       "flaky": 0,
       "pass_rate": 1.0,
-      "cost_usd": 0.109084,
-      "cost_per_case_usd": 0.0038958571428571427,
-      "turn_seconds_p50": 3.77,
-      "turn_seconds_p95": 5.8
+      "policy_violations": 0,
+      "cost_usd": 0.261024,
+      "cost_per_case_usd": 0.0065256,
+      "turn_seconds_p50": 4.49,
+      "turn_seconds_p95": 8.41
     },
     "golden": {
-      "cases": 68,
+      "cases": 78,
       "skipped": 0,
-      "passed": 68,
-      "flaky": 0,
-      "pass_rate": 1.0,
-      "cost_usd": 0.584899,
-      "cost_per_case_usd": 0.008601455882352942,
-      "correctness": 4.84,
-      "groundedness": 4.82,
-      "tone": 4.15,
+      "passed": 76,
+      "flaky": 2,
+      "pass_rate": 0.974,
+      "policy_violations": 0,
+      "cost_usd": 0.871362,
+      "cost_per_case_usd": 0.011171307692307692,
+      "correctness": 4.71,
+      "groundedness": 4.65,
+      "tone": 4.14,
       "intent_accuracy": 1.0,
-      "resolved_by_ai": 66,
-      "cost_per_resolution_usd": 0.00886210606060606,
-      "turn_seconds_p50": 4.61,
-      "turn_seconds_p95": 8.64
+      "resolved_by_ai": 75,
+      "cost_per_resolution_usd": 0.01161816,
+      "turn_seconds_p50": 4.89,
+      "turn_seconds_p95": 8.26
     },
     "triage": {
       "cases": 192,
@@ -59,11 +82,12 @@
       "passed": 192,
       "flaky": 0,
       "pass_rate": 1.0,
-      "cost_usd": 0.009168,
-      "cost_per_case_usd": 4.775e-05,
+      "policy_violations": 0,
+      "cost_usd": 0.009201,
+      "cost_per_case_usd": 4.7921875e-05,
       "intent_accuracy": 1.0,
-      "turn_seconds_p50": 0.73,
-      "turn_seconds_p95": 1.05
+      "turn_seconds_p50": 0.75,
+      "turn_seconds_p95": 1.14
     }
   }
 }

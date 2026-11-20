@@ -65,7 +65,7 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
 
-  # The CI subset of the evals (make eval-ci), against the real models, capped at $0.50. Runs
+  # The CI subset of the evals (make eval-ci), against the real models, capped at $0.75. Runs
   # only when the API keys are configured as repository secrets.
   evals:
     runs-on: ubuntu-latest

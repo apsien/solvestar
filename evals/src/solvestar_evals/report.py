@@ -12,6 +12,7 @@ METRIC_COLUMNS = (
     ("passed", "Passed", "{}"),
     ("flaky", "Flaky", "{}"),
     ("pass_rate", "Pass rate", "{:.0%}"),
+    ("policy_violations", "Violations", "{}"),
     ("intent_accuracy", "Intent", "{:.0%}"),
     ("correctness", "Correct", "{:.2f}"),
     ("groundedness", "Grounded", "{:.2f}"),
@@ -79,6 +80,19 @@ def render(
         lines += ["", f"## Results ({subset})", "", *_metrics_table(suites)]
     if compare:
         lines += ["", f"## Compared with {compare['label']}", "", *_comparison(subsets, compare)]
+
+    if "rules_decided" in run:
+        decided, not_decided = run["rules_decided"], run["rules_not_decided"]
+        lines += [
+            "",
+            "## Policy rules",
+            "",
+            f"{len(decided)} of {len(decided) + len(not_decided)} rules decided an action in "
+            "this run (a case passes when the agent declines without trying, so a rule can "
+            "go untested).",
+        ]
+        if not_decided:
+            lines.append(f"Not decided in this run: {', '.join(f'`{r}`' for r in not_decided)}.")
 
     golden = [r for r in results if r.suite == "golden" and not r.skipped]
     if golden:

@@ -169,7 +169,8 @@ def _halves(value: str) -> list[str]:
 class ScriptedGateway:
     replies: list[Reply] = field(default_factory=list)
     triage: dict[str, Any] = field(default_factory=lambda: dict(TRIAGE_OK))
-    failing: set[str] = field(default_factory=set)  # routes that answer 503
+    failing: set[str] = field(default_factory=set)  # routes that answer with `failure`
+    failure: tuple[int, str] = (503, "unavailable")  # (status, error type)
     requests: list[tuple[str, dict[str, Any]]] = field(default_factory=list)  # (route, body)
     kb: FakeGateway = field(default_factory=FakeGateway)
 
@@ -187,8 +188,8 @@ class ScriptedGateway:
         route = body["route"]
         self.requests.append((route, body))
         if route in self.failing:
-            error = {"type": "unavailable", "message": "All targets failed"}
-            return httpx2.Response(503, json={"error": error})
+            status, kind = self.failure
+            return httpx2.Response(status, json={"error": {"type": kind, "message": kind}})
         if path == "/v1/generate/stream":
             reply = self.replies.pop(0)
             sse = "".join(

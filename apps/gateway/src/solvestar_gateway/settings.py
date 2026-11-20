@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,6 +11,16 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     routes_file: Path = Path("config/gateway/routes.yaml")
     pricing_file: Path = Path("config/gateway/pricing.yaml")
+    tenants_dir: Path = Path("config/tenants")  # each tenant's gateway.yaml
+    # The key SolveStar's services send (Authorization: Bearer); the gateway won't start
+    # without one. The same GATEWAY_API_KEY in .env is read by the api and the worker.
+    gateway_api_key: SecretStr | None = None
+
+    @field_validator("gateway_api_key", mode="before")
+    @classmethod
+    def _empty_is_missing(cls, value: object) -> object:
+        return None if value == "" else value
+
     # Read from .env here because uvicorn does not export .env into the environment.
     anthropic_api_key: SecretStr | None = None
     voyage_api_key: SecretStr | None = None

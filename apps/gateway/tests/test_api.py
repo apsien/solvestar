@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from gateway_fakes import Harness, make_harness, message, overloaded, stream_events
 
 from solvestar_gateway.main import create_app
+from solvestar_gateway.settings import Settings
 
 BODY = {
     "route": "test",
@@ -15,8 +16,10 @@ BODY = {
 }
 
 
-def _client(harness: Harness) -> TestClient:
-    return TestClient(create_app(executor=harness.executor))
+def _client(harness: Harness, key: str | None = None) -> TestClient:
+    # Not read from .env: these tests say whether there's a service key.
+    settings = Settings(_env_file=None, gateway_api_key=key)  # type: ignore[call-arg]
+    return TestClient(create_app(settings, executor=harness.executor))
 
 
 def _sse_events(text: str) -> list[tuple[str, dict[str, Any]]]:

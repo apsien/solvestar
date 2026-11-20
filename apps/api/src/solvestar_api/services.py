@@ -59,7 +59,13 @@ async def build_services(settings: Settings | None = None) -> AsyncIterator[Serv
     tenants = {config.id: config for config in load_tenant_configs(settings.tenants_dir)}
     engine = create_async_engine(settings.database_url)
     # Ingestion embeds up to 64 chunks per call; allow for retries inside the gateway.
-    gateway_http = httpx2.AsyncClient(base_url=settings.gateway_url, timeout=120)
+    if settings.gateway_api_key is None:
+        raise RuntimeError("GATEWAY_API_KEY is not set: add it to .env (README, Getting started)")
+    gateway_http = httpx2.AsyncClient(
+        base_url=settings.gateway_url,
+        headers={"Authorization": f"Bearer {settings.gateway_api_key.get_secret_value()}"},
+        timeout=120,
+    )
     eastwind = httpx2.AsyncClient(base_url=settings.eastwind_api_url, timeout=10)
     gateway = GatewayClient(gateway_http)
     try:

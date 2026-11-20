@@ -260,9 +260,9 @@ class Agent:
                 conversation.id,
                 await self._store.history(conversation.id),
             )
-        except TriageError:
+        except TriageError as exc:
             # Triage only routes; the resolution model can still answer without it.
-            logger.warning("Triage failed for conversation %s", conversation.id, exc_info=True)
+            _log_call_failure("Triage", conversation.id, exc)
         else:
             await self._store.record_decision(
                 conversation,
@@ -335,8 +335,13 @@ class Agent:
                         yield TextDelta(delta)
             except GatewayCallError as exc:
                 logger.warning("Resolution call failed for %s: %s", conversation.id, exc)
+                why = (
+                    "The store's AI budget is used up for now."
+                    if exc.kind == "budget_exceeded"
+                    else "The AI service was unavailable."
+                )
                 async for event in self._escalate_by_code(
-                    conversation, "The AI service was unavailable.", [*answer, _text(builder)]
+                    conversation, why, [*answer, _text(builder)]
                 ):
                     yield event
                 return
@@ -904,8 +909,8 @@ class Agent:
             response = await self._gateway.generate(
                 HANDOFF_ROUTE, conversation.tenant_id, request, conversation.id
             )
-        except GatewayCallError:
-            logger.warning("Handoff summary failed for %s", conversation.id, exc_info=True)
+        except GatewayCallError as exc:
+            _log_call_failure("Handoff summary", conversation.id, exc)
             return (
                 f"Reason: {reason}\n(No AI summary: the summary call failed. See the transcript.)"
             )
@@ -966,3 +971,13 @@ def _text(builder: MessageBuilder) -> str:
 
 def _join(parts: list[str]) -> str:
     return "\n\n".join(part for part in parts if part)
+
+
+def _log_call_failure(what: str, conversation_id: uuid.UUID, exc: Exception) -> None:
+    """A used-up budget is the tenant's limit working, not a fault: one line. Anything else
+    is logged with its traceback."""
+    cause = exc.__cause__ if isinstance(exc, TriageError) else exc
+    if isinstance(cause, GatewayCallError) and cause.kind == "budget_exceeded":
+        logger.warning("%s skipped for %s: %s", what, conversation_id, cause)
+    else:
+        logger.warning("%s failed for %s", what, conversation_id, exc_info=exc)

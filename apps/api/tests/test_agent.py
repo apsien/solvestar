@@ -3,6 +3,7 @@ recorded. Model replies are scripted; searches run against the outdoor help cent
 
 import asyncio
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
@@ -474,6 +475,34 @@ async def test_model_unavailable_hands_over_with_a_template_summary(engine: Asyn
     assert done.escalated and done.text == UNVERIFIED_HANDOFF
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert "No AI summary" in audit[0].details["summary"]
+
+
+async def test_a_used_up_budget_hands_over_with_that_reason(
+    engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    every_call = {"triage", "resolution", "handoff_summary"}
+    gateway = ScriptedGateway(failing=every_call, failure=(429, "budget_exceeded"))
+
+    with caplog.at_level(logging.WARNING, logger="solvestar_api.agent.agent"):
+        events = await _turn(_agent(engine, gateway), _ref(), "Where is my tent?")
+
+    assert _done(events).escalated
+    assert Escalated("The store's AI budget is used up for now.") in events
+    skipped = [r.getMessage().split(" for ")[0] for r in caplog.records if "skipped" in r.msg]
+    assert skipped == ["Triage skipped", "Handoff summary skipped"]
+    assert all(r.exc_info is None for r in caplog.records)  # expected: no tracebacks
+
+
+async def test_an_unexpected_summary_failure_keeps_its_traceback(
+    engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    gateway = ScriptedGateway(failing={"resolution", "handoff_summary"})
+
+    with caplog.at_level(logging.WARNING, logger="solvestar_api.agent.agent"):
+        await _turn(_agent(engine, gateway), _ref(), "Where is my tent?")
+
+    (failed,) = [r for r in caplog.records if r.getMessage().startswith("Handoff summary")]
+    assert "failed" in failed.getMessage() and failed.exc_info is not None
 
 
 async def test_triage_failure_does_not_stop_the_answer(engine: AsyncEngine) -> None:

@@ -76,7 +76,7 @@ class CachedEmbedder:
     async def embed(
         self, route_name: str, texts: list[str], input_type: InputType, context: CallContext
     ) -> EmbedResult:
-        route = self._executor.route(route_name, "embed")
+        route = self._executor.route(route_name, "embed", context.tenant_id)
         target = route.primary  # embed routes have no fallbacks
         keys = [
             cache_key(target.platform, target.model, route.dimensions, input_type, text)

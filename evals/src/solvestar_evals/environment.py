@@ -10,6 +10,7 @@ eastwind_commerce databases.
 """
 
 import asyncio
+import secrets
 import sys
 import uuid
 from collections.abc import AsyncIterator
@@ -24,6 +25,7 @@ import httpx2
 import yaml
 from alembic import command
 from alembic.config import Config
+from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -82,7 +84,11 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
     await asyncio.to_thread(_seed, eastwind_engine)
 
     with TemporaryDirectory() as tmp:
-        gateway_settings = GatewaySettings(database_url=solvestar_url)
+        # A key for this run's own gateway, so evals don't need the one in .env.
+        key = secrets.token_hex(32)
+        gateway_settings = GatewaySettings(
+            database_url=solvestar_url, gateway_api_key=SecretStr(key)
+        )
         routes_file, routes = _routes(gateway_settings.routes_file, options, Path(tmp))
         gateway_app = create_gateway_app(
             gateway_settings.model_copy(update={"routes_file": routes_file})
@@ -99,6 +105,7 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
             httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=gateway_app),
                 base_url="http://gateway",
+                headers={"Authorization": f"Bearer {key}"},
                 timeout=180,
             ) as gateway_http,
             httpx2.AsyncClient(

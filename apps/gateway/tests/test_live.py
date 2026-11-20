@@ -13,7 +13,7 @@ import anthropic
 import httpx2
 import pytest
 
-from solvestar_gateway.config import load_config
+from solvestar_gateway.config import load_config, load_tenants
 from solvestar_gateway.executor import CallContext, CallRecord, Executor, StreamDone, StreamEvent
 from solvestar_gateway.platforms import voyage
 from solvestar_gateway.platforms.anthropic import AnthropicPlatform
@@ -52,6 +52,7 @@ async def executor() -> Executor:
         config,
         {"anthropic": AnthropicPlatform(client)},
         meter,
+        tenants=load_tenants(CONFIG_DIR.parent / "tenants", config),
         retrieval_platforms={"voyage": voyage.VoyagePlatform(voyage_client)},
     )
 

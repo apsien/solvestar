@@ -5,23 +5,27 @@ POST /v1/generate/stream  Server-Sent Events: the model's events, then gateway.d
                           gateway.error
 POST /v1/embed            vectors for texts, served from the embedding cache where possible
 POST /v1/rerank           documents ordered by relevance to a query
+
+Callers send the service key (GATEWAY_API_KEY) as `Authorization: Bearer <key>`, and a
+tenant the gateway knows (config/tenants/<id>/gateway.yaml).
 """
 
 import json
+import secrets
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 import anthropic
 import httpx2
 import redis.asyncio as redis
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from solvestar_gateway.config import load_config
+from solvestar_gateway.config import load_config, load_tenants
 from solvestar_gateway.embeddings import (
     CachedEmbedder,
     EmbeddingCache,
@@ -38,6 +42,7 @@ from solvestar_gateway.executor import (
     StreamFailed,
     StreamItem,
 )
+from solvestar_gateway.limits import BudgetGuard, MeteredSpend, RedisRateLimiter
 from solvestar_gateway.metering import MeteringWriter
 from solvestar_gateway.platforms import voyage
 from solvestar_gateway.platforms.anthropic import AnthropicPlatform
@@ -46,7 +51,10 @@ from solvestar_gateway.settings import Settings
 
 ERROR_STATUS = {
     "unknown_route": 404,
+    "unknown_tenant": 403,
     "invalid_request": 400,
+    "budget_exceeded": 429,
+    "rate_limited": 429,
     "unavailable": 503,
     "interrupted": 502,
 }
@@ -101,8 +109,10 @@ def create_app(
     embedding_cache: EmbeddingCache | None = None,
 ) -> FastAPI:
     """Pass `executor` (and optionally `embedding_cache`) to use ready-made ones (tests);
-    otherwise they are built at startup."""
+    otherwise they are built at startup. Calls need `settings.gateway_api_key` when it's
+    set; without one, only a ready-made executor starts (tests)."""
     settings = settings or Settings()
+    api_key = settings.gateway_api_key
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -111,7 +121,12 @@ def create_app(
             app.state.embedder = CachedEmbedder(executor, embedding_cache or NoCache())
             yield
             return
+        if api_key is None:
+            raise RuntimeError(
+                "GATEWAY_API_KEY is not set: add it to .env (README, Getting started)"
+            )
         config = load_config(settings.routes_file, settings.pricing_file)
+        tenants = load_tenants(settings.tenants_dir, config)
         engine = create_async_engine(settings.database_url, pool_pre_ping=True)
         anthropic_key = settings.anthropic_api_key
         anthropic_client = anthropic.AsyncAnthropic(
@@ -130,6 +145,9 @@ def create_app(
             config,
             {"anthropic": AnthropicPlatform(anthropic_client)},
             MeteringWriter(engine),
+            tenants=tenants,
+            budgets=BudgetGuard(MeteredSpend(engine)),
+            rate_limiter=RedisRateLimiter(redis_client),
             retrieval_platforms={"voyage": voyage.VoyagePlatform(voyage_client)},
         )
         app.state.embedder = CachedEmbedder(app.state.executor, RedisEmbeddingCache(redis_client))
@@ -142,6 +160,21 @@ def create_app(
             await engine.dispose()
 
     app = FastAPI(title="SolveStar LLM Gateway", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def authenticate(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if api_key is not None and request.url.path.startswith("/v1/"):
+            sent = request.headers.get("authorization", "")
+            if not secrets.compare_digest(
+                sent.encode(), f"Bearer {api_key.get_secret_value()}".encode()
+            ):
+                return JSONResponse(
+                    {"error": {"type": "unauthorized", "message": "Missing or wrong service key"}},
+                    status_code=401,
+                )
+        return await call_next(request)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

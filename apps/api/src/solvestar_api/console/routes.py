@@ -12,12 +12,26 @@ POST /console/stores/{tenant}/conversations/{id}/takeover  take over the chat of
                                                          escalated conversation
 POST /console/stores/{tenant}/conversations/{id}/messages  reply in a chat you took over
 POST /console/stores/{tenant}/conversations/{id}/release   back to the team's queue
+GET  /console/stores/{tenant}/approvals                  pending approvals (supervisor)
+POST /console/stores/{tenant}/approvals/{id}/decision    approve or reject (supervisor)
+GET  /console/stores/{tenant}/policy                     the policy in use, as written,
+                                                         and its saved versions (admin)
+PUT  /console/stores/{tenant}/policy                     save a new version (admin)
+GET  /console/stores/{tenant}/theme                      the chat widget's look (admin)
+PUT  /console/stores/{tenant}/theme                      set it (admin)
 
 Taking over (FLOWS.md F4): one person at a time has an escalated conversation's chat; the
 first to ask gets it, and others get 409. Their replies are stored with the role `agent`,
 reach the widget (which checks for new messages while the conversation is escalated), and
 are added to the helpdesk ticket under their user name. Releasing hands the conversation
 back to the team's queue, never to the AI; a supervisor can release someone else's.
+
+Approvals (FLOWS.md F5): a decision is the same signal to the approval's workflow as
+`make approve` and `make reject`, by the signed-in user; the workflow records it and acts
+on it (the first decision counts). A rejection needs a note for the customer.
+
+Policies (policies.py): a save is based on the version the admin opened, and is refused
+(409) if another was saved since, or (422) if it isn't a valid policy.
 
 Every request carries the user's access token (`Authorization: Bearer`): without a valid
 one the answer is 401. Each endpoint needs a role, and a store's endpoints need the user to
@@ -30,7 +44,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -39,11 +53,14 @@ from sqlalchemy import String, cast, func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from solvestar_api.agent.approvals import Decision, describe
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.support_hours import first_response_due
 from solvestar_api.console.auth import ConsoleUser, InvalidToken, Role, TokenVerifier
+from solvestar_api.policies import InvalidPolicy, Policies, StalePolicy
 from solvestar_api.tenants.config import TenantConfig
-from solvestar_db.models import AuditEvent, Conversation, Message
+from solvestar_api.tenants.theme import Theme, get_theme, set_theme
+from solvestar_db.models import Action, Approval, AuditEvent, Conversation, Message
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.errors import UpstreamError
 from solvestar_domain.ports import HelpdeskService
@@ -54,12 +71,20 @@ PREVIEW_CHARS = 200  # of a conversation's last message, in the list
 MAX_REPLY_CHARS = 4000
 
 
+class Decisions(Protocol):
+    async def decide(self, workflow_id: str, decision: Decision) -> None:
+        """Raises if the workflow can't be reached."""
+        ...
+
+
 @dataclass
 class ConsoleService:
     sessions: async_sessionmaker[AsyncSession]
     tenants: dict[str, TenantConfig]
     verifier: TokenVerifier
     helpdesk: Callable[[str], HelpdeskService | None]  # the tenant's, if it has one
+    policies: Policies
+    decisions: Decisions  # the approvals' workflows
 
     @property
     def store(self) -> AgentStore:
@@ -69,6 +94,24 @@ class ConsoleService:
 class Reply(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=MAX_REPLY_CHARS)
+
+
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    approved: bool
+    note: str | None = Field(default=None, max_length=1000)  # for the customer
+
+
+class PolicySave(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(min_length=1, max_length=100_000)
+    based_on: int  # the version the admin opened
+
+
+class ThemeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    logo_url: str | None = Field(default=None, pattern=r"^https?://\S+$", max_length=500)
 
 
 @dataclass(frozen=True)
@@ -304,6 +347,129 @@ async def release(
             raise HTTPException(403, f"{current.assigned_to} has this conversation")
         released = await store.release(conversation_id, user.username)
     return _summary(released)
+
+
+@router.get("/stores/{tenant}/approvals")
+async def approvals(
+    request: Request, access: Annotated[StoreAccess, Depends(store_needs("supervisor"))]
+) -> Any:
+    console = _console(request)
+    query = (
+        select(Approval, Action)
+        .join(Action, Action.id == Approval.action_id)
+        .where(Approval.status == "pending")
+        .order_by(Approval.due_at)
+    )
+    with tenant_scope(access.tenant.id):  # every query below is this store's
+        async with console.sessions() as session:
+            rows = (await session.execute(query)).all()
+        policy = await console.policies.current(access.tenant.id)
+    reasons = {rule.id: rule.reason for rule in policy.rules}
+    return {
+        "approvals": [
+            {
+                "id": str(approval.id),
+                "conversation_id": str(approval.conversation_id),
+                "change": describe(action),
+                "tool": action.tool,
+                "order_id": action.order_id,
+                "args": action.args,
+                # The rules that sent it for approval; their reasons from the policy in use.
+                "rules": [{"id": i, "reason": reasons.get(i)} for i in action.rule_ids],
+                "policy_version": action.policy_version,
+                "requested_at": approval.created_at,
+                "due_at": approval.due_at,
+            }
+            for approval, action in rows
+        ]
+    }
+
+
+@router.post("/stores/{tenant}/approvals/{approval_id}/decision")
+async def decide(
+    request: Request,
+    approval_id: uuid.UUID,
+    body: ApprovalDecision,
+    access: Annotated[StoreAccess, Depends(store_needs("supervisor"))],
+) -> Any:
+    console = _console(request)
+    note = (body.note or "").strip() or None
+    if not body.approved and note is None:
+        raise HTTPException(422, "A rejection needs a note for the customer")
+    with tenant_scope(access.tenant.id):  # every query below is this store's
+        async with console.sessions() as session:
+            approval = await session.get(Approval, approval_id)
+    if approval is None:
+        raise HTTPException(404, "Unknown approval")
+    if approval.status != "pending":
+        raise HTTPException(409, f"This approval is already {approval.status}")
+    decision = Decision(approved=body.approved, by=access.user.username, note=note)
+    try:
+        await console.decisions.decide(approval.workflow_id, decision)
+    except Exception:
+        logger.warning("Couldn't send the decision on %s", approval_id, exc_info=True)
+        raise HTTPException(503, "Couldn't reach the approval's workflow; try again") from None
+    return {"status": "sent"}
+
+
+@router.get("/stores/{tenant}/policy")
+async def policy(
+    request: Request, access: Annotated[StoreAccess, Depends(store_needs("admin"))]
+) -> Any:
+    policies = _console(request).policies
+    with tenant_scope(access.tenant.id):  # every query below is this store's
+        current = await policies.source(access.tenant.id)
+        saved = await policies.history(access.tenant.id)
+    return {
+        "version": current.version,
+        "source": current.source,
+        "saved_by": current.saved_by,  # None: the store's policy.yaml
+        "saved_at": current.saved_at,
+        "history": [
+            {"version": v.version, "saved_by": v.created_by, "saved_at": v.created_at}
+            for v in saved
+        ],
+    }
+
+
+@router.put("/stores/{tenant}/policy")
+async def save_policy(
+    request: Request,
+    body: PolicySave,
+    access: Annotated[StoreAccess, Depends(store_needs("admin"))],
+) -> Any:
+    policies = _console(request).policies
+    with tenant_scope(access.tenant.id):  # every query below is this store's
+        try:
+            saved = await policies.save(
+                access.tenant.id, body.source, body.based_on, access.user.username
+            )
+        except StalePolicy as exc:
+            raise HTTPException(409, str(exc)) from None
+        except InvalidPolicy as exc:
+            raise HTTPException(422, f"Not a valid policy: {exc}") from None
+    return {"version": saved.version}
+
+
+@router.get("/stores/{tenant}/theme")
+async def theme(
+    request: Request, access: Annotated[StoreAccess, Depends(store_needs("admin"))]
+) -> Any:
+    with tenant_scope(access.tenant.id):
+        current = await get_theme(_console(request).sessions, access.tenant.id)
+    return {"color": current.color, "logo_url": current.logo_url}
+
+
+@router.put("/stores/{tenant}/theme")
+async def save_theme(
+    request: Request,
+    body: ThemeUpdate,
+    access: Annotated[StoreAccess, Depends(store_needs("admin"))],
+) -> Any:
+    new = Theme(color=body.color, logo_url=body.logo_url)
+    with tenant_scope(access.tenant.id):
+        await set_theme(_console(request).sessions, access.tenant.id, new, access.user.username)
+    return {"color": new.color, "logo_url": new.logo_url}
 
 
 async def _conversation(store: AgentStore, conversation_id: uuid.UUID) -> Conversation:

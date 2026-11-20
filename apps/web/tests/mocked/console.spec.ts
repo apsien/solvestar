@@ -98,10 +98,11 @@ test("the escalation queue shows who has each chat and what's overdue", async ({
 });
 
 test("an agent takes over a chat, replies, and releases it", async ({ page, request }) => {
-  await request.post("http://localhost:3199/test/reset");
+  await request.post("http://localhost:3199/test/reset?what=chat");
   await signIn(page, "olivia", "/console/eastwind-outdoor/conversations/0b1c2d3e-0000-4000-8000-000000000002");
   const assigned = page.locator('[data-slot="assigned"]');
   await expect(assigned).toHaveText("nobody has it yet");
+  await page.waitForLoadState("networkidle"); // the page's scripts have taken over its forms
 
   await page.getByRole("button", { name: "Take over" }).click();
   await expect(assigned).toHaveText("you have it");
@@ -113,4 +114,67 @@ test("an agent takes over a chat, replies, and releases it", async ({ page, requ
   await page.getByRole("button", { name: "Release" }).click();
   await expect(assigned).toHaveText("nobody has it yet");
   await expect(page.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+});
+
+test("an agent sees no approvals or settings", async ({ page }) => {
+  await signIn(page, "olivia", "/console/eastwind-outdoor/escalations");
+
+  await expect(page.getByRole("link", { name: "Escalations" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Approvals" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Settings" })).toHaveCount(0);
+  expect((await page.goto("/console/eastwind-outdoor/approvals"))?.status()).toBe(404);
+});
+
+test("a supervisor decides an approval, with a note to reject", async ({ page, request }) => {
+  await request.post("http://localhost:3199/test/reset?what=decisions");
+  await signIn(page, "sam", "/console/eastwind-outdoor/approvals");
+  const approval = page.locator('[data-slot="approval"]');
+  await expect(approval).toContainText("refund $120.00 on order EO-200002"); // capitalised in CSS
+  await expect(approval).toContainText("refund-approval-amount: Refunds over $100");
+  await expect(page.getByRole("link", { name: "Settings" })).toHaveCount(0);
+  await page.waitForLoadState("networkidle"); // the page's scripts have taken over its forms
+
+  await approval.getByRole("button", { name: "Reject" }).click();
+  await expect(approval.getByRole("alert")).toHaveText("A rejection needs a note for the customer.");
+  await approval.getByRole("textbox", { name: "Note for the customer" }).fill("Looks fine");
+  await approval.getByRole("button", { name: "Approve" }).click();
+
+  await expect(page.getByText("No changes are waiting for a decision.")).toBeVisible();
+  const decisions = await (await request.get("http://localhost:3199/test/decisions")).json();
+  expect(decisions).toEqual([
+    { id: "a1b2c3d4-0000-4000-8000-000000000001", approved: true, note: "Looks fine", by: "sam" },
+  ]);
+});
+
+test("an admin sets the widget's theme and saves a policy version", async ({ page, request }) => {
+  await request.post("http://localhost:3199/test/reset?what=settings");
+  await signIn(page, "ada", "/console/eastwind-home/settings");
+  await expect(page.locator('[data-slot="policy-version"]')).toContainText(
+    "Version 2, from the store's policy file",
+  );
+  await page.waitForLoadState("networkidle"); // the page's scripts have taken over its forms
+
+  await page.getByRole("checkbox").check();
+  await page.getByLabel("Colour", { exact: true }).fill("#9a4a2f");
+  await page.getByLabel(/Logo URL/).fill("https://cdn.example/home.png");
+  await page.getByRole("button", { name: "Save theme" }).click();
+  await expect(page.getByText("Saved.", { exact: true })).toBeVisible();
+
+  const policy = page.getByRole("textbox", { name: "Policy" });
+  await policy.fill("version: 2\nrules: []\n");
+  await page.getByRole("button", { name: "Save as version 3" }).click();
+  const policySection = page.locator('section[aria-labelledby="policy"]');
+  await expect(policySection.getByRole("alert")).toContainText("Not a valid policy");
+  await policy.fill("version: 2\nrules: []\ndefaults:\n  issue_refund: deny\n");
+  await page.getByRole("button", { name: "Save as version 3" }).click();
+
+  await expect(page.locator('[data-slot="policy-version"]')).toContainText("Version 3, saved by ada");
+  await expect(policy).toHaveValue(/^version: 3\n/);
+  await expect(page.getByRole("button", { name: "Save as version 4" })).toBeVisible();
+  const theme = await (
+    await request.get("http://localhost:3199/console/stores/eastwind-home/theme", {
+      headers: { Authorization: "Bearer token-ada" },
+    })
+  ).json();
+  expect(theme).toEqual({ color: "#9a4a2f", logo_url: "https://cdn.example/home.png" });
 });

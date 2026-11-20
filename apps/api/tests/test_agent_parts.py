@@ -45,7 +45,7 @@ def test_other_links_are_removed() -> None:
 @pytest.mark.parametrize("name", sorted(PROMPT_VERSIONS))
 def test_prompts_render_for_every_tenant(name: str) -> None:
     for tenant in load_tenant_configs(REPO_ROOT / "config" / "tenants"):
-        prompt = load_prompt(REPO_ROOT / "config" / "prompts", name, tenant)
+        prompt = load_prompt(REPO_ROOT / "config" / "prompts", name, tenant, tenant.policy)
 
         assert prompt.version == f"{name}/{PROMPT_VERSIONS[name]}"
         assert tenant.name in prompt.text
@@ -75,7 +75,9 @@ def test_an_override_file_replaces_the_prompt_version(tmp_path: Path) -> None:
     candidate.write_text("You help customers of $brand_name.")
     tenant = load_tenant_configs(REPO_ROOT / "config" / "tenants")[0]
 
-    prompt = load_prompt(REPO_ROOT / "config" / "prompts", "resolution", tenant, candidate)
+    prompt = load_prompt(
+        REPO_ROOT / "config" / "prompts", "resolution", tenant, tenant.policy, candidate
+    )
 
     assert prompt.version == "resolution/candidate"
     assert prompt.text == f"You help customers of {tenant.name}."

@@ -209,6 +209,7 @@ async def run_triage(env: Environment, case: TriageCase, facts: dict[str, str]) 
         settings.prompts_dir,
         "triage",
         env.services.tenants[case.tenant],
+        env.services.tenants[case.tenant].policy,  # evals use the policy files
         settings.prompt_overrides.get("triage"),
     )
     started = time.perf_counter()

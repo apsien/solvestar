@@ -15,7 +15,7 @@ export default async function Escalations({ params }: { params: Promise<{ store:
         `/stores/${encodeURIComponent(store.id)}/escalations`,
       )
     : "forbidden";
-  if (!store || result === "forbidden") {
+  if (!store || me === "forbidden" || result === "forbidden") {
     notFound();
   }
 
@@ -23,7 +23,7 @@ export default async function Escalations({ params }: { params: Promise<{ store:
     <>
       <AutoRefresh seconds={10} />
       <h1 className="mb-4 text-2xl font-semibold">{store.name}</h1>
-      <StoreNav store={store.id} current="/escalations" />
+      <StoreNav store={store.id} current="/escalations" role={me.role} />
       {result.escalations.length === 0 ? (
         <p className="text-muted-foreground">Nothing is waiting for the team.</p>
       ) : (

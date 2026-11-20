@@ -3,7 +3,13 @@
 export const API_URL = process.env.NEXT_PUBLIC_SOLVESTAR_API_URL ?? "http://localhost:8000";
 const WIDGET_KEY_HEADER = "X-Widget-Key";
 
-export type WidgetInfo = { brand: string; disclosure: string; allowed_origins: string[] };
+export type Theme = { color: string | null; logo_url: string | null }; // null: the defaults
+export type WidgetInfo = {
+  brand: string;
+  disclosure: string;
+  allowed_origins: string[];
+  theme?: Theme;
+};
 export type Citation = { url: string; title: string };
 // agent: a person on the support team who took over the chat in the console.
 export type HistoryMessage = { role: "customer" | "assistant" | "agent"; text: string };

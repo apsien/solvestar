@@ -42,6 +42,7 @@ from solvestar_api.agent.tools import (
     RefundInput,
     ReturnInput,
 )
+from solvestar_api.policies import Policies
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_db.models import Action, Approval, Conversation
 from solvestar_domain.errors import ActionRejected, UpstreamError
@@ -119,11 +120,13 @@ class ActionExecutor:
         store: AgentStore,
         systems: Systems,
         tenants: dict[str, TenantConfig],
+        policies: Policies,
         approvals: ApprovalStarter | None = None,  # None: approvals go to the support team
     ):
         self._store = store
         self._systems = systems
         self._tenants = tenants
+        self._policies = policies
         self._approvals = approvals
 
     async def run(self, conversation: Conversation, tool: str, args: ActionInput) -> ActionOutcome:
@@ -170,7 +173,7 @@ class ActionExecutor:
             )
         except ValueError as exc:  # items not in the order
             return ActionOutcome(f"Invalid input: {exc}.", True, "invalid input")
-        decision = evaluate(tenant.policy, tool, facts)
+        decision = evaluate(await self._policies.current(tenant.id), tool, facts)
         mode = tenant.actions.mode
 
         async def record(status: str, **fields: Any) -> None:

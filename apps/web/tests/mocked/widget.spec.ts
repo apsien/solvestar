@@ -161,6 +161,27 @@ test("a person who takes over answers in the chat", async ({ page }) => {
   expect(chat.messages().map((m) => m.text)).toEqual(["Thanks, it's order EO-1001"]);
 });
 
+test("the store's theme colours the header and shows its logo", async ({ page }) => {
+  await page.route("https://cdn.example/**", (route) =>
+    route.fulfill({ contentType: "image/svg+xml", body: "<svg xmlns='http://www.w3.org/2000/svg'/>" }),
+  );
+  await mockChat(page, { theme: { color: "#2f5d50", logo_url: "https://cdn.example/logo.svg" } });
+  await page.goto(WIDGET_URL);
+
+  const header = page.locator("header");
+  await expect(header).toHaveCSS("background-color", "rgb(47, 93, 80)");
+  await expect(header.locator("img")).toHaveAttribute("src", "https://cdn.example/logo.svg");
+});
+
+test("a logo that doesn't load is replaced by the chat icon", async ({ page }) => {
+  await page.route("https://cdn.example/**", (route) => route.fulfill({ status: 404 }));
+  await mockChat(page, { theme: { color: null, logo_url: "https://cdn.example/missing.png" } });
+  await page.goto(WIDGET_URL);
+
+  await expect(page.locator("header svg")).toBeVisible();
+  await expect(page.locator("header img")).toHaveCount(0);
+});
+
 test("too many messages: asks to wait, and Retry sends the same message", async ({ page }) => {
   const chat = await mockChat(page, {
     replies: [{ status: 429, detail: "Too many messages; try again later" }, answer("Hello!")],

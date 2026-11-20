@@ -77,7 +77,7 @@ The support team's console is at http://localhost:3000/console (needs `make up` 
 
 The users, their roles (groups `/roles/…`) and stores (groups `/stores/…`) are in Keycloak's `solvestar` realm, imported at startup from `infra/compose/keycloak/solvestar-realm.json`.
 
-In the console, a store's Escalations list the conversations handed to the team. Open one and "Take over" to chat with the customer live: your replies appear in their chat widget within a few seconds and are added to the helpdesk ticket. "Release" puts it back in the queue.
+In the console, a store's Escalations list the conversations handed to the team. Open one and "Take over" to chat with the customer live: your replies appear in their chat widget within a few seconds and are added to the helpdesk ticket. "Release" puts it back in the queue. Supervisors (`sam`) also see Approvals, the changes the store's policy sends for a decision; admins (`ada`) also see Settings, the chat widget's colour and logo, and the store's policy for the agent's actions, where each save is a new version the agent uses from its next message.
 
 The helpdesk can tell SolveStar when a ticket changes, so a solved ticket resolves its conversation straight away rather than at the next 15-minute check. To turn this on locally, add a signing secret per store for both sides to `.env`, then restart `make run-api` and `make run-eastwind`:
 
@@ -153,7 +153,7 @@ docs/             plan, design, ADRs
 | `make chat [TENANT=…] [CONVERSATION=…]` | Chat with the agent in the terminal (calls Claude and Voyage; about a cent per message) |
 | `make run-worker` | The worker: workflows on Temporal for approvals and conversations (needs `make up`) |
 | `make approvals` | Approvals waiting for a decision |
-| `make approve ID=… BY=… [NOTE=…]`, `make reject ID=… BY=… NOTE=…` | Decide an approval; the worker makes an approved change and tells the customer (until the console, item 2.6) |
+| `make approve ID=… BY=… [NOTE=…]`, `make reject ID=… BY=… NOTE=…` | Decide an approval from the terminal (or in the console); the worker makes an approved change and tells the customer |
 | `make eval [SUITE=…] [ONLY=…] [PROMPT=…] [MODEL=…]` | Run the evals (golden conversations, adversarial cases, triage) against the real models in throwaway databases, with a report and a regression gate (about $0.50; needs `make up`) |
 | `make eval-ci` | The CI subset of the evals, capped at $0.50 |
 | `make eval-baseline` | A full eval run that also updates the committed baselines |

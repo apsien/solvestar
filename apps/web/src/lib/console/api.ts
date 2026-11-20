@@ -34,6 +34,22 @@ export type Escalation = Summary & {
   due_at: string | null; // the first-response deadline, in the store's support hours
   overdue: boolean;
 };
+export type PendingApproval = {
+  id: string;
+  conversation_id: string;
+  change: string; // e.g. "refund $120.00 on order EO-200002"
+  rules: { id: string; reason: string | null }[];
+  requested_at: string;
+  due_at: string;
+};
+export type PolicySource = {
+  version: number;
+  source: string;
+  saved_by: string | null; // null: the store's policy.yaml
+  saved_at: string | null;
+  history: { version: number; saved_by: string; saved_at: string }[];
+};
+export type Theme = { color: string | null; logo_url: string | null };
 export type Conversation = Summary & {
   resolved_at: string | null;
   closed_at: string | null;
@@ -66,14 +82,18 @@ export async function consoleApi<T>(path: string): Promise<T | "forbidden"> {
   return (await response.json()) as T;
 }
 
-/** Posts to an endpoint; the api's `detail` if it refused. Signs in again on 401. */
-export async function consoleAction(path: string, body?: object): Promise<{ error?: string }> {
+/** Posts (or puts) to an endpoint; the api's `detail` if it refused. Signs in again on 401. */
+export async function consoleAction(
+  path: string,
+  body?: object,
+  method: "POST" | "PUT" = "POST",
+): Promise<{ error?: string }> {
   const session = unseal<Session>((await cookies()).get(SESSION_COOKIE)?.value);
   if (!session) {
     redirect("/auth/login");
   }
   const response = await fetch(`${API_URL}/console${path}`, {
-    method: "POST",
+    method,
     headers: {
       Authorization: `Bearer ${session.accessToken}`,
       ...(body ? { "Content-Type": "application/json" } : {}),
@@ -86,7 +106,12 @@ export async function consoleAction(path: string, body?: object): Promise<{ erro
   }
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    return { error: typeof detail?.detail === "string" ? detail.detail : "That didn't work." };
+    if (typeof detail?.detail === "string") {
+      return { error: detail.detail };
+    }
+    // A request the api's validation refused (422): its first problem.
+    const first = Array.isArray(detail?.detail) ? detail.detail[0] : null;
+    return { error: first ? `${first.loc?.at(-1) ?? "input"}: ${first.msg}` : "That didn't work." };
   }
   return {};
 }

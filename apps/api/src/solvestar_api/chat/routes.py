@@ -1,7 +1,8 @@
 """The chat channel's HTTP endpoints, used by the chat widget (DESIGN.md §3, §4.1, ADR-012).
 
-GET  /chat/widget                        what the widget shows before a conversation starts,
-                                         and the sites allowed to embed it
+GET  /chat/widget                        what the widget shows before a conversation starts
+                                         (with the store's theme), and the sites allowed to
+                                         embed it
 POST /chat/sessions                      start a conversation
 POST /chat/messages                      send a message; the reply streams back as
                                          Server-Sent Events
@@ -46,6 +47,7 @@ from solvestar_api.agent.triage import MAX_MESSAGE_CHARS
 from solvestar_api.chat.guard import ChatGuard
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
+from solvestar_api.tenants.theme import get_theme
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.channels import InboundMessage
 
@@ -116,12 +118,16 @@ WidgetKey = Annotated[str, Header(alias=WIDGET_KEY_HEADER)]
 
 @router.get("/widget")
 async def widget(widget_key: WidgetKey, request: Request) -> dict[str, Any]:
-    tenant = _chat(request).tenant(widget_key)
+    chat = _chat(request)
+    tenant = chat.tenant(widget_key)
     assert tenant.chat is not None
+    with tenant_scope(tenant.id):
+        theme = await get_theme(chat.store.sessions, tenant.id)
     return {
         "brand": tenant.name,
         "disclosure": DISCLOSURE.format(brand=tenant.name),
         "allowed_origins": tenant.chat.allowed_origins,
+        "theme": {"color": theme.color, "logo_url": theme.logo_url},
     }
 
 

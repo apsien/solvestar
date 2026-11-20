@@ -1,4 +1,4 @@
-"""Decide approvals from the terminal, until the console (item 2.6).
+"""Decide approvals from the terminal (the console's Approvals page does the same, 2.6).
 
 uv run python -m solvestar_worker.approvals list
 uv run python -m solvestar_worker.approvals approve ID --by NAME [--note TEXT]

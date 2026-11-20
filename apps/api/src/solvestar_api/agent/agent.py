@@ -103,6 +103,7 @@ from solvestar_api.agent.triage import (
 )
 from solvestar_api.agent.workflows import Workflows
 from solvestar_api.gateway import GatewayCallError, GatewayClient
+from solvestar_api.policies import Policies
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
@@ -220,14 +221,15 @@ class Agent:
         workflows: Workflows | None = None,
     ):
         self._store = AgentStore(sessions(engine))
-        self._actions = ActionExecutor(self._store, systems, tenants, workflows)
+        self._policies = Policies(sessions(engine), tenants, settings.tenants_dir)
+        self._actions = ActionExecutor(self._store, systems, tenants, self._policies, workflows)
         self._workflows = workflows
         self._gateway = gateway
         self._retriever = retriever
         self._systems = systems
         self._tenants = tenants
         self._settings = settings
-        self._prompts: dict[tuple[str, str], Prompt] = {}
+        self._prompts: dict[tuple[str, str, int], Prompt] = {}
 
     async def handle_message(self, message: InboundMessage) -> AsyncIterator[AgentEvent]:
         tenant_id, text = message.tenant_id, message.text
@@ -260,7 +262,7 @@ class Agent:
         try:
             triaged = await classify(
                 self._gateway,
-                self._prompt("triage", tenant_id),
+                await self._prompt("triage", tenant_id),
                 tenant_id,
                 conversation.id,
                 await self._store.history(conversation.id),
@@ -272,7 +274,7 @@ class Agent:
             await self._store.record_decision(
                 conversation,
                 "triage",
-                self._prompt("triage", tenant_id).version,
+                (await self._prompt("triage", tenant_id)).version,
                 triaged.call,
                 triage=triaged.triage.model_dump(),
             )
@@ -302,7 +304,7 @@ class Agent:
 
     async def _resolve(self, conversation: Conversation) -> AsyncIterator[AgentEvent]:
         tenant_id = conversation.tenant_id
-        prompt = self._prompt("resolution", tenant_id)
+        prompt = await self._prompt("resolution", tenant_id)
         answer: list[str] = []
         tool_calls = 0
         failed_tool_steps = 0
@@ -897,7 +899,7 @@ class Agent:
         return customer.email if customer else None
 
     async def _handoff_summary(self, conversation: Conversation, reason: str) -> str:
-        prompt = self._prompt("handoff_summary", conversation.tenant_id)
+        prompt = await self._prompt("handoff_summary", conversation.tenant_id)
         history = await self._store.history(conversation.id)
         request = {
             "system": [{"type": "text", "text": prompt.text}],
@@ -940,13 +942,17 @@ class Agent:
             "messages": transcript,
         }
 
-    def _prompt(self, name: str, tenant_id: str) -> Prompt:
-        key = (name, tenant_id)
+    async def _prompt(self, name: str, tenant_id: str) -> Prompt:
+        """Rendered once per policy version: a new version in the console shows in the next
+        turn's prompt."""
+        policy = await self._policies.current(tenant_id)
+        key = (name, tenant_id, policy.version)
         if key not in self._prompts:
             self._prompts[key] = load_prompt(
                 self._settings.prompts_dir,
                 name,
                 self._tenants[tenant_id],
+                policy,
                 self._settings.prompt_overrides.get(name),
             )
         return self._prompts[key]

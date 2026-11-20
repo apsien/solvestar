@@ -48,7 +48,7 @@ run-eastwind:
 run-worker:
 	uv run python -m solvestar_worker
 
-# Approvals waiting for a decision, and deciding one (until the console, item 2.6):
+# Approvals waiting for a decision, and deciding one (also in the console, item 2.6):
 # make approve ID=<approval id> BY=<name> [NOTE="..."]; make reject ID=<id> BY=<name> NOTE="..."
 approvals:
 	uv run python -m solvestar_worker.approvals list

@@ -41,6 +41,10 @@ class AgentStore:
     def __init__(self, sessions: async_sessionmaker[AsyncSession]):
         self._sessions = sessions
 
+    @property
+    def sessions(self) -> async_sessionmaker[AsyncSession]:
+        return self._sessions
+
     async def conversation(self, tenant_id: str, channel: str, external_ref: str) -> Conversation:
         """The thread's open conversation, created on first contact and after the last one
         was closed."""

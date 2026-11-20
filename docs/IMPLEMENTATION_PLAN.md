@@ -697,7 +697,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Time to first words** is about 2.8 seconds against the Project Plan's target (p95 under 1.5 seconds), because triage runs before the resolution call. Measuring and fixing it (for example, starting the resolution call while triage runs) belongs to 4.5, load and latency testing.
 
 **Flagged for later phases:**
-- Human replies appearing in the widget: 2.6 (agent console), over a separate SSE subscription (ADR-012).
+- Human replies appearing in the widget: 2.6 (agent console); built as the widget checking the history every 5 seconds while escalated, not a separate SSE subscription (ADR-012).
 - Signed-in customers in the widget: 2.1. PII masking of inbound text: 2.7.
 - Per-tenant widget theming beyond the brand name: 2.5. Allowed embedding origins per tenant (`frame-ancestors`): part B ✅.
 - The api and web app in Docker Compose and on AWS: phase 4.
@@ -1503,7 +1503,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Role checks enforced per endpoint and tenant (part A, for the endpoints so far; each new endpoint joins the matrix test).
 - Approvals completed from the console (part C).
 
-**Delivered, part A** (`feat/console-auth`):
+**Delivered, part A** (`feat/console-auth`, merged 2026-11-20, `d798fe6`):
 - **Keycloak's `solvestar` realm,** imported by `make up` from `infra/compose/keycloak/solvestar-realm.json`:
   - the `solvestar-console` client (confidential, authorization code with PKCE);
   - groups `/roles/agent`, `/roles/supervisor`, `/roles/admin` and `/stores/<tenant id>`, put in the access token's `groups` claim, with the audience `solvestar-api`;
@@ -1578,6 +1578,81 @@ Built in two parts, each on its own branch and merged separately:
 - **The realm file is in `infra/compose/keycloak`,** next to the compose file that mounts it (the plan said `infra/keycloak`). Keycloak keeps nothing between restarts in dev mode, so changes made in its admin console are lost.
 - **The ticket is shown by its id,** not a link: the simulated helpdesk has no web pages.
 - **Another store's pages are 404 in the web app** (the api answers 403), so they don't say whether a store exists.
+
+**Delivered, part B** (`feat/console-takeover`):
+- **Escalation queue** (`GET /console/stores/{tenant}/escalations`; the store's Escalations page, the console's start for a store): escalated conversations, longest waiting first, with the reason, the first-reply deadline in the store's support hours (marked when overdue), who has the chat, and the ticket. Refreshed every 10 seconds.
+- **Taking over** (`POST …/conversations/{id}/takeover`): the first to ask gets it, under a row lock; others get 409 "<user> has this conversation". `assigned_to` holds their user name; audited as `conversation.taken_over`.
+- **Replies** (`POST …/messages`): only from the person who has the chat. Stored with the role `agent`, and added to the ticket under their user name, which also counts as the team's first reply for the deadline. If the helpdesk is down, the customer still gets it, and `ticket.failed` is audited.
+- **The customer's side:**
+  - while a person has the chat, the AI sends nothing, not even the acknowledgement;
+  - the customer's messages still go to the ticket, and the console's conversation page shows them within 3 seconds;
+  - the widget checks the history every 5 seconds while escalated, shows the replies as "Support team", and says when a person has joined.
+  - `make chat` shows them as "support team (added since your last message)".
+- **Release** (`POST …/release`): back to the queue, still escalated, never back to the AI. Your own chat, or anyone's for a supervisor or admin. Audited as `conversation.released`.
+- **Helpdesk webhooks:**
+  - `POST /webhooks/helpdesk/{tenant}`, signed per tenant (HMAC-SHA256 of the timestamp and body; 401 if wrong or over 5 minutes old);
+  - it sends the conversation's workflow a `ticket_changed` signal, and the workflow reads the ticket straight away instead of within 15 minutes;
+  - the simulated helpdesk sends them for new comments and status changes;
+  - both sides are configured in `.env` (`HELPDESK_WEBHOOK_SECRETS`, `EASTWIND_WEBHOOKS`; the README has a one-liner). Without them, polling works as before.
+- **Tests** (38 new):
+  - **the api and worker** (35):
+    - console (26): the role matrix now covers the 7 endpoints, POSTs included (20 more cases); the queue (longest waiting first, deadline, reason, other states and stores left out); two people taking over at once (exactly one gets it, and the other is told who); only an escalated conversation; a reply reaches the conversation and the ticket, and only from the person who has it; a reply is kept when the helpdesk is down; release (not by another agent, by a supervisor, back in the queue, replying refused after).
+    - agent (1): once a person has the chat, the AI sends nothing, and the message goes to the ticket.
+    - chat (1): the widget's history has the agent's reply and `taken_over`; the customer's turn gets an empty `done`.
+    - webhooks (5): a signed call wakes the workflow; a wrong signature, a stale call, and an unsigned one are refused; another store's ticket is ignored and an unknown tenant is 404; the simulated helpdesk signs as SolveStar checks.
+    - worker (1): a `ticket_changed` signal has the ticket read without waiting for the 15 minutes.
+    - simulated helpdesk (1): comments and status changes are sent to the store's webhook, and nothing for a store without one.
+  - **the web** (3, Playwright): the queue; taking over, replying, and releasing in the console; the widget showing a person's reply at its next check, the "joined" notice, and no assistant reply to the customer's message.
+  - Checked by switching off, on purpose, the workflow's wake-up (1 test fails), the reply's check of who has the chat (2 fail), and the webhook signature check (2 fail).
+  - Found by the test of two people taking over at once: the "has this conversation" message named the holder from a read before the lock (`None`); it now comes from the locked row.
+
+**Results, part B** (2026-11-20; $0.30):
+- `make check` passes: 600 Python tests (35 new), lint, types, and the web checks (22 Playwright tests, 3 new).
+- Evals, CI subset: golden 16/16 (correctness 4.75, groundedness 4.75, tone 4.12; 1 flaky: "outdoor lost package goes to the team" scored groundedness 3 first, then passed; the takeover code isn't on its path), adversarial 9/9, triage 192/192; gate passes.
+- Conversation workflows already running on the local Temporal (9, 5 of them waiting on a ticket) replay with the new code without errors: the 15-minute wait is now a wait for a signal or 15 minutes, which records the same timer.
+- Live, with a separate Keycloak, api, simulated store, Temporal and worker on other ports, and throwaway databases:
+  - a customer asked for a person (ticket 5001), and Olivia saw it in the queue with its deadline (4 p.m. Eastern: 9 a.m. Pacific opening plus 4 hours);
+  - she took it over and replied: the widget's history had the reply with `taken_over`, and the ticket had it as a comment by `olivia`;
+  - the customer answered: no reply from the AI (an empty `done`), the message was on the ticket, and the console showed it after 2.8 seconds;
+  - she released it, then the ticket was solved in the helpdesk: the webhook had the conversation resolved 0.3 seconds later;
+  - the audit trail: escalated, ticket created, taken over, released, resolved.
+- In one of the first runs of the web tests, the takeover test failed waiting for the page; it didn't fail again in 6 more full runs and 9 repeats of the console tests. Found on the way: the stand-in api kept the chat's state between repeats, so the test now resets it first.
+
+**How to test, part B:**
+
+1. Automated checks: `make check` (expect 35 more Python tests and 3 more web tests).
+2. Restart `make run-api`, `make run-worker`, and `make run-eastwind`. Close any browser tabs on `localhost:3000`, then restart `make run-web`.
+3. A conversation for the team: open http://localhost:3000/demo/outdoor, open the chat, and click "Talk to a person". Keep this tab open.
+4. The queue: in another window, open http://localhost:3000/console, sign in as `olivia` / `solvestar`, and click Eastwind Outdoor. Expect the Escalations tab, longest waiting first, so your new conversation is the last row (it has the newest ticket number). Its "First reply due" column (the second) shows today's deadline, and "Live chat" shows "nobody yet". Older escalations from earlier testing are listed above it, some marked "(overdue)".
+5. Take over: open it (the time link) and click "Take over". Expect "Live chat: you have it" and a reply box. Send `Hi, I'm Olivia. How can I help?`.
+6. Switch to the store's chat tab (from step 3), where you're the customer. Within about 5 seconds, Olivia's reply appears under "Support team", with the note "A person from our support team has joined the chat." In that chat's message box, type `My tent pole arrived broken.` and press Enter. Your message appears, and the AI doesn't reply to it: no "Thanks, I've added your message for our support team." (it sent that before a person took over). Olivia answers from the console.
+7. Back in the console, within about 3 seconds: the customer's message. The ticket has both (replace `<ticket>` with the Ticket number on the conversation page):
+   ```bash
+   curl -s localhost:8002/stores/outdoor/helpdesk/tickets/<ticket> | python3 -c 'import sys, json; [print(c["author"], "|", c["body"]) for c in json.load(sys.stdin)["comments"]]'
+   ```
+   Expect the earlier lines, then `olivia | Hi, I'm Olivia. How can I help?` and `customer | My tent pole arrived broken.`.
+8. One person at a time, as Sam (supervisor, Outdoor) sees it. A private window doesn't share sign-in cookies with your normal windows, so Sam can sign in there while Olivia stays signed in.
+   1. Open a private window: Chrome: File → New Incognito Window (⌘⇧N); Safari: File → New Private Window (⌘⇧N); Firefox: File → New Private Window (⌘⇧P).
+   2. In Olivia's window, copy the conversation page's address (`http://localhost:3000/console/eastwind-outdoor/conversations/<id>`) and paste it into the private window.
+   3. Keycloak's sign-in page opens: sign in as **`sam`**, password `solvestar`.
+   4. Expect "Live chat: olivia has it", no reply box, and a Release button (a supervisor may release someone else's chat). Don't click it.
+   5. Close the private window.
+9. Release: go back to Olivia's conversation page in your normal window. It still shows "Live chat: you have it". Click **Release**. Expect "Live chat: nobody has it yet", and the reply box goes away. The conversation stays in the Escalations list, still waiting for the team, not back with the AI. Within about 5 seconds, the store's chat tab (from step 3) shows the note "Our support team has this conversation…" again, instead of "A person from our support team has joined the chat."
+10. Webhooks: add the secrets with the one-liner in the README ("helpdesk can tell SolveStar"), then restart `make run-api` and `make run-eastwind`. Then solve the ticket as the helpdesk would:
+    ```bash
+    curl -s -X PATCH localhost:8002/stores/outdoor/helpdesk/tickets/<ticket> -H 'Content-Type: application/json' -d '{"status": "solved"}' > /dev/null
+    ```
+    Within a few seconds (not 15 minutes), the conversation page shows `resolved`, with `conversation.resolved` in the audit trail, and it leaves the Escalations queue. (Without the webhook secrets, it would happen at the worker's next 15-minute read.)
+
+**Decisions and deviations, part B:**
+- **New messages are fetched every few seconds,** in the widget (5 seconds) and the console (3), rather than a stream (ADR-012 now says so).
+- **The widget adds only the messages past the ones it shows,** so replies already shown keep their sources.
+- **No acknowledgement while a person has the chat:** they answer it.
+- **`assigned_to` is empty while a conversation waits in the queue,** rather than naming a queue (FLOWS.md and DATA_MODEL.md said "queue or agent"); there is one queue per store.
+- **Releasing someone else's chat needs a supervisor;** an agent can release only their own.
+- **A webhook only wakes the workflow,** which reads the ticket itself, so its contents are never trusted, and a lost one costs at most 15 minutes. Comments SolveStar itself adds also send one; the workflow then reads the ticket once more.
+- **One webhook secret per tenant,** in `.env` for both sides locally; in AWS, Secrets Manager (4.4).
+- **Not included:** typing indicators, and showing an agent's name in the widget ("Support team" instead). A person's replies aren't in the model's transcript, so the AI doesn't see them if the customer reopens a resolved conversation (as with replies by email from the helpdesk today).
 
 ## Phase 3: Email channel
 

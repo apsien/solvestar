@@ -12,7 +12,11 @@ export const DISCLOSURE =
  *  connection. */
 export type Reply = { events: [string, object][] } | { status: number; detail: string } | "drop";
 
-export type History = { messages: { role: string; text: string }[]; escalated: boolean };
+export type History = {
+  messages: { role: string; text: string }[];
+  escalated: boolean;
+  taken_over?: boolean;
+};
 
 export function stream(...events: [string, object][]): Reply {
   return { events };
@@ -30,7 +34,8 @@ export function answer(text: string, citations: object[] = [], streamed = text):
 
 export async function mockChat(
   page: Page,
-  options: { replies?: Reply[]; history?: History } = {},
+  // history: what the history endpoint answers, or a function asked on each request.
+  options: { replies?: Reply[]; history?: History | (() => History) } = {},
 ) {
   const replies = [...(options.replies ?? [])];
   const calls: { path: string; body?: Record<string, unknown> }[] = [];
@@ -68,7 +73,8 @@ export async function mockChat(
       });
     }
     // GET /chat/conversations/<ref>/messages
-    return route.fulfill({ json: options.history ?? { messages: [], escalated: false } });
+    const history = typeof options.history === "function" ? options.history() : options.history;
+    return route.fulfill({ json: history ?? { messages: [], escalated: false } });
   });
   return {
     calls,

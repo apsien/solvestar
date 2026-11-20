@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { StoreNav } from "@/components/console/store-nav";
 import { type ConversationRow, type Me, type Status, consoleApi, formatTime } from "@/lib/console/api";
 import { cn } from "@/lib/utils";
 
@@ -36,7 +37,8 @@ export default async function StoreConversations({
 
   return (
     <>
-      <h1 className="mb-4 text-2xl font-semibold">{store.name}: conversations</h1>
+      <h1 className="mb-4 text-2xl font-semibold">{store.name}</h1>
+      <StoreNav store={store.id} current="" />
       <nav className="mb-4 flex flex-wrap gap-2 text-sm" aria-label="Filter by status">
         {FILTERS.map((f) => (
           <Link

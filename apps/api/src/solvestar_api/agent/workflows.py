@@ -26,8 +26,9 @@ logger = logging.getLogger(__name__)
 
 CONVERSATION_WORKFLOW = "ConversationWorkflow"
 # message: the AI answered a turn (the idle timer starts again); escalated: handed to the
-# support team (its ticket and first-response deadline are followed).
-Event = Literal["message", "escalated"]
+# support team (its ticket and first-response deadline are followed); ticket_changed: the
+# helpdesk says its ticket changed (read it now rather than at the next poll).
+Event = Literal["message", "escalated", "ticket_changed"]
 
 
 @dataclass

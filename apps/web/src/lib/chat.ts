@@ -5,8 +5,9 @@ const WIDGET_KEY_HEADER = "X-Widget-Key";
 
 export type WidgetInfo = { brand: string; disclosure: string; allowed_origins: string[] };
 export type Citation = { url: string; title: string };
-export type HistoryMessage = { role: "customer" | "assistant"; text: string };
-export type History = { messages: HistoryMessage[]; escalated: boolean };
+// agent: a person on the support team who took over the chat in the console.
+export type HistoryMessage = { role: "customer" | "assistant" | "agent"; text: string };
+export type History = { messages: HistoryMessage[]; escalated: boolean; taken_over: boolean };
 
 export type ChatEvent =
   | { type: "delta"; text: string }

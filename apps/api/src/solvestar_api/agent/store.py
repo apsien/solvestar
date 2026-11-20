@@ -75,6 +75,17 @@ class AgentStore:
         async with self._sessions() as session:
             return await session.scalar(query)
 
+    async def with_ticket(self, ticket_id: str) -> Conversation | None:
+        """The latest conversation with this helpdesk ticket, if any."""
+        query = (
+            select(Conversation)
+            .where(Conversation.helpdesk_ticket_id == ticket_id)
+            .order_by(Conversation.started_at.desc())
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
     async def get(self, conversation_id: uuid.UUID) -> Conversation:
         """Raises LookupError if there's none in the tenant's scope."""
         async with self._sessions() as session:
@@ -649,6 +660,35 @@ class AgentStore:
             session.add(_audit(conversation, "system", "conversation.closed", {}))
             session.add(_notice(conversation, "Closed: the reopen window passed."))
         return True
+
+    async def take_over(self, conversation_id: uuid.UUID, person: str) -> tuple[Conversation, bool]:
+        """A person on the support team takes the escalated conversation's chat (the first
+        to ask gets it). Returns the conversation as it is now, and whether they have it."""
+        async with self._sessions.begin() as session:
+            conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+            if conversation is None:
+                raise LookupError(f"No conversation {conversation_id}")
+            if conversation.status != "escalated" or conversation.assigned_to not in (
+                None,
+                person,
+            ):
+                return conversation, False
+            if conversation.assigned_to is None:
+                conversation.assigned_to = person
+                session.add(_audit(conversation, person, "conversation.taken_over", {}))
+        return conversation, True
+
+    async def release(self, conversation_id: uuid.UUID, person: str) -> Conversation:
+        """The conversation goes back to the support team's queue (not to the AI)."""
+        async with self._sessions.begin() as session:
+            conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+            if conversation is None:
+                raise LookupError(f"No conversation {conversation_id}")
+            if conversation.assigned_to is not None:
+                details = {"had": conversation.assigned_to}
+                conversation.assigned_to = None
+                session.add(_audit(conversation, person, "conversation.released", details))
+        return conversation
 
     async def last_message_at(self, conversation_id: uuid.UUID) -> datetime | None:
         query = select(func.max(Message.created_at)).where(

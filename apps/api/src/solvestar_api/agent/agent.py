@@ -5,7 +5,9 @@ yields events as the turn progresses (triage result, text deltas, tool calls, es
 done), so the chat endpoint can stream them and the terminal chat can print them.
 
 A turn:
-1. Record the message. If the conversation is already with a person, acknowledge only.
+1. Record the message. If the conversation is already with the support team, acknowledge
+   only; if a person has taken over its chat in the console, they answer, so nothing is
+   sent.
 2. Triage it on the fast model; some messages go straight to a person.
 3. Resolution loop on the stronger model: stream its reply; run the tools it calls
    (concurrently) and send the results back, until it answers. Each step is persisted.
@@ -24,8 +26,8 @@ customer whose account is verified in it with a one-time code; list_recent_order
 a verified account. Both are checked here in code.
 Every handoff creates a ticket in the tenant's helpdesk, with the summary and transcript;
 later messages are added to the ticket. If the helpdesk is down, the next message retries
-(durable retries arrive with item 2.4). The console where people take over the chat
-arrives in item 2.6.
+(durable retries arrive with item 2.4). People take over the chat in the console
+(console/routes.py).
 """
 
 import asyncio
@@ -242,6 +244,9 @@ class Agent:
         if conversation.status == "escalated":
             # A person has the conversation; the AI no longer answers (FLOWS.md §2).
             await self._forward_to_ticket(conversation, text)
+            if conversation.assigned_to is not None:  # the person in the chat answers
+                yield TurnDone(conversation.id, "", [], escalated=True)
+                return
             await self._store.add_message(conversation, "assistant", ESCALATED_REPLY)
             yield TextDelta(ESCALATED_REPLY)
             yield TurnDone(conversation.id, ESCALATED_REPLY, [], escalated=True)

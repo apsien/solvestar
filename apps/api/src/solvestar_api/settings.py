@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # tokens (Keycloak's solvestar realm, infra/keycloak) and the audience they're issued for.
     console_issuer: str = "http://localhost:8081/realms/solvestar"
     console_audience: str = "solvestar-api"
+    # Helpdesk webhooks (DESIGN.md §11): tenant id -> the secret its helpdesk signs them
+    # with, as JSON in HELPDESK_WEBHOOK_SECRETS. A tenant not listed gets none (its tickets
+    # are still read every 15 minutes).
+    helpdesk_webhook_secrets: dict[str, SecretStr] = {}
 
     @field_validator("gateway_api_key", mode="before")
     @classmethod

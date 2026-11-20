@@ -1,4 +1,10 @@
+from pydantic import BaseModel
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Webhook(BaseModel):
+    url: str
+    secret: str
 
 
 class Settings(BaseSettings):
@@ -8,6 +14,9 @@ class Settings(BaseSettings):
     # The store's outgoing email (Mailpit locally). Empty host: keep sent email in memory.
     smtp_host: str = "localhost"
     smtp_port: int = 1025
+    # The helpdesk's webhooks: store -> where to send a ticket's changes and the secret to
+    # sign them with, as JSON in EASTWIND_WEBHOOKS. A store not listed sends none.
+    webhooks: dict[str, Webhook] = {}
 
     # Fault injection, for testing how SolveStar handles an unreliable customer system.
     fault_latency_ms: int = 0

@@ -272,7 +272,7 @@ One row per support conversation on any channel. SolveStar's working record; the
 | `status` | text | Lifecycle state ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)): `active` and `escalated` from item 1.5; `pending_approval`, `resolved`, `closed` from item 2.4 |
 | `intent` | text, nullable | Latest specific triage intent, e.g. `order_status`; `other` (greetings, thanks) does not replace an earlier one |
 | `stage` | text | Rollout stage applied to this conversation (`shadow`, `assist`, `canary`, `production`), fixed at start so behaviour is consistent within a conversation |
-| `assigned_to` | text, nullable | Human agent or queue after escalation |
+| `assigned_to` | text, nullable | The user name of the person who took over the escalated conversation's chat in the console; empty while it waits in the team's queue (2.6) |
 | `helpdesk_ticket_id` | text, nullable | The conversation's ticket in the tenant's helpdesk: created at escalation (item 1.5), or when the AI resolved it (item 2.4); one per conversation |
 | `started_at` | timestamptz | |
 | `resolved_at` | timestamptz, nullable | When it was last resolved; the reopen window counts from here (item 2.4) |
@@ -290,7 +290,7 @@ Every message in a conversation, from any party.
 | `id` | uuid, PK | |
 | `conversation_id` | uuid, FK, indexed | |
 | `tenant_id` | text, FK, indexed | |
-| `role` | text | Who wrote it: `customer`, `assistant` (AI), `agent` (human staff, from item 2.6), `system` (notices such as a handoff) ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)) |
+| `role` | text | Who wrote it: `customer`, `assistant` (AI), `agent` (a person on the support team who took over the chat in the console, from item 2.6), `system` (notices such as a handoff) ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)) |
 | `body` | text | Message text, PII-masked once masking is enabled (item 2.7), e.g. `My order [ORDER_1] hasn't arrived` |
 | `pii_tokens` | bytea, nullable | Encrypted map from placeholders to original values, so authorized users can see the original |
 | `created_at` | timestamptz | |

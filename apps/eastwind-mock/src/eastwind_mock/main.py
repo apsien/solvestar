@@ -7,9 +7,14 @@ adapter's job, as it would be with a real customer system.
 
 import asyncio
 import hashlib
+import hmac
 import json
+import logging
 import random
 import smtplib
+import time
+import urllib.error
+import urllib.request
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -17,7 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import Connection, Engine, create_engine, func, select
@@ -25,9 +30,12 @@ from sqlalchemy.dialects.postgresql import insert
 
 from eastwind_mock import schema
 from eastwind_mock.mail import Mailer, customer_email, verification_email
-from eastwind_mock.settings import Settings
+from eastwind_mock.settings import Settings, Webhook
+
+logger = logging.getLogger(__name__)
 
 Json = dict[str, Any]
+WEBHOOK_ATTEMPTS = 3
 
 HELP_CENTER_DIR = Path(__file__).parents[2] / "content" / "help-center"
 
@@ -415,7 +423,9 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             return _ticket(conn, store, ticket_id)
 
     @app.post("/stores/{store}/helpdesk/tickets/{ticket_id}/comments", status_code=201)
-    def add_comment(store: str, ticket_id: int, comment: NewComment) -> Json:
+    def add_comment(
+        store: str, ticket_id: int, comment: NewComment, background: BackgroundTasks
+    ) -> Json:
         with engine.begin() as conn:
             _ticket(conn, store, ticket_id)  # 404 if it is not this store's ticket
             conn.execute(
@@ -423,7 +433,16 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
                     ticket_id=ticket_id, created_at=datetime.now(UTC), **comment.model_dump()
                 )
             )
-            return _ticket(conn, store, ticket_id)
+            ticket = _ticket(conn, store, ticket_id)
+        notify(background, store, ticket_id, "comment.added")
+        return ticket
+
+    def notify(background: BackgroundTasks, store: str, ticket_id: int, event: str) -> None:
+        """Sends the store's webhook, if it has one, after the response."""
+        webhook = settings.webhooks.get(store)
+        if webhook is not None:
+            payload = {"ticket_id": str(ticket_id), "event": event}
+            background.add_task(_send_webhook, webhook, payload)
 
     def customer(store: str, customer_id: str) -> Any:
         query = select(schema.customers).where(
@@ -468,7 +487,9 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         )
 
     @app.patch("/stores/{store}/helpdesk/tickets/{ticket_id}")
-    def update_ticket(store: str, ticket_id: int, change: TicketUpdate) -> Json:
+    def update_ticket(
+        store: str, ticket_id: int, change: TicketUpdate, background: BackgroundTasks
+    ) -> Json:
         """Sets the status, as a person on the support team would (open, pending, solved)."""
         with engine.begin() as conn:
             _ticket(conn, store, ticket_id)  # 404 if it is not this store's ticket
@@ -477,7 +498,9 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
                 .where(schema.tickets.c.id == ticket_id)
                 .values(status=change.status)
             )
-            return _ticket(conn, store, ticket_id)
+            ticket = _ticket(conn, store, ticket_id)
+        notify(background, store, ticket_id, "ticket.status_changed")
+        return ticket
 
     @app.get("/stores/{store}/helpdesk/tickets/{ticket_id}")
     def get_ticket(store: str, ticket_id: int) -> Json:
@@ -485,6 +508,31 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
             return _ticket(conn, store, ticket_id)
 
     return app
+
+
+def _send_webhook(webhook: Webhook, payload: Json) -> None:
+    """Signed as SolveStar expects (solvestar_api/webhooks.py); tried a few times, then
+    dropped (SolveStar still reads the ticket on its own schedule)."""
+    body = json.dumps(payload).encode()
+    for attempt in range(WEBHOOK_ATTEMPTS):
+        timestamp = str(int(time.time()))
+        digest = hmac.new(webhook.secret.encode(), timestamp.encode() + b"." + body, "sha256")
+        request = urllib.request.Request(
+            webhook.url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "X-Webhook-Timestamp": timestamp,
+                "X-Webhook-Signature": f"sha256={digest.hexdigest()}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5):
+                return
+        except (urllib.error.URLError, OSError) as exc:
+            logger.warning("Webhook to %s failed (attempt %d): %s", webhook.url, attempt + 1, exc)
+            time.sleep(2**attempt)
 
 
 def _ticket(conn: Any, store: str, ticket_id: int) -> Json:

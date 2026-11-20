@@ -5,7 +5,9 @@ GET  /chat/widget                        what the widget shows before a conversa
 POST /chat/sessions                      start a conversation
 POST /chat/messages                      send a message; the reply streams back as
                                          Server-Sent Events
-GET  /chat/conversations/{ref}/messages  the conversation so far, for a reloaded page
+GET  /chat/conversations/{ref}/messages  the conversation so far, for a reloaded page, and
+                                         checked every few seconds while it's with the
+                                         support team (their replies arrive this way)
 
 Every request carries the tenant's public widget key in the X-Widget-Key header. The
 conversation reference is random and issued here, so holding it is what gives access to
@@ -205,14 +207,17 @@ async def conversation_messages(
         if conversation is None:
             raise HTTPException(404, "Unknown conversation")
         history = await chat.store.history(conversation.id)
+        escalated = conversation.status == "escalated"
         return {
             # Notices (role "system") are internal: they record why a conversation was handed over.
+            # "agent": a person on the support team, who took over the chat in the console.
             "messages": [
                 {"role": role, "text": text}
                 for role, text in history
-                if role in ("customer", "assistant")
+                if role in ("customer", "assistant", "agent")
             ],
-            "escalated": conversation.status == "escalated",
+            "escalated": escalated,
+            "taken_over": escalated and conversation.assigned_to is not None,
         }
 
 

@@ -223,6 +223,7 @@ async def test_history_has_the_conversation_for_a_reloaded_page(
             {"role": "assistant", "text": "Hello! How can I help?"},
         ],
         "escalated": False,
+        "taken_over": False,
     }
 
 
@@ -244,6 +245,32 @@ async def test_talk_to_person_hands_over(engine: AsyncEngine, guard: ChatGuard) 
     assert body["escalated"] is True
     assert body["messages"][0] == {"role": "customer", "text": TALK_TO_PERSON}
     assert [m["role"] for m in body["messages"]] == ["customer", "assistant"]  # no notice
+
+
+async def test_a_person_who_took_over_answers_in_the_widget(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    service = _service(engine, ScriptedGateway(), guard)
+    async with _client(service) as client:
+        ref = await _session(client)
+        await _send(client, ref, action="talk_to_person")
+        with tenant_scope("eastwind-outdoor"):
+            conversation = await service.store.find("eastwind-outdoor", "chat", ref)
+            assert conversation is not None
+            await service.store.take_over(conversation.id, "olivia")
+            await service.store.add_message(conversation, "agent", "Hi, I'm Olivia.")
+        customer = await _send(client, ref, "Hi Olivia")
+        history = await client.get(
+            f"/chat/conversations/{ref}/messages", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY}
+        )
+
+    assert _events(customer) == [("done", {"text": "", "citations": [], "escalated": True})]
+    body = history.json()
+    assert body["escalated"] is True and body["taken_over"] is True
+    assert body["messages"][-2:] == [
+        {"role": "agent", "text": "Hi, I'm Olivia."},
+        {"role": "customer", "text": "Hi Olivia"},
+    ]
 
 
 async def test_conversations_belong_to_their_store(engine: AsyncEngine, guard: ChatGuard) -> None:

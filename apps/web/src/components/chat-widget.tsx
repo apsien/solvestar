@@ -11,6 +11,9 @@
 // - Every message has a client message id. Retrying after a dropped connection resends the
 //   same id, so a message that was already answered is not answered twice; the widget
 //   reloads the conversation instead.
+// - While the conversation is with the support team, the widget checks for new messages
+//   every few seconds: replies from a person who took over the chat in the console, and
+//   notes the team's systems add.
 
 import { Loader2, MessageCircle, UserRound, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -22,6 +25,7 @@ import {
   ChatError,
   type Citation,
   type History,
+  type HistoryMessage,
   type WidgetInfo,
   getHistory,
   getWidget,
@@ -35,13 +39,15 @@ const GREETING = "Hi! I can help with orders, shipping, returns, and our product
 const TALK_TO_PERSON = "I'd like to talk to a person.";
 const ESCALATED_NOTICE =
   "Our support team has this conversation. Anything you send here is passed on to them.";
+const TAKEN_OVER_NOTICE = "A person from our support team has joined the chat.";
+const POLL_MS = 5000;
 const UNREACHABLE = "We couldn't reach the chat service. Check your connection and try again.";
 const TOO_FAST = "You're sending messages quickly. Please wait a moment, then try again.";
 const STILL_REPLYING = "Still replying to your previous message. Try again in a moment.";
 
 type Message = {
   id: string;
-  role: "customer" | "assistant";
+  role: HistoryMessage["role"];
   text: string;
   final: boolean; // the reply as recorded; links are clickable
   status?: string;
@@ -58,6 +64,7 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [escalated, setEscalated] = useState(false);
+  const [takenOver, setTakenOver] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const framed = useSyncExternalStore(
     noSubscription,
@@ -69,16 +76,41 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
   const storageKey = `solvestar:conversation:${widgetKey}`;
 
   const showHistory = useCallback((history: History) => {
-    setMessages(
-      history.messages.map((message, index) => ({
-        id: `history-${index}`,
-        role: message.role,
-        text: message.text,
-        final: true,
-      })),
-    );
+    setMessages(history.messages.map(fromHistory));
     setEscalated(history.escalated);
+    setTakenOver(history.taken_over);
   }, []);
+
+  // With the support team: new messages are added below the ones shown. Each message shown
+  // is one recorded in the history, so the messages past their count are the new ones.
+  useEffect(() => {
+    if (!escalated || busy) {
+      return;
+    }
+    const timer = setInterval(async () => {
+      if (!conversation.current) {
+        return;
+      }
+      try {
+        const history = await getHistory(widgetKey, conversation.current);
+        setMessages((current) =>
+          history.messages.length > current.length
+            ? [
+                ...current,
+                ...history.messages
+                  .slice(current.length)
+                  .map((message, i) => fromHistory(message, current.length + i)),
+              ]
+            : current,
+        );
+        setEscalated(history.escalated);
+        setTakenOver(history.taken_over);
+      } catch {
+        // Try again at the next check.
+      }
+    }, POLL_MS);
+    return () => clearInterval(timer);
+  }, [escalated, busy, widgetKey]);
 
   useEffect(() => {
     conversation.current = readStorage(storageKey);
@@ -149,6 +181,10 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
           update(replyId, (message) => ({ text: message.text + event.text, status: undefined }));
         } else if (event.type === "escalated") {
           setEscalated(true);
+        } else if (event.type === "done" && !event.text) {
+          dropReply(); // a person has the chat and answers it; the assistant sends nothing
+          setEscalated(true);
+          finished = true;
         } else if (event.type === "done") {
           update(replyId, () => ({
             text: event.text,
@@ -248,13 +284,18 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
             <Bubble key={message.id} role="customer">
               {message.text}
             </Bubble>
+          ) : message.role === "agent" ? (
+            <div key={message.id} className="max-w-[85%] space-y-1">
+              <p className="px-1 text-xs text-muted-foreground">Support team</p>
+              <Bubble role="agent">{message.text}</Bubble>
+            </div>
           ) : (
             <AssistantReply key={message.id} message={message} />
           ),
         )}
         {escalated && (
           <p role="status" className="rounded-md border px-3 py-2 text-xs text-muted-foreground">
-            {ESCALATED_NOTICE}
+            {takenOver ? TAKEN_OVER_NOTICE : ESCALATED_NOTICE}
           </p>
         )}
         {failure && (
@@ -320,6 +361,10 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
       </form>
     </Shell>
   );
+}
+
+function fromHistory(message: HistoryMessage, index: number): Message {
+  return { id: `history-${index}`, role: message.role, text: message.text, final: true };
 }
 
 function Shell({ children }: { children: React.ReactNode }) {

@@ -118,6 +118,49 @@ test("a reload continues the conversation", async ({ page }) => {
   expect(chat.calls.some((c) => c.path === "/chat/conversations/chat_test1/messages")).toBe(true);
 });
 
+test("a person who takes over answers in the chat", async ({ page }) => {
+  let history = {
+    messages: [
+      { role: "customer", text: "I'd like to talk to a person." },
+      { role: "assistant", text: "I've passed this to our support team." },
+    ],
+    escalated: true,
+    taken_over: false,
+  };
+  await page.addInitScript((key) => {
+    sessionStorage.setItem(`solvestar:conversation:${key}`, "chat_test1");
+  }, KEY);
+  const chat = await mockChat(page, {
+    history: () => history,
+    replies: [stream(["done", { text: "", citations: [], escalated: true }])],
+  });
+  await page.goto(WIDGET_URL);
+  await expect(page.getByText("Our support team has this conversation.")).toBeVisible();
+
+  // Olivia takes over in the console and replies: the widget finds it at its next check.
+  history = {
+    ...history,
+    messages: [...history.messages, { role: "agent", text: "Hi, I'm Olivia." }],
+    taken_over: true,
+  };
+  await expect(page.locator('[data-role="agent"]')).toHaveText("Hi, I'm Olivia.", {
+    timeout: 10_000,
+  });
+  await expect(page.getByText("Support team", { exact: true })).toBeVisible();
+  await expect(page.getByText("A person from our support team has joined the chat.")).toBeVisible();
+
+  // The customer answers her: no reply from the assistant.
+  await page.getByRole("textbox", { name: "Message" }).fill("Thanks, it's order EO-1001");
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-role="customer"]').last()).toHaveText(
+    "Thanks, it's order EO-1001",
+  );
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue("");
+  await expect(page.locator('[data-role="assistant"]')).toHaveCount(2); // greeting, handoff
+  await expect(page.getByText("Thinking…")).toHaveCount(0);
+  expect(chat.messages().map((m) => m.text)).toEqual(["Thanks, it's order EO-1001"]);
+});
+
 test("too many messages: asks to wait, and Retry sends the same message", async ({ page }) => {
   const chat = await mockChat(page, {
     replies: [{ status: 429, detail: "Too many messages; try again later" }, answer("Hello!")],

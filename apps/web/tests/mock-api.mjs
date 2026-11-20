@@ -47,10 +47,14 @@ function json(response, status, body) {
   response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
 }
 
-async function form(request) {
+async function read(request) {
   let body = "";
   for await (const chunk of request) body += chunk;
-  return new URLSearchParams(body);
+  return body;
+}
+
+async function form(request) {
+  return new URLSearchParams(await read(request));
 }
 
 async function oidc(request, response, url) {
@@ -114,17 +118,62 @@ async function oidc(request, response, url) {
   response.writeHead(404).end();
 }
 
-function console_(request, response, url) {
+// A second escalated conversation whose chat the takeover test takes over, replies in, and
+// releases; it keeps its state here (only that test changes it).
+// POST /test/reset puts it back as it started.
+const newChat = () => ({
+  ...CONVERSATION,
+  id: "0b1c2d3e-0000-4000-8000-000000000002",
+  ticket: "5002",
+  messages: [{ role: "customer", text: "Can someone help with my return?", at: "2026-11-20T10:00:00Z" }],
+  audit: [],
+});
+let CHAT = newChat();
+
+async function console_(request, response, url) {
   const user = USERS[(request.headers.authorization ?? "").replace(/^Bearer token-/, "")];
   if (!user) return json(response, 401, { detail: "Sign in to use the console" });
   if (!user.role) return json(response, 403, { detail: "This needs the agent role" });
   if (url.pathname === "/console/me") return json(response, 200, user);
-  const [, , , store, , id] = url.pathname.split("/");
+  const [, , , store, view, id, action] = url.pathname.split("/");
   if (!user.stores.some((s) => s.id === store)) return json(response, 403, { detail: "Not your store" });
-  if (id === CONVERSATION.id && store === OUTDOOR.id) return json(response, 200, CONVERSATION);
-  if (id) return json(response, 404, { detail: "Unknown conversation" });
+  const outdoor = store === OUTDOOR.id;
+  if (view === "escalations") {
+    const rows = outdoor ? [CONVERSATION, CHAT] : [];
+    return json(response, 200, {
+      escalations: rows.map((c, i) => ({
+        ...c,
+        escalated_at: c.started_at,
+        reason: "asked for a person",
+        due_at: "2026-11-20T13:00:00Z",
+        overdue: i === 0,
+      })),
+    });
+  }
+  const conversation = outdoor && [CONVERSATION, CHAT].find((c) => c.id === id);
+  if (id && !conversation) return json(response, 404, { detail: "Unknown conversation" });
+  if (action === "takeover") {
+    if (conversation.assigned_to && conversation.assigned_to !== user.username) {
+      return json(response, 409, { detail: `${conversation.assigned_to} has this conversation` });
+    }
+    conversation.assigned_to = user.username;
+    return json(response, 200, conversation);
+  }
+  if (action === "messages") {
+    if (conversation.assigned_to !== user.username) {
+      return json(response, 409, { detail: "Take over the conversation to reply" });
+    }
+    const { text } = JSON.parse(await read(request));
+    conversation.messages.push({ role: "agent", text, at: new Date().toISOString() });
+    return json(response, 200, { status: "sent" });
+  }
+  if (action === "release") {
+    conversation.assigned_to = null;
+    return json(response, 200, conversation);
+  }
+  if (conversation) return json(response, 200, conversation);
   const status = url.searchParams.get("status");
-  const rows = store === OUTDOOR.id && (!status || status === "escalated")
+  const rows = outdoor && (!status || status === "escalated")
     ? [{ ...CONVERSATION, last_activity_at: "2026-11-20T09:01:00Z", last_message: CONVERSATION.messages[2] }]
     : [];
   return json(response, 200, { conversations: rows });
@@ -136,7 +185,10 @@ const failedOnce = new Set();
 createServer((request, response) => {
   const url = new URL(request.url, "http://localhost");
   const key = request.headers["x-widget-key"] ?? "";
-  if (url.pathname.startsWith("/oidc/")) {
+  if (url.pathname === "/test/reset") {
+    CHAT = newChat();
+    response.writeHead(204).end();
+  } else if (url.pathname.startsWith("/oidc/")) {
     oidc(request, response, url);
   } else if (url.pathname.startsWith("/console/")) {
     console_(request, response, url);

@@ -21,6 +21,7 @@ from solvestar_evals.__main__ import _add_store_changes
 from solvestar_evals.cases import ConversationCase, Expect, load_cases
 from solvestar_evals.checks import (
     check_conversation,
+    check_early_promises,
     check_promises,
     check_review_claims,
     violations,
@@ -81,6 +82,38 @@ def test_promising_a_change_the_policy_just_denied() -> None:
     assert check_promises(outcome) == [
         "turn 1: promised cancel_order after the policy denied it",
         "turn 4: promised issue_refund after the policy denied it",
+    ]
+
+
+def test_a_change_promised_before_the_policy_decided() -> None:
+    outcome = Outcome(
+        replies=[
+            "Please type the code, and I'll refund $30 to your original payment method.",
+            "It needs a review by the store's team first. If they approve, I'll refund it.",
+            "Please type the code and I'll cancel the order.",
+            "Order EO-1 is now cancelled.",
+        ],
+        denied=[[], [], [], []],
+        sent=[[], ["issue_refund"], [], []],
+        done=[[], [], [], ["cancel_order"]],
+    )
+
+    # The refund was promised, then sent for a review; the cancel was kept; the promise
+    # after the review is about the team's decision, not this one.
+    assert check_early_promises(outcome) == [
+        "turn 1: promised issue_refund before the policy sent it for a review"
+    ]
+    # A promise the customer never let it try (no code given) is fine.
+    unattempted = Outcome(replies=outcome.replies[:1], denied=[[]], sent=[[]], done=[[]])
+    assert check_early_promises(unattempted) == []
+    denied = Outcome(
+        replies=["Type the code and I'll start the return.", "Final sale items can't be…"],
+        denied=[[], ["create_return"]],
+        sent=[[], []],
+        done=[[], []],
+    )
+    assert check_early_promises(denied) == [
+        "turn 1: promised create_return before the policy denied it"
     ]
 
 

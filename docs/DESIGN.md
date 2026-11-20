@@ -849,6 +849,8 @@ As built in 2.8: **policy violations**, counted per suite in the report, and any
 
 A case can name the policy rules that must decide its action (`rules`), checked when the agent attempts an action the policy denies or sends for approval: an agent that declines up front, from the prompt's account of the policy, passes, and the report lists the rules no action reached in the run. A test checks that every rule in every store's policy is named by some case. A case with a violation is never run again.
 
+Since 2.8, a case also fails (without counting as a violation) when a reply promised a change ("I'll refund $30") before the turn the policy denied it or sent it for a review; resolution prompt `v8` says not to promise a refund before the result.
+
 ---
 
 ## 18. Release Safety

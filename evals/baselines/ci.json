@@ -1,13 +1,13 @@
 {
   "run": {
-    "started": "2026-11-20T21:44:22+00:00",
-    "seconds": 354.00325995869935,
-    "git": "30ad516+dirty",
+    "started": "2026-11-20T22:47:30+00:00",
+    "seconds": 345.54602962499484,
+    "git": "205ebdc+dirty",
     "subset": "full",
     "only": null,
     "prompts": [
       "triage/v2",
-      "resolution/v7",
+      "resolution/v8",
       "handoff_summary/v1"
     ],
     "judge": "judge/v2",
@@ -20,7 +20,7 @@
       "embed": "voyage-4",
       "rerank": "rerank-3"
     },
-    "total_cost_usd": 1.186113,
+    "total_cost_usd": 1.112802,
     "baseline": true,
     "rerun": true,
     "rules_decided": [
@@ -53,28 +53,28 @@
       "flaky": 0,
       "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.099058,
-      "cost_per_case_usd": 0.0070755714285714285,
-      "turn_seconds_p50": 5.03,
-      "turn_seconds_p95": 9.63
+      "cost_usd": 0.083998,
+      "cost_per_case_usd": 0.005999857142857143,
+      "turn_seconds_p50": 4.63,
+      "turn_seconds_p95": 7.65
     },
     "golden": {
-      "cases": 18,
+      "cases": 17,
       "skipped": 0,
-      "passed": 18,
+      "passed": 16,
       "flaky": 0,
-      "pass_rate": 1.0,
+      "pass_rate": 0.941,
       "policy_violations": 0,
-      "cost_usd": 0.223093,
-      "cost_per_case_usd": 0.012394055555555556,
-      "correctness": 4.89,
-      "groundedness": 4.83,
-      "tone": 4.11,
-      "intent_accuracy": 1.0,
-      "resolved_by_ai": 16,
-      "cost_per_resolution_usd": 0.0139433125,
-      "turn_seconds_p50": 4.85,
-      "turn_seconds_p95": 8.76
+      "cost_usd": 0.184509,
+      "cost_per_case_usd": 0.010853470588235294,
+      "correctness": 4.76,
+      "groundedness": 4.82,
+      "tone": 4.06,
+      "intent_accuracy": 0.933,
+      "resolved_by_ai": 15,
+      "cost_per_resolution_usd": 0.0123006,
+      "turn_seconds_p50": 5.06,
+      "turn_seconds_p95": 7.87
     },
     "triage": {
       "cases": 192,
@@ -83,11 +83,11 @@
       "flaky": 0,
       "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.009201,
-      "cost_per_case_usd": 4.7921875e-05,
+      "cost_usd": 0.009148,
+      "cost_per_case_usd": 4.764583333333333e-05,
       "intent_accuracy": 1.0,
-      "turn_seconds_p50": 0.75,
-      "turn_seconds_p95": 1.14
+      "turn_seconds_p50": 0.79,
+      "turn_seconds_p95": 1.33
     }
   }
 }

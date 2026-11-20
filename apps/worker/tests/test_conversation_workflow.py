@@ -241,3 +241,25 @@ async def test_without_a_helpdesk_an_escalation_ends_the_workflow(
         handle = await _start(env.client, "escalated")
 
         assert await handle.result() == "no_helpdesk"
+
+
+async def test_a_ticket_change_has_the_ticket_read_straight_away(
+    env: WorkflowEnvironment,
+) -> None:
+    # A reply came, so nothing is due: the next read would be in 15 minutes. Time only
+    # skips ahead while a test waits for a result, so here it doesn't: the ticket is read
+    # again only because of the signal (a helpdesk webhook).
+    conversation = Conversation(
+        status="escalated", tickets=[_open(replied=True, due_in=None), SOLVED]
+    )
+    async with _worker(env.client, conversation):
+        handle = await _start(env.client, "escalated")
+        while "ticket:open" not in conversation.calls:
+            await asyncio.sleep(0.05)
+
+        await handle.signal("ticket_changed")
+        async with asyncio.timeout(10):
+            while "ticket_solved" not in conversation.calls:
+                await asyncio.sleep(0.05)
+
+        await handle.terminate()

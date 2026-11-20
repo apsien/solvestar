@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
+import { AutoRefresh } from "@/components/console/auto-refresh";
+import { TakeoverPanel } from "@/components/console/takeover-panel";
 import { type Conversation, type Me, consoleApi, formatTime } from "@/lib/console/api";
 import { cn } from "@/lib/utils";
 
@@ -24,14 +26,15 @@ export default async function ConversationPage({
         `/stores/${encodeURIComponent(store.id)}/conversations/${encodeURIComponent(id)}`,
       )
     : "forbidden";
-  if (!store || conversation === "forbidden") {
+  if (!store || me === "forbidden" || conversation === "forbidden") {
     notFound();
   }
+  const escalated = conversation.status === "escalated";
 
   return (
     <>
-      <Link href={`/console/${store.id}`} className="text-sm underline">
-        ← {store.name}: conversations
+      <Link href={`/console/${store.id}/escalations`} className="text-sm underline">
+        ← {store.name}
       </Link>
       <h1 className="mt-2 mb-1 text-2xl font-semibold">Conversation</h1>
       <dl className="mb-6 flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
@@ -58,6 +61,18 @@ export default async function ConversationPage({
           <dd className="inline text-foreground">{conversation.ticket ?? "none"}</dd>
         </div>
       </dl>
+      {escalated && (
+        <>
+          <AutoRefresh seconds={3} />
+          <TakeoverPanel
+            store={store.id}
+            id={conversation.id}
+            assignedTo={conversation.assigned_to}
+            me={me.username}
+            supervisor={me.role !== "agent"}
+          />
+        </>
+      )}
       <div className="grid gap-8 lg:grid-cols-[2fr_1fr]">
         <section aria-labelledby="messages">
           <h2 id="messages" className="mb-3 font-semibold">

@@ -2,6 +2,7 @@
 every endpoint, and the conversation list and transcript, each store seeing only its own.
 Tokens are signed with a test key in place of Keycloak's."""
 
+import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -25,6 +26,7 @@ from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import load_tenant_configs
 from solvestar_db.models import Conversation
 from solvestar_db.scope import sessions, tenant_scope
+from solvestar_domain.errors import UpstreamError
 
 pytestmark = pytest.mark.anyio
 
@@ -75,9 +77,14 @@ def token(
 
 
 AGENT_OUTDOOR = token("/roles/agent", "/stores/eastwind-outdoor")
-AGENT_HOME = token("/roles/agent", "/stores/eastwind-home")
-SUPERVISOR_OUTDOOR = token("/roles/supervisor", "/stores/eastwind-outdoor")
-ADMIN_BOTH = token("/roles/admin", "/stores/eastwind-outdoor", "/stores/eastwind-home")
+OTHER_AGENT_OUTDOOR = token("/roles/agent", "/stores/eastwind-outdoor", preferred_username="noah")
+AGENT_HOME = token("/roles/agent", "/stores/eastwind-home", preferred_username="hiro")
+SUPERVISOR_OUTDOOR = token(
+    "/roles/supervisor", "/stores/eastwind-outdoor", preferred_username="sam"
+)
+ADMIN_BOTH = token(
+    "/roles/admin", "/stores/eastwind-outdoor", "/stores/eastwind-home", preferred_username="ada"
+)
 NO_ROLE = token("/stores/eastwind-outdoor")
 
 
@@ -105,9 +112,32 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
     await engine.dispose()
 
 
+class Helpdesk:
+    """Records the comments added to tickets; fails while `down`."""
+
+    def __init__(self) -> None:
+        self.comments: list[tuple[str, str, str]] = []  # ticket, body, author
+        self.down = False
+
+    async def add_comment(self, ticket_id: str, body: str, author: str) -> None:
+        if self.down:
+            raise UpstreamError("The helpdesk is unavailable")
+        self.comments.append((ticket_id, body, author))
+
+
 @pytest.fixture
-async def client(engine: AsyncEngine) -> AsyncIterator[httpx2.AsyncClient]:
-    console = ConsoleService(sessions(engine), TENANTS, TokenVerifier(TestKeys(), ISSUER, AUDIENCE))
+def helpdesk() -> Helpdesk:
+    return Helpdesk()
+
+
+@pytest.fixture
+async def client(engine: AsyncEngine, helpdesk: Helpdesk) -> AsyncIterator[httpx2.AsyncClient]:
+    console = ConsoleService(
+        sessions(engine),
+        TENANTS,
+        TokenVerifier(TestKeys(), ISSUER, AUDIENCE),
+        lambda tenant_id: helpdesk,  # type: ignore[arg-type,return-value]
+    )
     app = create_app(Settings(_env_file=None), console=console)  # type: ignore[call-arg]
     async with httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=app), base_url="http://api.test"
@@ -168,11 +198,17 @@ async def test_the_signed_in_user_and_their_stores(client: httpx2.AsyncClient) -
 
 # Every console endpoint and the role it needs. A new endpoint fails the matrix test until
 # it is listed here, so none goes out without its check.
+CONVERSATION = "/console/stores/{tenant}/conversations/{conversation_id}"
 ENDPOINT_ROLES = {
-    "/console/me": "agent",
-    "/console/stores/{tenant}/conversations": "agent",
-    "/console/stores/{tenant}/conversations/{conversation_id}": "agent",
+    ("get", "/console/me"): "agent",
+    ("get", "/console/stores/{tenant}/conversations"): "agent",
+    ("get", CONVERSATION): "agent",
+    ("get", "/console/stores/{tenant}/escalations"): "agent",
+    ("post", f"{CONVERSATION}/takeover"): "agent",
+    ("post", f"{CONVERSATION}/messages"): "agent",
+    ("post", f"{CONVERSATION}/release"): "agent",
 }
+BODIES = {f"{CONVERSATION}/messages": {"text": "Hello"}}
 USERS = {  # token, role, stores
     "agent-outdoor": (AGENT_OUTDOOR, "agent", {OUTDOOR}),
     "agent-home": (AGENT_HOME, "agent", {HOME}),
@@ -185,25 +221,28 @@ RANK = {None: -1, "agent": 0, "supervisor": 1, "admin": 2}
 
 def test_every_console_endpoint_is_in_the_matrix() -> None:
     paths = create_app(Settings(_env_file=None)).openapi()["paths"]  # type: ignore[call-arg]
-    console = {path for path in paths if path.startswith("/console")}
+    console = {
+        (method, path) for path in paths if path.startswith("/console") for method in paths[path]
+    }
     assert console == set(ENDPOINT_ROLES)
-    assert all(set(paths[path]) == {"get"} for path in console)  # the matrix makes GETs
 
 
 @pytest.mark.parametrize("user", USERS)
-@pytest.mark.parametrize("endpoint", ENDPOINT_ROLES)
+@pytest.mark.parametrize("endpoint", ENDPOINT_ROLES, ids=lambda e: f"{e[0]} {e[1]}")
 async def test_each_endpoint_checks_the_role_and_the_store(
-    client: httpx2.AsyncClient, endpoint: str, user: str
+    client: httpx2.AsyncClient, endpoint: tuple[str, str], user: str
 ) -> None:
     bearer, role, stores = USERS[user]
     needed = ENDPOINT_ROLES[endpoint]
+    method, template = endpoint
     for tenant in (OUTDOOR, HOME):
-        path = endpoint.format(tenant=tenant, conversation_id=uuid.uuid4())
+        path = template.format(tenant=tenant, conversation_id=uuid.uuid4())
+        body = BODIES.get(template)
 
-        anonymous = await client.get(path)
-        response = await client.get(path, headers=_as(bearer))
+        anonymous = await client.request(method, path, json=body)
+        response = await client.request(method, path, json=body, headers=_as(bearer))
 
-        allowed = RANK[role] >= RANK[needed] and ("{tenant}" not in endpoint or tenant in stores)
+        allowed = RANK[role] >= RANK[needed] and ("{tenant}" not in template or tenant in stores)
         assert anonymous.status_code == 401
         if allowed:
             assert response.status_code in (200, 404), (path, response.text)
@@ -282,3 +321,148 @@ async def test_the_issuers_keys_are_fetched_again_for_a_new_key() -> None:
         "/realms/solvestar/.well-known/openid-configuration",
         "/realms/solvestar/certs",
     ]
+
+
+async def _escalated(
+    store: AgentStore, tenant_id: str, ticket: str | None = "5001"
+) -> Conversation:
+    conversation = await _conversation(store, tenant_id, "I need a person")
+    with tenant_scope(tenant_id):
+        await store.escalate(conversation, "system", "asked for a person", "summary")
+        if ticket:
+            await store.set_ticket(conversation, ticket)
+        return await store.get(conversation.id)
+
+
+def _path(conversation: Conversation, action: str = "") -> str:
+    path = f"/console/stores/{conversation.tenant_id}/conversations/{conversation.id}"
+    return f"{path}/{action}" if action else path
+
+
+async def test_the_escalation_queue_is_longest_waiting_first_with_its_deadline(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    store = AgentStore(sessions(engine))
+    first = await _escalated(store, OUTDOOR)
+    second = await _escalated(store, OUTDOOR)
+    active = await _conversation(store, OUTDOOR, "Hi")
+    home = await _escalated(store, HOME)
+
+    rows = (
+        await client.get(f"/console/stores/{OUTDOOR}/escalations", headers=_as(AGENT_OUTDOOR))
+    ).json()["escalations"]
+
+    ids = [row["id"] for row in rows]
+    assert str(active.id) not in ids and str(home.id) not in ids
+    assert ids.index(str(first.id)) < ids.index(str(second.id))
+    row = rows[ids.index(str(first.id))]
+    assert row["reason"] == "asked for a person" and row["ticket"] == "5001"
+    assert row["due_at"] > row["escalated_at"]  # Outdoor's support hours give a deadline
+    assert row["assigned_to"] is None
+
+
+async def test_the_first_to_take_over_gets_the_conversation(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    conversation = await _escalated(AgentStore(sessions(engine)), OUTDOOR)
+
+    olivia, noah = await asyncio.gather(
+        client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR)),
+        client.post(_path(conversation, "takeover"), headers=_as(OTHER_AGENT_OUTDOOR)),
+    )
+    again = await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+    detail = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+
+    winner = "olivia" if olivia.status_code == 200 else "noah"
+    assert sorted([olivia.status_code, noah.status_code]) == [200, 409]
+    loser = noah if winner == "olivia" else olivia
+    assert loser.json()["detail"] == f"{winner} has this conversation"
+    assert detail["assigned_to"] == winner
+    assert [(e["event"], e["actor"]) for e in detail["audit"]][-1] == (
+        "conversation.taken_over",
+        winner,
+    )
+    if winner == "olivia":
+        assert again.status_code == 200  # taking over your own again is fine
+
+
+async def test_only_an_escalated_conversation_can_be_taken_over(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    conversation = await _conversation(AgentStore(sessions(engine)), OUTDOOR, "Hi")
+
+    response = await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "This conversation isn't with the support team"
+
+
+async def test_a_reply_reaches_the_conversation_and_the_ticket(
+    client: httpx2.AsyncClient, engine: AsyncEngine, helpdesk: Helpdesk
+) -> None:
+    conversation = await _escalated(AgentStore(sessions(engine)), OUTDOOR)
+    reply = {"text": "Hi, I'm Olivia. Let me look at your order."}
+
+    before = await client.post(
+        _path(conversation, "messages"), json=reply, headers=_as(AGENT_OUTDOOR)
+    )
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+    other = await client.post(
+        _path(conversation, "messages"), json=reply, headers=_as(OTHER_AGENT_OUTDOOR)
+    )
+    sent = await client.post(
+        _path(conversation, "messages"), json=reply, headers=_as(AGENT_OUTDOOR)
+    )
+    detail = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+
+    assert before.status_code == other.status_code == 409  # only the person who has it
+    assert sent.status_code == 200
+    assert detail["messages"][-1]["role"] == "agent"
+    assert detail["messages"][-1]["text"] == reply["text"]
+    assert helpdesk.comments == [("5001", reply["text"], "olivia")]
+
+
+async def test_a_reply_is_kept_when_the_helpdesk_is_down(
+    client: httpx2.AsyncClient, engine: AsyncEngine, helpdesk: Helpdesk
+) -> None:
+    conversation = await _escalated(AgentStore(sessions(engine)), OUTDOOR)
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+    helpdesk.down = True
+
+    sent = await client.post(
+        _path(conversation, "messages"), json={"text": "Still here"}, headers=_as(AGENT_OUTDOOR)
+    )
+    detail = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+
+    assert sent.status_code == 200
+    assert detail["messages"][-1]["text"] == "Still here"
+    assert detail["audit"][-1]["event"] == "ticket.failed"
+
+
+async def test_releasing_puts_it_back_in_the_queue_and_supervisors_can_release_any(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    conversation = await _escalated(AgentStore(sessions(engine)), OUTDOOR)
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+
+    by_another_agent = await client.post(
+        _path(conversation, "release"), headers=_as(OTHER_AGENT_OUTDOOR)
+    )
+    by_supervisor = await client.post(
+        _path(conversation, "release"), headers=_as(SUPERVISOR_OUTDOOR)
+    )
+    reply = await client.post(
+        _path(conversation, "messages"), json={"text": "Hello?"}, headers=_as(AGENT_OUTDOOR)
+    )
+    taken_again = await client.post(
+        _path(conversation, "takeover"), headers=_as(OTHER_AGENT_OUTDOOR)
+    )
+    detail = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+
+    assert by_another_agent.status_code == 403
+    assert by_supervisor.status_code == 200 and by_supervisor.json()["assigned_to"] is None
+    assert by_supervisor.json()["status"] == "escalated"  # with the team, not back to the AI
+    assert reply.status_code == 409
+    assert taken_again.status_code == 200
+    released = [e for e in detail["audit"] if e["event"] == "conversation.released"]
+    assert [(e["actor"], e["details"]) for e in released] == [("sam", {"had": "olivia"})]

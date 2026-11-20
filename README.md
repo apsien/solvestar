@@ -77,6 +77,14 @@ The support team's console is at http://localhost:3000/console (needs `make up` 
 
 The users, their roles (groups `/roles/…`) and stores (groups `/stores/…`) are in Keycloak's `solvestar` realm, imported at startup from `infra/compose/keycloak/solvestar-realm.json`.
 
+In the console, a store's Escalations list the conversations handed to the team. Open one and "Take over" to chat with the customer live: your replies appear in their chat widget within a few seconds and are added to the helpdesk ticket. "Release" puts it back in the queue.
+
+The helpdesk can tell SolveStar when a ticket changes, so a solved ticket resolves its conversation straight away rather than at the next 15-minute check. To turn this on locally, add a signing secret per store for both sides to `.env`, then restart `make run-api` and `make run-eastwind`:
+
+```bash
+uv run python -c 'import json, secrets; s = {t: secrets.token_hex(32) for t in ("outdoor", "home")}; print("HELPDESK_WEBHOOK_SECRETS=" + json.dumps({f"eastwind-{t}": v for t, v in s.items()})); print("EASTWIND_WEBHOOKS=" + json.dumps({t: {"url": f"http://localhost:8000/webhooks/helpdesk/eastwind-{t}", "secret": v} for t, v in s.items()}))' >> .env
+```
+
 ## Local services
 
 | Service | URL / port |

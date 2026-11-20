@@ -1,5 +1,5 @@
-"""SolveStar API service. Endpoints so far: health, the chat channel (chat/routes.py), and
-the console (console/routes.py)."""
+"""SolveStar API service. Endpoints so far: health, the chat channel (chat/routes.py), the
+console (console/routes.py), and helpdesk webhooks (webhooks.py)."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -19,6 +19,8 @@ from solvestar_api.console.routes import ConsoleService
 from solvestar_api.console.routes import router as console_router
 from solvestar_api.services import build_services
 from solvestar_api.settings import Settings
+from solvestar_api.webhooks import WebhookService
+from solvestar_api.webhooks import router as webhooks_router
 from solvestar_db.scope import sessions
 
 
@@ -26,14 +28,15 @@ def create_app(
     settings: Settings | None = None,
     chat: ChatService | None = None,
     console: ConsoleService | None = None,
+    webhooks: WebhookService | None = None,
 ) -> FastAPI:
-    """Pass `chat` and `console` to use ready-made services (tests); otherwise they are
-    built at startup."""
+    """Pass `chat`, `console` and `webhooks` to use ready-made services (tests); otherwise
+    they are built at startup."""
     settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        if chat is not None or console is not None:
+        if chat is not None or console is not None or webhooks is not None:
             yield
             return
         async with build_services(settings) as services:
@@ -63,6 +66,12 @@ def create_app(
                     settings.console_issuer,
                     settings.console_audience,
                 ),
+                services.helpdesk,
+            )
+            app.state.webhooks = WebhookService(
+                sessions(services.engine),
+                {t: s.get_secret_value() for t, s in settings.helpdesk_webhook_secrets.items()},
+                services.workflows,
             )
             try:
                 yield
@@ -76,6 +85,8 @@ def create_app(
         app.state.chat = chat
     if console is not None:
         app.state.console = console
+    if webhooks is not None:
+        app.state.webhooks = webhooks
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.chat_allowed_origins,
@@ -84,6 +95,7 @@ def create_app(
     )
     app.include_router(chat_router)
     app.include_router(console_router)
+    app.include_router(webhooks_router)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

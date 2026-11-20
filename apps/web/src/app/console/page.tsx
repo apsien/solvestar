@@ -18,11 +18,13 @@ export default async function ConsoleHome() {
           {me.stores.map((store) => (
             <li key={store.id}>
               <Link
-                href={`/console/${store.id}`}
+                href={`/console/${store.id}/escalations`}
                 className="block rounded-lg border bg-white p-4 hover:bg-accent"
               >
                 <span className="font-medium">{store.name}</span>
-                <span className="block text-sm text-muted-foreground">Conversations</span>
+                <span className="block text-sm text-muted-foreground">
+                  Escalations and conversations
+                </span>
               </Link>
             </li>
           ))}

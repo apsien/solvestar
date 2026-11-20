@@ -98,7 +98,9 @@ TICKET_RETRY = RetryPolicy(
     maximum_interval=timedelta(minutes=10),
 )
 TICKET_TIMEOUT = timedelta(days=1)
-TICKET_POLL = timedelta(minutes=15)  # how often an escalated conversation's ticket is read
+# How often an escalated conversation's ticket is read; a helpdesk webhook (ticket_changed)
+# has it read straight away.
+TICKET_POLL = timedelta(minutes=15)
 HELPDESK_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=5), maximum_attempts=20)
 
 
@@ -106,8 +108,9 @@ HELPDESK_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=5), maximum_atte
 class ConversationWorkflow:
     """One per conversation, from its first answered turn until it's closed. Its state is
     the conversation's status in the database, read at each step; signals only wake it up:
-    `message` (the AI answered, so the idle timer starts again) and `escalated` (handed to
-    the support team). Returns why it ended."""
+    `message` (the AI answered, so the idle timer starts again), `escalated` (handed to
+    the support team), and `ticket_changed` (the helpdesk says its ticket changed). Returns
+    why it ended."""
 
     def __init__(self) -> None:
         self._events = 0
@@ -118,6 +121,10 @@ class ConversationWorkflow:
 
     @workflow.signal(name="escalated")
     def escalated(self) -> None:
+        self._events += 1
+
+    @workflow.signal(name="ticket_changed")
+    def ticket_changed(self) -> None:
         self._events += 1
 
     @workflow.run
@@ -189,7 +196,7 @@ class ConversationWorkflow:
             pause = TICKET_POLL.total_seconds()
             if waiting_for_reply and ticket.due_in is not None:
                 pause = min(pause, ticket.due_in + 1)
-            await workflow.sleep(timedelta(seconds=pause))
+            await self._quiet_for(pause)  # or until a signal, such as ticket_changed
         return None
 
 

@@ -9,7 +9,7 @@ from sqlalchemy import Engine, create_engine
 from eastwind_mock.generator import Dataset, generate
 from eastwind_mock.main import create_app
 from eastwind_mock.seed import load
-from eastwind_mock.settings import Settings
+from eastwind_mock.settings import Settings, Webhook
 
 NOW = datetime(2026, 11, 16, 12, 0, tzinfo=UTC)
 
@@ -246,6 +246,32 @@ def test_tickets_belong_to_their_store(client: TestClient) -> None:
         client.post(f"/stores/home/helpdesk/tickets/{ticket_id}/comments", json=comment).status_code
         == 404
     )
+
+
+def test_a_tickets_changes_are_sent_to_its_stores_webhook(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent: list[tuple[str, dict[str, str]]] = []
+    monkeypatch.setattr(
+        "eastwind_mock.main._send_webhook", lambda hook, payload: sent.append((hook.url, payload))
+    )
+    hook = Webhook(url="http://solvestar.test/webhooks/helpdesk/eastwind-home", secret="s")
+    client = TestClient(create_app(Settings(smtp_host="", webhooks={"home": hook}), engine))
+    home = client.post("/stores/home/helpdesk/tickets", json={"subject": "Rug", "body": "S"})
+    outdoor = client.post("/stores/outdoor/helpdesk/tickets", json={"subject": "Tent", "body": "S"})
+    path = f"/stores/home/helpdesk/tickets/{home.json()['id']}"
+
+    client.post(f"{path}/comments", json={"author": "agent", "body": "We've reshipped it."})
+    client.patch(path, json={"status": "solved"})
+    client.patch(
+        f"/stores/outdoor/helpdesk/tickets/{outdoor.json()['id']}", json={"status": "solved"}
+    )
+
+    ticket_id = str(home.json()["id"])
+    assert sent == [  # nothing for creating it (SolveStar did), nothing for Outdoor (no webhook)
+        (hook.url, {"ticket_id": ticket_id, "event": "comment.added"}),
+        (hook.url, {"ticket_id": ticket_id, "event": "ticket.status_changed"}),
+    ]
 
 
 # Order changes

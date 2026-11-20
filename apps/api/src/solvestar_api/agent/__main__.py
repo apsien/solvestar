@@ -63,6 +63,8 @@ async def chat(tenant_id: str, conversation: str) -> None:
             for role, body in (await _history(store, tenant_id, conversation))[seen:]:
                 if role == "assistant":
                     print(f"\nagent (added since your last message)> {body}")
+                elif role == "agent":  # a person who took the chat over in the console
+                    print(f"\nsupport team (added since your last message)> {body}")
                 else:
                     _note(f"[{role}] {body}")
             started = False

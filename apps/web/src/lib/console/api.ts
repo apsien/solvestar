@@ -28,6 +28,12 @@ export type ConversationRow = Summary & {
   last_activity_at: string;
   last_message: { role: string; text: string } | null;
 };
+export type Escalation = Summary & {
+  escalated_at: string;
+  reason: string | null;
+  due_at: string | null; // the first-response deadline, in the store's support hours
+  overdue: boolean;
+};
 export type Conversation = Summary & {
   resolved_at: string | null;
   closed_at: string | null;
@@ -58,6 +64,31 @@ export async function consoleApi<T>(path: string): Promise<T | "forbidden"> {
     throw new Error(`The api answered ${response.status} for /console${path}`);
   }
   return (await response.json()) as T;
+}
+
+/** Posts to an endpoint; the api's `detail` if it refused. Signs in again on 401. */
+export async function consoleAction(path: string, body?: object): Promise<{ error?: string }> {
+  const session = unseal<Session>((await cookies()).get(SESSION_COOKIE)?.value);
+  if (!session) {
+    redirect("/auth/login");
+  }
+  const response = await fetch(`${API_URL}/console${path}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${session.accessToken}`,
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  if (response.status === 401) {
+    redirect("/auth/login");
+  }
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null);
+    return { error: typeof detail?.detail === "string" ? detail.detail : "That didn't work." };
+  }
+  return {};
 }
 
 const TIME = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });

@@ -80,7 +80,7 @@ stateDiagram-v2
 |---|---|---|
 | `active` | AI is handling the conversation | AI |
 | `pending_approval` | A proposed action awaits a supervisor (from 2.4) | AI: answers questions; makes no other changes until the customer hears back |
-| `escalated` | Handed to a human; `assigned_to` holds the queue or agent | Human only; the AI no longer replies (open point 3) |
+| `escalated` | Handed to a human; `assigned_to` is the person who took over the chat in the console, or empty while it waits in the team's queue (2.6) | Human only; the AI no longer replies (open point 3) |
 | `resolved` | Issue resolved by AI or human; can reopen | AI, if reopened |
 | `closed` | Final; a new message starts a new conversation | n/a |
 
@@ -292,7 +292,7 @@ sequenceDiagram
     HDA->>HD: Create ticket
     HD-->>HDA: Ticket id
     HDA-->>AG: Ticket id
-    AG->>DB: Conversation: status escalated, helpdesk_ticket_id, assigned_to queue
+    AG->>DB: Conversation: status escalated, helpdesk_ticket_id (assigned_to empty: in the queue)
     AG->>DB: Insert system message, audit conversation.escalated (reason)
     AG-->>W: "I've passed this to our team with a summary, so you won't need to repeat yourself. They'll reply by email, usually within (hours)."
     W-->>C: Handoff message
@@ -302,9 +302,19 @@ sequenceDiagram
         C->>W: New message
         W->>AG: POST /chat/messages
         AG->>HDA: Append message to ticket
-        AG-->>W: "Your message has been added to your case."
+        AG-->>W: "Thanks, I've added your message for our support team." (nothing once a person has the chat)
     end
-    HD-->>AG: Ticket solved (the worker reads the ticket every 15 minutes; webhooks in 2.6)
+    opt a person takes over the live chat in the console (2.6)
+        H->>AG: POST .../takeover (the first to ask gets it; audited)
+        AG->>DB: assigned_to = the person
+        H->>AG: POST .../messages (reply)
+        AG->>DB: Message, role agent
+        AG->>HDA: Add the reply to the ticket, under the person's user name
+        W->>AG: GET history, every 5 s while escalated
+        AG-->>W: The reply, and "taken over"
+        H->>AG: POST .../release (back to the team's queue, not to the AI)
+    end
+    HD-->>AG: Ticket solved (a signed webhook wakes the conversation's workflow, which reads the ticket; otherwise it reads it every 15 minutes)
     AG->>DB: Conversation: status resolved, audit conversation.resolved
 ```
 
@@ -312,8 +322,8 @@ Notes:
 - **Handoff summary** (DESIGN.md §5.5): intent, what was tried, verification state, relevant orders, suggested next steps. The human never has to re-ask what the customer already said.
 - **If the helpdesk is down**, the escalation is still recorded in SolveStar and the customer is told; ticket creation is retried in the background by the conversation's workflow (from 2.4), or on the customer's next message if Temporal is down. The idempotency key prevents duplicate tickets.
 - **Reply address:** if the customer verified an order, the ticket's requester is the email on file; otherwise the handoff message asks for an email address, and the reply reaches the ticket as a comment.
-- **How the human replies (open point 3):** in Phase 1, by email from the helpdesk. From item 2.6, a human can also take over the live chat from the console; replies are stored with role `agent` and delivered to the widget.
-- **Ticket status back to SolveStar (open point 4):** polling every 15 minutes from 2.4; webhooks where the helpdesk supports them, in 2.6.
+- **How the human replies (open point 3):** in Phase 1, by email from the helpdesk. From item 2.6, a human can also take over the live chat from the console: one person at a time, the first to ask; their replies are stored with role `agent`, added to the ticket, and reach the widget, which checks for new messages every 5 seconds while the conversation is escalated. While they have the chat, the AI sends nothing, not even the acknowledgement. Releasing puts the conversation back in the team's queue; it never goes back to the AI.
+- **Ticket status back to SolveStar (open point 4):** polling every 15 minutes from 2.4; from 2.6, a helpdesk webhook (signed per tenant) has the ticket read straight away, and polling stays for helpdesks without webhooks.
 - **First-response deadline (2.4):** counted in the tenant's support hours; if no person has commented on the ticket by then, the customer is told it's still with the team (chat and email), and the ticket gets an internal note.
 - **AI-resolved conversations** also produce a ticket, logged as solved with tags such as `ai_resolved` and `intent:order_status`, so every case appears in the helpdesk (DESIGN.md §3.1). From item 2.4: a conversation the AI answered is resolved after 24 hours without a message (per tenant), and closed 7 days later unless the customer writes again.
 
@@ -541,6 +551,6 @@ The design does not yet settle these. Each has a proposed resolution, to be conf
 | 1 | Values for `conversations.status` and `messages.role` are not defined | **Decided (1.5):** status `active`, `pending_approval`, `escalated`, `resolved`, `closed` (§2); role `customer`, `assistant`, `agent`, `system` | 1.5 |
 | 2 | How order-level verification is invoked and where it is stored before the `verifications` table (2.1). DESIGN.md §5.3 lists only `start_verification` / `confirm_verification` (one-time codes). `customers_ref.verification_state` is per customer, but proof should not carry over to a new conversation | **Decided (1.5):** a `verify_order(order_id, email)` identity tool, checked by code; verification stored per conversation and order in an `order_verifications` table. Built in 1.5 part B | 1.5 |
 | 3 | How a human reaches a chat customer after escalation in Phase 1, and whether a conversation can return to the AI | **Decided (1.5):** human replies by email from the helpdesk; further chat messages are appended to the ticket (1.5 part B); the AI does not reply while escalated (1.5 part A). Live chat takeover from the console in 2.6. No handback to the AI in Phases 1–2 | 1.5, 2.6 |
-| 4 | How ticket status flows back from the helpdesk | **Moved to 2.6:** nothing in Phase 1 resolves an escalated conversation in SolveStar. Proposed: helpdesk webhook where supported, polling otherwise | 2.6 |
+| 4 | How ticket status flows back from the helpdesk | **Decided (2.4, 2.6):** polling every 15 minutes (2.4); a signed helpdesk webhook wakes the conversation's workflow, which reads the ticket (2.6) | 2.4, 2.6 |
 | 5 | When a chat counts as resolved by the AI | **Moved to 2.4,** which brings durable timers; until then conversations stay `active` or become `escalated`. Proposed: customer confirms, or no reply within an idle timeout (30 minutes) after an answer with no open escalation; reopen window (24 hours). Both per-tenant config | 2.4 |
 | 6 | Duplicate chat sends (network retry, double click) | **Decided (1.6):** the widget sends a client message id; a repeat gets `409` instead of a second reply. Built in 1.6 part A | 1.6 |

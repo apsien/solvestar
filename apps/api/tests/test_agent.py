@@ -57,6 +57,7 @@ from solvestar_api.agent.agent import (
     TurnDone,
 )
 from solvestar_api.agent.orders import NOT_VERIFIED
+from solvestar_api.agent.store import AgentStore
 from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
@@ -71,7 +72,7 @@ from solvestar_db.models import (
     OrderVerification,
     Verification,
 )
-from solvestar_db.scope import tenant_scope
+from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
 
 pytestmark = pytest.mark.anyio
@@ -390,6 +391,25 @@ async def test_customer_asking_for_a_person_is_handed_over_by_triage(engine: Asy
     later = _done(await _turn(agent, ref, "Hello?"))
     assert later.text == ESCALATED_REPLY
     assert gateway.routes() == ["triage", "handoff_summary"]
+
+
+async def test_once_a_person_takes_over_the_ai_sends_nothing(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway(triage={**TRIAGE_OK, "needs_human": True})
+    systems = FakeSystems()
+    agent = _agent(engine, gateway, systems)
+    ref = _ref()
+    done = _done(await _turn(agent, ref, "Let me talk to a human"))
+    store = AgentStore(sessions(engine))
+    await store.take_over(done.conversation_id, "olivia")
+
+    later = await _turn(agent, ref, "Thanks Olivia, the order is EO-1001")
+
+    assert [type(event) for event in later] == [TurnDone]  # no acknowledgement
+    assert _done(later).text == "" and _done(later).escalated
+    history = await store.history(done.conversation_id)
+    assert history[-1] == ("customer", "Thanks Olivia, the order is EO-1001")
+    (ticket,) = systems.helpdesk_system.tickets.values()
+    assert ticket["comments"][-1] == ("customer", "Thanks Olivia, the order is EO-1001")
 
 
 async def test_talk_to_person_hands_over_without_asking_a_model(engine: AsyncEngine) -> None:

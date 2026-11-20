@@ -83,3 +83,34 @@ test("an altered session cookie means signing in again", async ({ page, context 
 
   await expect(page.locator("#username")).toBeVisible();
 });
+
+test("the escalation queue shows who has each chat and what's overdue", async ({ page }) => {
+  await signIn(page, "olivia", "/console/eastwind-outdoor/escalations");
+
+  const rows = page.locator("tbody tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("(overdue)");
+  await expect(rows.first()).toContainText("asked for a person");
+  await expect(page.getByRole("link", { name: "Escalations" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+});
+
+test("an agent takes over a chat, replies, and releases it", async ({ page, request }) => {
+  await request.post("http://localhost:3199/test/reset");
+  await signIn(page, "olivia", "/console/eastwind-outdoor/conversations/0b1c2d3e-0000-4000-8000-000000000002");
+  const assigned = page.locator('[data-slot="assigned"]');
+  await expect(assigned).toHaveText("nobody has it yet");
+
+  await page.getByRole("button", { name: "Take over" }).click();
+  await expect(assigned).toHaveText("you have it");
+  await page.getByRole("textbox", { name: "Reply" }).fill("Hi, I'm Olivia. Let me look.");
+  await page.getByRole("button", { name: "Send" }).click();
+
+  await expect(page.locator('li[data-role="agent"]')).toContainText("Hi, I'm Olivia.");
+  await expect(page.getByRole("textbox", { name: "Reply" })).toHaveValue("");
+  await page.getByRole("button", { name: "Release" }).click();
+  await expect(assigned).toHaveText("nobody has it yet");
+  await expect(page.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
+});

@@ -21,6 +21,7 @@ AI customer support platform: resolves routine support requests end to end, take
 
 ```bash
 cp .env.example .env      # then fill in the API keys, and set GATEWAY_API_KEY (openssl rand -hex 32)
+cp apps/web/.env.example apps/web/.env.local   # then set CONSOLE_SESSION_SECRET (openssl rand -hex 32)
 make install              # create the Python environment, install the web app and its test browser
 make up                   # start local infrastructure
 make seed                 # migrate the SolveStar database, load tenants and synthetic Eastwind data
@@ -34,7 +35,7 @@ make run-api              # SolveStar API on :8000 (chat endpoints; needs the ga
 make run-gateway          # LLM gateway on :8001
 make run-eastwind         # simulated Eastwind Commerce API on :8002
 make run-worker           # workflows on Temporal (approvals, conversations, ingestion); Temporal's UI at http://localhost:8080
-make run-web              # web app on :3000: demo storefronts with the chat widget
+make run-web              # web app on :3000: demo storefronts with the chat widget, and the console
 ```
 
 Build the knowledge base from the help-center articles (needs the gateway, the Eastwind API, and the worker running) and search it:
@@ -65,6 +66,17 @@ curl -N -X POST localhost:8000/chat/messages -H "X-Widget-Key: $KEY" -H 'Content
 
 The endpoints and their events are described in `apps/api/src/solvestar_api/chat/routes.py`. More examples (order questions, "talk to a person", duplicate sends, another store's key) are in "How to test (part A)" under 1.6 in [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
 
+The support team's console is at http://localhost:3000/console (needs `make up` for Keycloak, `make run-api`, and `make run-web`). Sign in as one of the local demo users, each with the password `solvestar`:
+
+| User | Role | Stores |
+|---|---|---|
+| `olivia` | agent | Eastwind Outdoor |
+| `hiro` | agent | Eastwind Home |
+| `sam` | supervisor | Eastwind Outdoor |
+| `ada` | admin | both |
+
+The users, their roles (groups `/roles/…`) and stores (groups `/stores/…`) are in Keycloak's `solvestar` realm, imported at startup from `infra/compose/keycloak/solvestar-realm.json`.
+
 ## Local services
 
 | Service | URL / port |
@@ -72,7 +84,7 @@ The endpoints and their events are described in `apps/api/src/solvestar_api/chat
 | Postgres (pgvector) | `localhost:5432` (user/password/db: `solvestar`) |
 | Redis | `localhost:6379` |
 | Temporal | `localhost:7233`, UI at http://localhost:8080 |
-| Keycloak | http://localhost:8081 (admin / admin) |
+| Keycloak | http://localhost:8081 (admin / admin); the console's users are in the `solvestar` realm |
 | Mailpit | SMTP `localhost:1025`, UI at http://localhost:8025 (the email the simulated store sends, such as one-time codes) |
 | API | http://localhost:8000 |
 | LLM gateway | http://localhost:8001 |
@@ -94,7 +106,7 @@ apps/
   gateway/        LLM gateway: routes, retries, fallbacks, metering, embeddings and reranking
   eastwind-mock/  simulated Eastwind Commerce systems and help-center content
   worker/         durable workflows on Temporal: approvals, conversations (escalations, idle, close)
-  web/            Next.js web app: the chat widget and its loader script, demo storefronts
+  web/            Next.js web app: the chat widget and its loader script, demo storefronts, the console
 libs/
   domain/         domain models and ports (interfaces to customer systems)
   adapters/       adapters implementing the ports (Eastwind)
@@ -108,7 +120,7 @@ evals/            evaluation framework (make eval): runner, checks, judge, repor
   datasets/       golden conversations, adversarial cases, triage messages, retrieval questions
   baselines/      scores the CI gate compares against
 infra/
-  compose/        local infrastructure
+  compose/        local infrastructure (Keycloak's realm in compose/keycloak)
 docs/             plan, design, ADRs
 ```
 
@@ -122,7 +134,7 @@ docs/             plan, design, ADRs
 | `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |
 | `make fmt` | Auto-fix lint and formatting |
 | `make check` | Lint, type-check, and test, Python and web (database and chat tests need `make up`) |
-| `make run-web` | Web app on :3000 (demo storefronts at `/demo/outdoor` and `/demo/home`) |
+| `make run-web` | Web app on :3000 (demo storefronts at `/demo/outdoor` and `/demo/home`, the console at `/console`) |
 | `make web-check` | The web app only: lint, type-check, and the widget's browser tests against canned api responses |
 | `make e2e-live` | One real conversation per brand in the browser, against the running api, gateway, and Eastwind API (a few cents) |
 | `make smoke-llm` | Call the real Anthropic and Voyage APIs through the gateway's routes (needs `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` in `.env`; costs well under a cent) |

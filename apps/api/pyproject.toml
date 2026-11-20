@@ -10,6 +10,7 @@ dependencies = [
     "pgvector",
     "psycopg[binary]",
     "pydantic-settings",
+    "pyjwt[crypto]",
     "pyyaml",
     "redis",
     "solvestar-adapters",

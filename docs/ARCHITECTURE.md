@@ -83,7 +83,7 @@ flowchart LR
     end
 
     subgraph SolveStar["SolveStar (customer's AWS account)"]
-        WEB[web<br/>Next.js<br/>✅ widget 1.6 · ⏳ console 2.6]
+        WEB[web<br/>Next.js<br/>✅ widget 1.6 · 🔜 console 2.6]
         API[api<br/>FastAPI<br/>✅ agent 1.5]
         GW[gateway<br/>FastAPI<br/>✅ 1.3]
         WK[worker<br/>Temporal workers<br/>✅ approvals, conversations, ingestion 2.4]
@@ -95,7 +95,7 @@ flowchart LR
     subgraph Customer["Customer systems"]
         COM[Commerce API<br/>✅ simulated]
         HD[Helpdesk<br/>✅ simulated 1.5]
-        IDP[IdP<br/>✅ Keycloak running]
+        IDP[IdP<br/>✅ Keycloak, solvestar realm 2.6]
     end
 
     subgraph External
@@ -137,7 +137,7 @@ flowchart LR
 | `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoints with SSE (1.6 part A); account verification (2.1); the action executor and write tools (2.3) |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); service key, known tenants, route overrides, budgets, and rate limits per tenant (2.5) |
 | `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ✅ approvals, escalations, the conversation lifecycle, and KB ingestion (2.4); ⏳ the others |
-| `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ✅ chat widget, `widget.js` loader, demo storefronts (1.6); ⏳ console 2.6 |
+| `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ✅ chat widget, `widget.js` loader, demo storefronts (1.6); console sign-in and read-only conversations (2.6 part A); 🔜 takeover, approvals, admin (2.6) |
 | `simulator` | Synthetic customer traffic with human-baseline labels, for shadow mode and demos | ⏳ 5.3 |
 | `eastwind-mock` | **Not part of SolveStar.** Stands in for the customer's commerce system in development and demos | ✅ |
 
@@ -186,7 +186,7 @@ flowchart TB
         AX[actions<br/>action executor<br/>✅ 2.3]
         PO[policy<br/>libs/policy, pure<br/>✅ 2.2]
         TN[tenants<br/>config load, sync<br/>✅]
-        ADM[admin and console APIs<br/>⏳ 2.6]
+        ADM[admin and console APIs<br/>🔜 2.6: sign-in checks, conversations]
     end
 
     subgraph libs
@@ -247,7 +247,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 |---|---|---|---|---|---|---|---|
 | 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE | Sync, streaming | Widget key identifies tenant and sets the request's tenant scope; rate limits per store, per IP, and per conversation (2.5) | Widget reloads the conversation from the history endpoint; a repeated client message id gets 409 ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ✅ 1.6 |
 | 2 | SES → api | SNS-signed webhook; raw mail in S3 | Async | SNS signature check | SNS redelivers; dedup by `Message-ID` | Mail retained in S3; processed when api recovers | ⏳ 3.1 |
-| 3 | web (console) → api | HTTPS JSON | Sync | OIDC token, role checks | Standard | Error shown to staff | ⏳ 2.6 |
+| 3 | web (console) → api | HTTPS JSON | Sync | OIDC token, role checks | Standard | Error shown to staff | 🔜 2.6: the Next.js server calls with the user's access token; role and store checked per endpoint (part A) |
 | 4 | api, worker → gateway | HTTPS JSON; SSE for streaming | Sync | Service key (`GATEWAY_API_KEY`, 2.5); per-service credentials in 4.4 | Per-attempt and time-to-first-token timeouts, set per route | `unavailable` (503), `budget_exceeded` and `rate_limited` (429) → escalate; `refused` and `max_tokens` outcomes handled by the caller | ✅ 1.3; tenancy 2.5 |
 | 5 | gateway → Anthropic API | HTTPS (Anthropic SDK), streaming | Sync | API key (`.env` locally; Secrets Manager or identity federation in AWS) | Backoff with jitter on 429/5xx, honour `retry-after`; circuit breaker | Fall back per route (another model now, Bedrock from 4.4), then `unavailable` | ✅ 1.3 |
 | 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ⏳ 4.4 |
@@ -259,7 +259,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries; 3 s timeout to start a workflow | Chat unaffected; an approval goes to the support team instead, and the conversation isn't followed after the turn | ✅ approvals and conversation signals (2.4); approval signals from `make approve` until the console (2.6) |
 | 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ✅ 2.4 |
 | 14 | worker → SES | HTTPS (AWS SDK) / SMTP to Mailpit locally | Async | IAM role | Workflow retries delivery | Alert after threshold | ⏳ 3.2 |
-| 15 | web → IdP | OIDC | Sync | OIDC client | Standard | Staff cannot sign in; customer chat unaffected | ⏳ 2.6 |
+| 15 | web → IdP | OIDC | Sync | OIDC client | Standard | Staff cannot sign in; customer chat unaffected | ✅ authorization code with PKCE, refresh, sign-out (2.6 part A); the api fetches the IdP's signing keys |
 | 16 | All services → telemetry (OTel collector, Langfuse) | OTLP, HTTPS | Async | Internal | Buffered, dropped under pressure | Never blocks a request | ⏳ 4.1 |
 
 **Cross-cutting rules:**
@@ -290,7 +290,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Ingestion workflow on Temporal | ✅ | 2.4 part B2 |
 | Tenancy hardening: tenant scope in the data layer, tools and chat limits per tenant, isolation tests | ✅ | 2.5 part A |
 | Gateway tenancy: service key, known tenants, route overrides, budgets, rate limits | ✅ | 2.5 part B |
-| Console, PII | 🔜 | Phase 2 |
+| Console sign-in (Keycloak realm, OIDC), role and store checks in the api, read-only conversations | ✅ | 2.6 part A |
+| Console: takeover, approvals, admin basics; PII | 🔜 | Phase 2 |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

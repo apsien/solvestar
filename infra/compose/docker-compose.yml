@@ -51,14 +51,19 @@ services:
     depends_on:
       - temporal
 
+  # Console sign-in (DESIGN.md §14.1). The solvestar realm, its console client and the demo
+  # users are imported at startup from keycloak/solvestar-realm.json; nothing is kept between
+  # restarts, so changes made in Keycloak's admin console are lost.
   keycloak:
     image: quay.io/keycloak/keycloak:26.0
-    command: start-dev
+    command: start-dev --import-realm
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
     ports:
       - "8081:8080"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
 
   mailpit:
     image: axllent/mailpit:v1.21

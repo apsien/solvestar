@@ -1454,7 +1454,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Tools per tenant are a list of the allowed ones,** so a new tool isn't enabled for every store without a decision; `escalate_to_human` can't be left out.
 - **Widget theming** (moved to 2.5 in 1.6) moves to 2.6, with the console's admin basics.
 
-**Delivered, part B** (`feat/gateway-tenancy`):
+**Delivered, part B** (`feat/gateway-tenancy`, merged 2026-11-20, `61dd925`):
 - **Service key:** the gateway needs `GATEWAY_API_KEY` (in `.env`; `.env.example` says how to make one) and refuses to start without it, an empty value included. Calls to `/v1/*` without `Authorization: Bearer <key>` get 401 `unauthorized`. The api and the worker send it (`build_services` stops with the same message if it's missing); evals give their in-process gateway a random key for the run, so they and CI don't need it.
 - **Tenants' gateway settings** in `config/tenants/<id>/gateway.yaml`, loaded and checked at startup: budgets, `calls_per_minute`, and `routes` that replace default routes by name (same kind, every model priced). A tenant without the file gets 403 `unknown_tenant` before any model call, a cached embedding included.
 - **Budgets** per UTC day and calendar month, summed from the metering table before each call: past `soft_usd`, a warning is logged once per period; at `hard_usd`, 429 `budget_exceeded` until the period ends. The agent then hands the conversation to the team, with "The store's AI budget is used up for now." as the reason. If the spend can't be read, the call goes ahead (logged). Eastwind, per store (assumed): $5 soft and $20 hard a day, $300 hard a month.
@@ -1491,6 +1491,93 @@ Built in two parts, each on its own branch and merged separately:
 - **The soft limit only logs a warning** (once per period), rather than an audit record: the audit log is the api's, and alerts on it come with observability (4.x).
 - **Budgets per UTC day and month,** not each tenant's time zone.
 - **Rate limits are shared with evals' runs** on the same Redis (keyed by tenant); 600 a minute leaves room for both.
+
+### 2.6 Console and access: In progress
+
+**Scope:** DESIGN.md §14.1. In three parts, each on its own branch:
+- **Part A, sign-in and access:** Keycloak's realm, sign-in in the web app, the api's role and store checks, and read-only conversations.
+- **Part B, escalations and live takeover:** the escalation queue, taking over a chat (replies with role `agent`, shown in the widget and added to the ticket), release, and helpdesk webhooks (moved from 1.5).
+- **Part C, approvals and admin basics:** approvals decided in the console; widget theming and store policies edited by admins, in a `policies` table (moved from 2.2).
+
+**Acceptance criteria:**
+- ✅ Role checks enforced per endpoint and tenant (part A, for the endpoints so far; each new endpoint joins the matrix test).
+- Approvals completed from the console (part C).
+
+**Delivered, part A** (`feat/console-auth`):
+- **Keycloak's `solvestar` realm,** imported by `make up` from `infra/compose/keycloak/solvestar-realm.json`:
+  - the `solvestar-console` client (confidential, authorization code with PKCE);
+  - groups `/roles/agent`, `/roles/supervisor`, `/roles/admin` and `/stores/<tenant id>`, put in the access token's `groups` claim, with the audience `solvestar-api`;
+  - four demo users with the password `solvestar`: `olivia` (agent, Outdoor), `hiro` (agent, Home), `sam` (supervisor, Outdoor), `ada` (admin, both).
+- **Sign-in in the web app:**
+  - `/auth/login` and `/auth/callback` sign the user in on the Next.js server;
+  - the tokens are kept in encrypted http-only cookies (`CONSOLE_SESSION_SECRET` in `apps/web/.env.local`; `apps/web/.env.example` says how to make one);
+  - the proxy sends a signed-out user to sign in and refreshes an access token about to expire;
+  - `/auth/logout` signs out of Keycloak too.
+- **The api's checks** (`solvestar_api/console/`):
+  - the access token's signature is checked against Keycloak's published keys, along with its issuer, audience and expiry (401 otherwise);
+  - each endpoint names the role it needs, and a store's endpoints need the user to work in that store (403 otherwise);
+  - a store's endpoints run in its tenant scope.
+  - Settings: `CONSOLE_ISSUER` and `CONSOLE_AUDIENCE`; the defaults are the local realm's.
+  - New dependency: `pyjwt[crypto]`.
+- **Endpoints:** `GET /console/me`, `GET /console/stores/{tenant}/conversations` (latest activity first; `status`, `limit`), and `GET /console/stores/{tenant}/conversations/{id}` (messages with system notes, audit trail, ticket id). Each needs the agent role.
+- **Console pages:**
+  - `/console`: the user, their role and their stores;
+  - `/console/<store>`: conversations, with status filters;
+  - `/console/<store>/conversations/<id>`: the transcript and the audit trail.
+  - Another store's pages are not found, and a user without a role is told so.
+- **Tests** (34 new):
+  - **the api** (27):
+    - invalid tokens are refused (7: expired, forged, wrong audience, wrong issuer, unknown key, HS256, garbage);
+    - the user and their stores, no token, no role;
+    - every console endpoint is listed in the role matrix;
+    - each endpoint against each of five users and both stores (15);
+    - a store lists only its conversations, latest activity first, and filters by status;
+    - a conversation's messages and audit trail, and another store's id is 404;
+    - the issuer's keys are fetched once, and not again within the minute.
+  - **the web** (7, Playwright, against a stand-in identity provider and api):
+    - sign-in and the stores, with tokens unreadable by page scripts;
+    - back to the page asked for;
+    - the list and a conversation;
+    - another store is not found;
+    - no role;
+    - sign-out;
+    - an altered cookie.
+  - Checked by switching the store check off on purpose (6 tests fail) and the audience check (1 fails).
+
+**Results, part A** (2026-11-20; no model calls):
+- `make check` passes: 565 Python tests (27 new), lint, types, and the web checks (19 Playwright tests, 7 new).
+- Live, with a separate Keycloak on another port (the realm file imported), an api on another port with a throwaway database, and the web app on another port:
+  - each demo user signed in through Keycloak's page and saw their role and stores (Ada both, the others one);
+  - each opened their store's list and a conversation;
+  - another store's page was 404, except for Ada.
+  - The cookies were about 2.7 KB and 1.5 KB, under the browser's 4 KB limit.
+  - With 40-second access tokens, the proxy refreshed the token and pages kept working past its expiry. After Keycloak's session was ended from its admin side, the next page went to sign-in.
+  - Signing out ended the Keycloak session: `/console` then showed Keycloak's sign-in page.
+
+**How to test, part A:**
+
+1. Automated checks: `make check` (expect 27 more Python tests and 7 more web tests). Only the new ones: `uv run pytest apps/api/tests/test_console.py -v`, and `cd apps/web && pnpm exec playwright test --project=mocked tests/mocked/console.spec.ts`.
+2. The session secret for the web app (once): `cp apps/web/.env.example apps/web/.env.local`, then `sed -i '' "s/^CONSOLE_SESSION_SECRET=.*/CONSOLE_SESSION_SECRET=$(openssl rand -hex 32)/" apps/web/.env.local`. Restart `make run-web` (it reads it at startup).
+3. Keycloak with the realm: `make up` (it recreates the Keycloak container with the realm import; about 20 seconds). Check: `curl -s localhost:8081/realms/solvestar | head -c 80` shows `{"realm":"solvestar"`.
+4. `make run-api` restarted (it reloads on code changes, but the new settings and dependency need a restart).
+5. Sign in: open http://localhost:3000/console. Keycloak's sign-in page opens; sign in as `olivia` / `solvestar`. Expect "Olivia Park (agent)" in the header and only Eastwind Outdoor under "Your stores".
+6. Conversations: click Eastwind Outdoor. Expect your store's conversations (from your earlier chats), latest first. Try the Escalated filter, then open a conversation: its messages (with "Handed to the support team…" notes for escalated ones), and the audit trail on the right.
+7. Another store: open http://localhost:3000/console/eastwind-home. Expect "404 This page could not be found."
+8. Other users: Sign out (top right). You return to the home page. Open http://localhost:3000/console again: Keycloak asks for a sign-in (not signed in silently). Sign in as `hiro` (Home only), `sam` (supervisor, Outdoor), and `ada` (admin, both stores; http://localhost:3000/console/eastwind-home works for her).
+9. The api's checks directly:
+   ```bash
+   curl -s localhost:8000/console/me; echo
+   curl -s localhost:8000/console/me -H "Authorization: Bearer not-a-token"; echo
+   ```
+   Expect `{"detail":"Sign in to use the console"}`, then `{"detail":"Your sign-in is not valid; sign in again"}`.
+
+**Decisions and deviations, part A:**
+- **Roles and stores both as groups in one `groups` claim** (`/roles/…`, `/stores/…`), rather than a separate tenant claim (DESIGN.md §13 said "tenant claim"). Groups are what every identity provider can put in a token without custom attributes.
+- **Tokens held by the Next.js server** in encrypted cookies, not by browser code, with Node's own AES-GCM: no new web dependency. The ID token has its own cookie, only for signing out, so each cookie stays under 4 KB.
+- **Conversation pages are rendered on the server** with the user's token; the proxy refreshes it first, since pages can read cookies but not set them.
+- **The realm file is in `infra/compose/keycloak`,** next to the compose file that mounts it (the plan said `infra/keycloak`). Keycloak keeps nothing between restarts in dev mode, so changes made in its admin console are lost.
+- **The ticket is shown by its id,** not a link: the simulated helpdesk has no web pages.
+- **Another store's pages are 404 in the web app** (the api answers 403), so they don't say whether a store exists.
 
 ## Phase 3: Email channel
 

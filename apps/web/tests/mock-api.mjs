@@ -1,6 +1,134 @@
-// Stand-in api for the mocked tests: answers GET /chat/widget for the widget page's
-// server-side check (proxy.ts). The browser's api calls are intercepted in each test.
+// Stand-in api for the mocked tests:
+// - GET /chat/widget for the widget page's server-side check (proxy.ts). The browser's
+//   chat calls are intercepted in each test.
+// - /oidc/*: an identity provider for the console's sign-in, whose sign-in page asks only
+//   for a user name, and /console/*: the api's console endpoints, for the users below.
+//   These are called by the Next.js server, so they can't be intercepted in the browser.
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+
+const BASE = "http://localhost:3199";
+const ISSUER = `${BASE}/oidc`;
+const CLIENT = `Basic ${Buffer.from("solvestar-console:solvestar-console-local-secret").toString("base64")}`;
+const OUTDOOR = { id: "eastwind-outdoor", name: "Eastwind Outdoor" };
+const HOME = { id: "eastwind-home", name: "Eastwind Home" };
+const USERS = {
+  olivia: { username: "olivia", name: "Olivia Park", role: "agent", stores: [OUTDOOR] },
+  ada: { username: "ada", name: "Ada Okafor", role: "admin", stores: [HOME, OUTDOOR] },
+  nobody: { username: "nobody", name: "No Role", role: null, stores: [OUTDOOR] },
+};
+const CONVERSATION = {
+  id: "0b1c2d3e-0000-4000-8000-000000000001",
+  channel: "chat",
+  status: "escalated",
+  intent: "order_status",
+  assigned_to: null,
+  ticket: "5001",
+  started_at: "2026-11-20T09:00:00Z",
+  resolved_at: null,
+  closed_at: null,
+  messages: [
+    { role: "customer", text: "Where is my tent order?", at: "2026-11-20T09:00:00Z" },
+    { role: "assistant", text: "Let me check that for you.", at: "2026-11-20T09:00:05Z" },
+    { role: "system", text: "Handed to the support team: asked for a person", at: "2026-11-20T09:01:00Z" },
+  ],
+  audit: [
+    {
+      at: "2026-11-20T09:01:00Z",
+      actor: "system",
+      event: "conversation.escalated",
+      details: { reason: "asked for a person" },
+    },
+  ],
+};
+const codes = new Map(); // code -> { user, challenge, redirectUri }
+
+function json(response, status, body) {
+  response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
+}
+
+async function form(request) {
+  let body = "";
+  for await (const chunk of request) body += chunk;
+  return new URLSearchParams(body);
+}
+
+async function oidc(request, response, url) {
+  const path = url.pathname.slice("/oidc".length);
+  if (path === "/.well-known/openid-configuration") {
+    return json(response, 200, {
+      issuer: ISSUER,
+      authorization_endpoint: `${ISSUER}/auth`,
+      token_endpoint: `${ISSUER}/token`,
+      end_session_endpoint: `${ISSUER}/logout`,
+    });
+  }
+  if (path === "/auth") {
+    const q = url.searchParams;
+    response.writeHead(200, { "Content-Type": "text/html" }).end(
+      `<form method="post" action="/oidc/login">
+         <label>User name <input id="username" name="username"></label>
+         <input type="hidden" name="state" value="${q.get("state")}">
+         <input type="hidden" name="challenge" value="${q.get("code_challenge")}">
+         <input type="hidden" name="redirect_uri" value="${q.get("redirect_uri")}">
+         <button id="kc-login">Sign in</button>
+       </form>`,
+    );
+    return;
+  }
+  if (path === "/login") {
+    const f = await form(request);
+    const code = crypto.randomUUID();
+    codes.set(code, { user: f.get("username"), challenge: f.get("challenge"), redirectUri: f.get("redirect_uri") });
+    const back = new URL(f.get("redirect_uri"));
+    back.search = new URLSearchParams({ code, state: f.get("state") }).toString();
+    response.writeHead(302, { Location: back.href }).end();
+    return;
+  }
+  if (path === "/token") {
+    const f = await form(request);
+    if (request.headers.authorization !== CLIENT) return json(response, 401, { error: "invalid_client" });
+    let user;
+    if (f.get("grant_type") === "authorization_code") {
+      const login = codes.get(f.get("code"));
+      codes.delete(f.get("code"));
+      const challenge = createHash("sha256").update(f.get("code_verifier") ?? "").digest("base64url");
+      if (!login || login.challenge !== challenge || login.redirectUri !== f.get("redirect_uri")) {
+        return json(response, 400, { error: "invalid_grant" });
+      }
+      user = login.user;
+    } else {
+      user = (f.get("refresh_token") ?? "").replace(/^refresh-/, "");
+    }
+    return json(response, 200, {
+      access_token: `token-${user}`,
+      refresh_token: `refresh-${user}`,
+      id_token: `id-${user}`,
+      expires_in: 300,
+    });
+  }
+  if (path === "/logout") {
+    response.writeHead(302, { Location: url.searchParams.get("post_logout_redirect_uri") }).end();
+    return;
+  }
+  response.writeHead(404).end();
+}
+
+function console_(request, response, url) {
+  const user = USERS[(request.headers.authorization ?? "").replace(/^Bearer token-/, "")];
+  if (!user) return json(response, 401, { detail: "Sign in to use the console" });
+  if (!user.role) return json(response, 403, { detail: "This needs the agent role" });
+  if (url.pathname === "/console/me") return json(response, 200, user);
+  const [, , , store, , id] = url.pathname.split("/");
+  if (!user.stores.some((s) => s.id === store)) return json(response, 403, { detail: "Not your store" });
+  if (id === CONVERSATION.id && store === OUTDOOR.id) return json(response, 200, CONVERSATION);
+  if (id) return json(response, 404, { detail: "Unknown conversation" });
+  const status = url.searchParams.get("status");
+  const rows = store === OUTDOOR.id && (!status || status === "escalated")
+    ? [{ ...CONVERSATION, last_activity_at: "2026-11-20T09:01:00Z", last_message: CONVERSATION.messages[2] }]
+    : [];
+  return json(response, 200, { conversations: rows });
+}
 
 // A key starting with wk_flaky fails its first lookup, as if the api were briefly down.
 const failedOnce = new Set();
@@ -8,7 +136,11 @@ const failedOnce = new Set();
 createServer((request, response) => {
   const url = new URL(request.url, "http://localhost");
   const key = request.headers["x-widget-key"] ?? "";
-  if (url.pathname === "/healthz") {
+  if (url.pathname.startsWith("/oidc/")) {
+    oidc(request, response, url);
+  } else if (url.pathname.startsWith("/console/")) {
+    console_(request, response, url);
+  } else if (url.pathname === "/healthz") {
     response.writeHead(200).end("ok");
   } else if (key.startsWith("wk_flaky") && !failedOnce.has(key)) {
     failedOnce.add(key);

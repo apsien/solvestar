@@ -674,7 +674,7 @@ Migrations via Alembic; schema changes are backward compatible across one releas
 Tenant-ready, not full multi-tenant SaaS (ADR-007):
 
 - `tenant_id` on all tenant-owned rows; a repository layer requires a tenant context for every query.
-- Tenant resolved from: widget key (chat), recipient address (email), user's tenant claim (console).
+- Tenant resolved from: widget key (chat), recipient address (email), the user's store groups in their sign-in token (console, §14.1).
 - Tenant configuration in versioned files (`config/tenants/<tenant>/`): brand voice, enabled intents and tools, policies, routes, budgets, retention, verification rules. Loaded at startup and on change.
 - Chat widget per tenant (`chat:` in `tenant.yaml`): a public widget key, and the sites allowed to embed the widget, which the web app sends as the widget page's `Content-Security-Policy: frame-ancestors`.
 - **Cross-tenant isolation tests** run in CI (every API and retrieval path, seeded with two tenants).
@@ -695,6 +695,13 @@ Tenant-ready, not full multi-tenant SaaS (ADR-007):
 ### 14.1 Console users (agents, supervisors, admins)
 - OIDC login: Keycloak (local), Cognito (demo), customer IdP (production).
 - Roles via IdP groups → `agent`, `supervisor`, `admin`. Authorization checked in `api` per endpoint and per tenant.
+
+**As built (2.6 part A):**
+- **Sign-in** (`apps/web`): the Next.js server signs the user in with the authorization code flow and PKCE, as a confidential client (`/auth/login`, `/auth/callback`). The tokens are kept in encrypted, http-only cookies (AES-256-GCM, key from `CONSOLE_SESSION_SECRET`), so browser code never holds one. Before each console page, the proxy refreshes an access token within 30 seconds of expiring, or sends the user to sign in. Signing out (`/auth/logout`) ends the identity provider's session too.
+- **Groups in the token:** one `groups` claim with full paths: `/roles/agent`, `/roles/supervisor` or `/roles/admin` for the role (the highest counts; each includes the ones before it), and `/stores/<tenant id>` for each store the user works in. A user with no role group can't use the console.
+- **Checks in the api** (`console/auth.py`, `console/routes.py`): the access token's signature is checked against the issuer's published keys (fetched again when a token names a new key, at most once a minute), along with its issuer, audience (`solvestar-api`) and expiry. No token, or an invalid one: 401. Each endpoint names its role, and a store's endpoints need the user to work in that store: otherwise 403. A store's endpoints then run in its tenant scope (§13), so another store's conversation is 404.
+- **Endpoints so far:** `GET /console/me`; a store's conversations, latest activity first, with an optional status; and one conversation with its messages (system notes included), audit trail and ticket id. All need the agent role.
+- **Locally:** Keycloak's `solvestar` realm is imported at startup (`infra/compose/keycloak/solvestar-realm.json`): the console client, the groups, and four demo users. Access tokens last 5 minutes and sessions 8 hours idle (10 at most).
 
 ### 14.2 End customers (step-up verification)
 

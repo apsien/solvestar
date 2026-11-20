@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -102,7 +102,7 @@ erDiagram
         uuid conversation_id FK
         string tenant_id FK
         string role
-        string body "PII-masked"
+        string body "emails, phones as placeholders"
         bytea pii_tokens "encrypted, nullable"
         timestamptz created_at
         string trace_id
@@ -134,7 +134,7 @@ erDiagram
         string tenant_id FK
         string tool
         string order_id
-        jsonb args
+        bytea args "encrypted JSON"
         string idempotency_key UK
         string status
         string mode "live, dry_run"
@@ -169,7 +169,7 @@ erDiagram
         string tenant_id FK
         int seq
         string role "user, assistant"
-        jsonb content "content blocks, as sent"
+        bytea content "encrypted JSON: content blocks, as sent"
         timestamptz created_at
     }
     ai_decisions {
@@ -294,8 +294,8 @@ Every message in a conversation, from any party.
 | `conversation_id` | uuid, FK, indexed | |
 | `tenant_id` | text, FK, indexed | |
 | `role` | text | Who wrote it: `customer`, `assistant` (AI), `agent` (a person on the support team who took over the chat in the console, from item 2.6), `system` (notices such as a handoff) ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)) |
-| `body` | text | Message text. Prohibited data (card numbers, ID numbers, passwords) is removed before it's stored (item 2.7 part A), e.g. `Please charge [REDACTED_CARD]`; personal data is masked from part B |
-| `pii_tokens` | bytea, nullable | Encrypted map from placeholders to original values, so authorized users can see the original |
+| `body` | text | Message text. Prohibited data (card numbers, ID numbers, passwords) is removed before it's stored (item 2.7 part A), e.g. `Please charge [REDACTED_CARD]`. Emails and phone numbers are numbered placeholders (part B), e.g. `My email is [EMAIL_1]` |
+| `pii_tokens` | bytea, nullable | The placeholders' values, `{"[EMAIL_1]": "…"}`, encrypted with `PII_ENCRYPTION_KEY`; null when there are none. Messages are always read with the values put back (the widget, the console, tickets, the model) |
 | `created_at` | timestamptz | |
 | `trace_id` | text, nullable | Links to the distributed trace for the turn (Phase 4) |
 
@@ -342,7 +342,7 @@ One row per change the agent asked the tenant's systems to make (item 2.3, DESIG
 | `tenant_id` | text, FK, indexed | |
 | `tool` | text | `cancel_order`, `update_shipping_address`, `create_return`, `issue_refund` |
 | `order_id` | text | |
-| `args` | jsonb | The canonical arguments the key is computed from. Stored unmasked (a new address included) until PII masking (2.7) |
+| `args` | bytea | The canonical arguments the key is computed from, as JSON encrypted with `PII_ENCRYPTION_KEY` (item 2.7), since they can hold a new address |
 | `idempotency_key` | text, unique | `solvestar-` and the SHA-256 of the conversation id, tool, and canonical arguments; sent to the system as its `Idempotency-Key` |
 | `status` | text | `denied` (by policy), `pending_approval` and `handed_over` (to the support team: approval needed, or `dry_run`), `succeeded`, `rejected` (the system refused), `failed` (no answer after retries; it may or may not have happened) |
 | `mode` | text | The tenant's mode when it ran: `live` or `dry_run` |
@@ -391,7 +391,7 @@ Versions of a tenant's policy saved by its admins in the console (item 2.6, DESI
 
 Audit events: `policy.updated` (subject `policy`), and `widget.theme_updated` (subject `widget`) for the widget's look on `tenants`.
 
-Removing prohibited data from a customer's message is audited as `pii.removed` on the conversation, with the kinds removed (`card`, `id`, `password`), never the values (item 2.7).
+Removing prohibited data from a customer's message is audited as `pii.removed` on the conversation, with the kinds removed (`card`, `id`, `password`), never the values (item 2.7). In a conversation's audit details (a handoff's reason and summary, an error), emails and phone numbers are masked for good, as `[EMAIL]` and `[PHONE]`.
 
 #### `agent_messages`
 The resolution model's transcript (item 1.5): one row per model turn, as the Messages API `messages` list. `messages` holds what the customer saw; this holds what the model saw, including tool calls, tool results, and thinking blocks.
@@ -403,12 +403,14 @@ The resolution model's transcript (item 1.5): one row per model turn, as the Mes
 | `tenant_id` | text, FK, indexed | |
 | `seq` | integer | Order within the conversation, from 1 |
 | `role` | text | `user` (customer text or tool results) or `assistant` (the model's reply) |
-| `content` | jsonb | Content blocks exactly as sent or received, e.g. `[{"type": "tool_use", "id": "toolu_…", "name": "search_knowledge_base", "input": {"query": "return window for used tents"}}]` |
+| `content` | bytea | Content blocks exactly as sent or received, as JSON encrypted with `PII_ENCRYPTION_KEY` (item 2.7), e.g. `[{"type": "tool_use", "id": "toolu_…", "name": "search_knowledge_base", "input": {"query": "return window for used tents"}}]` |
 | `created_at` | timestamptz | |
 
 Constraint: `uq_agent_messages_conversation_id_seq`.
 
-Rows are only appended, never edited: thinking blocks carry a signature that is valid only in the unchanged conversation that produced them, and an edited history also loses the prompt cache. A reply that stopped unfinished (refusal, `max_tokens`) is not stored, and every tool use is followed by its result, so the transcript can always be sent back to the model. Stored unmasked until PII masking (item 2.7).
+Rows are only appended, never edited: thinking blocks carry a signature that is valid only in the unchanged conversation that produced them, and an edited history also loses the prompt cache. A reply that stopped unfinished (refusal, `max_tokens`) is not stored, and every tool use is followed by its result, so the transcript can always be sent back to the model. Encrypted as a whole rather than masked: placeholders would change what's sent back.
+
+Rows written before item 2.7 part B (in `agent_messages.content` and `actions.args`) stay plain JSON, and are read as they are; the migration couldn't encrypt them, having no key.
 
 #### `ai_decisions`
 One row per model call made for a conversation: the evidence for what the AI did, why, and what it cost.
@@ -580,7 +582,7 @@ A search that found nothing relevant, for the content-gaps report.
 
 | Column | Type | Notes |
 |---|---|---|
-| `query` | text | As the customer asked it. PII masking arrives with item 2.7 |
+| `query` | text | The model's search, with emails and phone numbers masked as `[EMAIL]` and `[PHONE]` (item 2.7) |
 | `kb_version_id` | uuid, FK, nullable, `SET NULL` on delete | Version searched |
 | `best_score` | float, nullable | Highest reranker score among the candidates, to tell "nothing close" from "nearly" |
 | `conversation_id` | uuid, nullable | No foreign key, as for `metering` |
@@ -789,5 +791,5 @@ Each tenant is configured with its adapter and store (`config/tenants/eastwind-o
 | Timestamps | `timestamptz`, stored in UTC, defaulting to `now()` |
 | Money | `numeric` in SolveStar (`cost_usd`); `Decimal` with currency in domain models; integer cents in Eastwind's system |
 | Naming | Constraint and index names follow a fixed convention (`pk_`, `fk_`, `uq_`, `ix_`), so migrations are reproducible |
-| Personal data | Not copied from customer systems; message text is masked and original values are held encrypted (item 2.7, ADR-015) |
+| Personal data | Not copied from customer systems; in message text, emails and phone numbers are placeholders with the values encrypted, and the model's transcript and action arguments are encrypted (item 2.7, ADR-015) |
 | Migrations | Alembic, `apps/api/migrations/`; every migration upgrades and downgrades (tested); changes are backward compatible across one release: expand → migrate → contract (DESIGN.md §18) |

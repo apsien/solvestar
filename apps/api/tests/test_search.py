@@ -127,6 +127,14 @@ async def test_nothing_relevant_is_a_logged_content_gap(engine: AsyncEngine) -> 
     assert await _gaps(engine) == ["Do you sell gift vouchers?"]
 
 
+async def test_a_gap_is_logged_without_emails_or_phone_numbers(engine: AsyncEngine) -> None:
+    await _retriever(engine).search(
+        "eastwind-outdoor", "gift vouchers for jane.doe@example.com, call 415-555-0132"
+    )
+
+    assert await _gaps(engine) == ["gift vouchers for [EMAIL], call [PHONE]"]
+
+
 async def test_gaps_are_not_logged_when_asked(engine: AsyncEngine) -> None:
     await _retriever(engine).search("eastwind-outdoor", "Do you sell gift vouchers?", log_gap=False)
 

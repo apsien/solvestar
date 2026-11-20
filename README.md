@@ -21,6 +21,7 @@ AI customer support platform: resolves routine support requests end to end, take
 
 ```bash
 cp .env.example .env      # then fill in the API keys, and set GATEWAY_API_KEY (openssl rand -hex 32)
+                          # and PII_ENCRYPTION_KEY (.env.example says how to make one)
 cp apps/web/.env.example apps/web/.env.local   # then set CONSOLE_SESSION_SECRET (openssl rand -hex 32)
 make install              # create the Python environment, install the web app and its test browser
 make up                   # start local infrastructure
@@ -119,7 +120,7 @@ libs/
   domain/         domain models and ports (interfaces to customer systems)
   adapters/       adapters implementing the ports (Eastwind)
   db/             SolveStar database models, shared by the services
-  pii/            PII protection: card numbers, ID numbers, and passwords removed from text and logs
+  pii/            PII protection: prohibited data removed, emails and phone numbers masked or encrypted
   policy/         policy engine: tenant rules deciding whether an agent action may run
 config/
   tenants/        per-tenant configuration and policies

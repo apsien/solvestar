@@ -143,7 +143,7 @@ sequenceDiagram
 
 Notes:
 - A reconnecting widget keeps its reference, so it continues the same conversation, and reloads it from `GET /chat/conversations/<ref>/messages`. Duplicate sends are handled by the client message id (open point 6); a message sent while a reply is still streaming gets `409`.
-- As built in 1.6 part A: rate limits per IP and per conversation; in 2.5, per store too (`chat.messages_per_minute`), with the per-IP limits counted per store. In 2.7 part A, card numbers, ID numbers, and passwords are removed at the start of the agent's turn, so for every channel, and the customer gets a fixed notice (DESIGN.md §15); personal data is masked in part B.
+- As built in 1.6 part A: rate limits per IP and per conversation; in 2.5, per store too (`chat.messages_per_minute`), with the per-IP limits counted per store. In 2.7 part A, card numbers, ID numbers, and passwords are removed at the start of the agent's turn, so for every channel, and the customer gets a fixed notice (DESIGN.md §15). In part B, emails and phone numbers are stored as placeholders with the values encrypted, and restored when read.
 - Phase 1 uses a fixed rollout stage (`production`); per-intent stages arrive in 5.1.
 
 ### F2. Question answered from the help center
@@ -538,7 +538,7 @@ Stages after shadow (DESIGN.md §10): **assist** (AI drafts, human approves befo
 | Message received or sent | `messages` (masked) |
 | Every model call | `ai_decisions` (step, route, model, prompt version, tokens, cost, latency); `metering` from 1.3 |
 | Verification attempt | `audit_events`; `verifications` from 2.1 |
-| Tool call and its result | `agent_messages` (the model transcript); the model only ever sees messages with prohibited data removed (2.7); results stored unencrypted until 2.7 part B |
+| Tool call and its result | `agent_messages` (the model transcript, encrypted, 2.7 part B); the model only ever sees messages with prohibited data removed (2.7 part A) |
 | Action attempt (any outcome) | `actions` and `audit_events` (Phase 2) |
 | Escalation, resolution | `conversations` (status, ticket id), `audit_events`, helpdesk ticket |
 | Shadow decisions | `shadow_messages`, `shadow_actions` (Phase 5) |

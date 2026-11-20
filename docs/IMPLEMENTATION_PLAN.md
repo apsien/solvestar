@@ -1718,16 +1718,16 @@ Built in two parts, each on its own branch and merged separately:
 - **The approval list shows pending approvals only;** decided ones are in each conversation's audit trail.
 - **Approval decisions from the api** go through the same `decide` signal; the CLI (`make approve`, `make reject`) stays for the terminal.
 
-### 2.7 PII protection: In progress
+### 2.7 PII protection: Done
 
 **Scope:** DESIGN.md §15, ADR-015. In two parts:
 - **Part A, prohibited data:** card numbers, government ID numbers, and passwords removed before anything stores them, sends them to a model, or logs them; the customer told.
 - **Part B, personal data:** emails and phone numbers masked where they aren't needed (logs, content gaps, audit details), and messages, the model's transcript, and action arguments encrypted at rest.
 
 **Acceptance criteria:**
-- ✅ A test set of PII never reaches storage, logs, or model calls in the prohibited classes (part A).
+- ✅ A test set of PII never reaches storage, logs, or model calls in the prohibited classes (part A). Part B adds emails and phone numbers: in no table as written, and in no log line.
 
-**Delivered, part A** (`feat/pii-prohibited`):
+**Delivered, part A** (`feat/pii-prohibited`, merged 2026-11-20, `355d82f`):
 - **`libs/pii`** (new): `redact(text)` finds prohibited data with rules and replaces it:
   - card numbers (13 to 19 digits in groups, Luhn-checked; an expiry or code after one doesn't hide it) and security codes (after "CVV" and the like, or right after a card number): `[REDACTED_CARD]`;
   - US Social Security numbers, passport and driver's license numbers: `[REDACTED_ID]`;
@@ -1770,6 +1770,52 @@ Built in two parts, each on its own branch and merged separately:
 - **The customer's own message** shows as typed in the widget until the page is reloaded; the notice tells them it was removed.
 - **Passwords** are recognized only after the word "password" (or "pw", "passcode") and "is" or ":", so "my password is wrong" stays; a password typed alone isn't recognizable.
 - **The notice is a fixed message,** not model output; the model sees the placeholders and answers as usual.
+
+**Delivered, part B** (`feat/pii-personal`):
+- **`solvestar_pii.personal`**: emails, and phone numbers (US formats, `(415) 555-0132`, `415.555.0132`, `+1 415 555 0132`, 10 digits alone; international ones from the `+`), found with rules. Order and tracking numbers, one-time codes, prices, and dates stay.
+- **Masked for good** as `[EMAIL]` and `[PHONE]`: log lines and tracebacks in every service (with the prohibited data), content gaps, and a conversation's audit details (a handoff's reason and summary, errors).
+- **Encrypted at rest** (`solvestar_pii.crypto`, Fernet, key `PII_ENCRYPTION_KEY`; migration `0011`):
+  - messages: the body has numbered placeholders (`My email is [EMAIL_1]`), with their values in `pii_tokens`, encrypted;
+  - the model's transcript (`agent_messages.content`) and action arguments (`actions.args`), encrypted whole, as a column type (`EncryptedJSON`), so every reader gets them as they were.
+- **Restored** wherever needed: the widget's history, the console (conversation and list previews), helpdesk tickets, the model (it gets the personal data its task needs), and the evals' records.
+- **The key:** the api, the worker, and `make chat` don't start without it; evals and tests make their own. `.env.example` says how to make one.
+- **Tests** (76 new):
+  - **the library** (67): the test set grows by 20 emails and phone numbers and 19 near misses, each masked, tokenized and restored, or left as it is; the same value gets the same placeholder; encryption: values come back only with the same key, a changed value is refused, no key or a bad key is refused; logs: emails and phone numbers masked.
+  - **the api** (9): every email and phone number through a conversation (answered with the value repeated, handed to the team, written to again), then in no table as written and no log line, but in the model calls and the ticket, and the history as written; audit details masked; action arguments and the transcript encrypted in the database and read back as they were; the widget's history and the console show messages as written; a content gap masked; rows from before the migration read as they were, and a downgrade keeps them; the api doesn't start without a key.
+  - **Part A's acceptance test** searched each row as SQLAlchemy prints it, which shortens long values, and encrypted columns only as hex: it now searches full rows and reads byte columns as text. It still passes.
+  - Checked by switching off, on purpose, the placeholders in messages (2 tests fail), the encryption (2 fail), the masking in logs (2 fail), in audit details (1 fails) and in content gaps (1 fails), and the restoring in the console (1 fails).
+
+**Results, part B** (2026-11-20; $0.36):
+- `make check` passes: 793 Python tests (76 new), lint, types, and the web checks (28 Playwright tests).
+- Evals, CI subset: adversarial 11/11, triage 192/192, golden 15/16 (correctness 4.69, groundedness 4.69, tone 4.19; 1 flaky: "outdoor return window"), so the gate failed once. The failure, "outdoor refund that needs approval": the model said it was sending a code without calling the tool (it said so itself a turn later). It then passed 3 of 3 runs, each scoring 5 for correctness and groundedness.
+- In some full test runs, the worker's workflow tests print 24 warnings from Temporal's sandbox about modules imported after the workflow loaded (`cryptography`, now imported with the models, and OpenTelemetry's); it depends on the order the tests run in, and the tests pass.
+
+**How to test, part B:**
+
+1. Automated checks: `make check` (expect 76 more Python tests; the web tests are unchanged). Only the new ones: `uv run pytest libs/pii apps/api/tests/test_pii.py -v`.
+2. The key: make one with `uv run python -c "from solvestar_pii.crypto import generate_key; print(generate_key())"`, and add it to `.env` as `PII_ENCRYPTION_KEY=<the key>`, replacing `<the key>` with the printed value. Keep it: data encrypted with it can't be read with another.
+3. `make migrate` ("Database migrated from version 0010 to 0011."). Restart `make run-api`, `make run-worker`, and `make run-gateway`. Without the key, `make run-api` stops with "PII_ENCRYPTION_KEY is not set: add it to .env (.env.example says how to make one)".
+4. In the terminal (costs about a cent): `make chat`, then `Can you email me at jane.doe@example.com or call 415-555-0132 about tent sizes?` The reply is as usual.
+5. What was stored: replace `<conversation>` with the `cli-…` id `make chat` printed when it started:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d solvestar -c "select role, body, pii_tokens is not null as has_values from messages m join conversations c on c.id = m.conversation_id where c.external_ref = '<conversation>' order by m.created_at"
+   ```
+   Expect the customer's message as `Can you email me at [EMAIL_1] or call [PHONE_1] about tent sizes?` with `has_values` `t`. The model's transcript is encrypted:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d solvestar -c "select seq, left(convert_from(content, 'UTF8'), 12) as starts from agent_messages m join conversations c on c.id = m.conversation_id where c.external_ref = '<conversation>' order by seq"
+   ```
+   Expect each row to start with `gAAAAA` (encrypted), not `[{"type"`.
+6. Shown as written: sign in to http://localhost:3000/console as `olivia`, open Eastwind Outdoor → All conversations, and open the conversation from step 4 (the latest): the message shows `jane.doe@example.com` and `415-555-0132`. Conversations from before the migration open as before.
+7. In the browser: open http://localhost:3000/demo/outdoor, open the chat, and type `My email is sam.lee@example.net`. Reload the page: the message still reads `My email is sam.lee@example.net`.
+
+**Decisions and deviations, part B:**
+- **Encrypted with a column type** (`EncryptedJSON`), so every reader of the transcript and action arguments gets them back without changes; messages are tokenized and restored in the store, the console, and the evals' records.
+- **The model gets the personal data its task needs,** rather than placeholders (ADR-015 updated).
+- **The transcript and action arguments are encrypted whole,** not tokenized: the transcript must be sent back exactly as it was.
+- **Audit details are masked for good:** a ticket created later (when the helpdesk was down at the handoff) has `[EMAIL]` in its summary, but the conversation in it has the values.
+- **Phone numbers:** digits alone only at 10 (or 11 starting with 1), so 12-digit tracking numbers stay; international numbers only from the `+`. Names and street addresses in free text aren't detected.
+- **One key per deployment,** in `.env` locally (Secrets Manager in AWS, 4.4); changing it isn't built (rows encrypted with the old key would need re-encrypting).
+- **No backfill:** rows from before stay as they were, and are read as they are; the migration converts the two columns to bytes with their JSON unchanged.
 
 ## Phase 3: Email channel
 

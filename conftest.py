@@ -11,9 +11,17 @@ import pytest
 from sqlalchemy import create_engine, make_url, text
 from sqlalchemy.exc import OperationalError
 
+from solvestar_pii import crypto
+
 ADMIN_URL = os.environ.get(
     "TEST_POSTGRES_URL", "postgresql+psycopg://solvestar:solvestar@localhost:5432/postgres"
 )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def pii_key() -> None:
+    """Personal data in test databases is encrypted with a key made for the run."""
+    crypto.use_key(crypto.generate_key())
 
 
 @pytest.fixture(scope="session")

@@ -114,7 +114,7 @@ async def _history(store: AgentStore, tenant_id: str, ref: str) -> list[tuple[st
 
 
 def main() -> None:
-    logs.install()  # no card numbers, ID numbers, or passwords in the logs (DESIGN.md §15)
+    logs.install()  # prohibited data removed, emails and phones masked (DESIGN.md §15)
     parser = argparse.ArgumentParser(prog="python -m solvestar_api.agent")
     parser.add_argument("--tenant", default="eastwind-outdoor")
     parser.add_argument("--conversation", default=f"cli-{uuid.uuid4().hex[:8]}")

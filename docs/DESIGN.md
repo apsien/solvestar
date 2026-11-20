@@ -766,6 +766,16 @@ Email channel: sender must match the account email and pass SPF/DKIM checks for 
 - **The customer is told:** a fixed message, before the reply and stored with the conversation: "For your security, I removed a card number from your message. Please don't share card numbers, passwords, or ID numbers in this chat." The chat endpoint sends it as a `notice` event; the widget shows it as its own message. The model gets the message with the placeholders.
 - **Logs:** the api, worker, gateway, and `make chat` create every log record with prohibited data removed from its message and traceback (`solvestar_pii.logs`), whatever logger or handler it goes to.
 - **Tested** with a test set of 42 prohibited examples and 26 near misses (`libs/pii/tests/corpus.yaml`): each example goes through a conversation (answered, handed to the team, written to again), after which it's in no table, model call, ticket, or log line.
+
+**As built (2.7 part B): personal data.**
+- **Detection** (`solvestar_pii.personal`), rules again: email addresses; US phone numbers in the usual formats (`(415) 555-0132`, `415.555.0132`, `+1 415 555 0132`, or 10 digits alone) and international ones from the `+`. Order and tracking numbers, one-time codes, prices, and dates stay.
+- **Masked for good** as `[EMAIL]` and `[PHONE]` where nobody needs them back: log lines and tracebacks (with the prohibited data), content gaps (the search that found nothing), and a conversation's audit details (a handoff's reason and summary, errors). Order numbers stay in logs: they're needed for debugging and identify no one on their own.
+- **Encrypted at rest** (`solvestar_pii.crypto`: Fernet, AES with an HMAC check, key `PII_ENCRYPTION_KEY`; the api, worker, and `make chat` don't start without it):
+  - messages: the body has numbered placeholders (`My email is [EMAIL_1]`), and their values are in `pii_tokens`, encrypted;
+  - the model's transcript (`agent_messages.content`) and action arguments (`actions.args`, which can hold a new address), encrypted whole: the transcript must be sent back to the model exactly as it was.
+- **Restored** wherever the data is needed: the widget's history, the console, helpdesk tickets, and the model, which gets the personal data its task needs (the email it verifies with, a new address). Masking it for the model would mean restoring placeholders in its tool calls and in replies as they stream.
+- **Rows from before** part B are not encrypted (a migration has no key), and are read as they are.
+- **Tested** with 20 emails and phone numbers and 19 near misses in the test set: each goes through a conversation (answered with the value repeated, handed to the team, written to again), after which it's in no table as written (encrypted columns read as text included) and no log line, but the model got it, the ticket has it, and the history reads as written.
 - Eval datasets built from real tickets are anonymized at creation.
 - Retention per tenant (default: messages 180 days, then anonymized); deletion requests via `DataDeletionWorkflow`.
 

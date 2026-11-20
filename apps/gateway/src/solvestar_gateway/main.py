@@ -112,7 +112,7 @@ def create_app(
     """Pass `executor` (and optionally `embedding_cache`) to use ready-made ones (tests);
     otherwise they are built at startup. Calls need `settings.gateway_api_key` when it's
     set; without one, only a ready-made executor starts (tests)."""
-    logs.install()  # no card numbers, ID numbers, or passwords in the logs (DESIGN.md §15)
+    logs.install()  # prohibited data removed, emails and phones masked (DESIGN.md §15)
     settings = settings or Settings()
     api_key = settings.gateway_api_key
 

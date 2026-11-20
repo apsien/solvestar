@@ -45,6 +45,7 @@ from solvestar_api.tenants.sync import sync_tenants
 from solvestar_db.models import Approval
 from solvestar_gateway.main import create_app as create_gateway_app
 from solvestar_gateway.settings import Settings as GatewaySettings
+from solvestar_pii import crypto
 
 ALEMBIC_INI = Path("apps/api/alembic.ini")
 SOLVESTAR_DB = "solvestar_eval"
@@ -86,6 +87,7 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
     with TemporaryDirectory() as tmp:
         # A key for this run's own gateway, so evals don't need the one in .env.
         key = secrets.token_hex(32)
+        crypto.use_key(crypto.generate_key())  # and for its own database's personal data
         gateway_settings = GatewaySettings(
             database_url=solvestar_url, gateway_api_key=SecretStr(key)
         )

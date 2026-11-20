@@ -4,6 +4,7 @@ Status-like columns are plain strings validated in application code, so adding a
 does not need a migration.
 """
 
+import json
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -21,12 +22,16 @@ from sqlalchemy import (
     MetaData,
     Numeric,
     String,
+    TypeDecorator,
     UniqueConstraint,
     func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from solvestar_pii import crypto
 
 # Must match the dimensions of the gateway's embed route (config/gateway/routes.yaml).
 EMBEDDING_DIMENSIONS = 1024
@@ -54,6 +59,24 @@ def _tenant_fk() -> Mapped[str]:
 
 def _created_at() -> Mapped[datetime]:
     return mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class EncryptedJSON(TypeDecorator[Any]):
+    """JSON stored encrypted with the PII key (solvestar_pii.crypto, DESIGN.md §15). Values
+    written before item 2.7 part B are plain JSON, and are read as they are."""
+
+    impl = LargeBinary
+    cache_ok = True
+
+    def process_bind_param(self, value: Any, dialect: Dialect) -> bytes | None:
+        return None if value is None else crypto.encrypt_json(value)
+
+    def process_result_value(self, value: bytes | None, dialect: Dialect) -> Any:
+        if value is None:
+            return None
+        if value[:1] in (b"[", b"{"):  # plain JSON, from before encryption
+            return json.loads(value)
+        return crypto.decrypt_json(value)
 
 
 class Tenant(Base):
@@ -141,8 +164,10 @@ class Message(Base):
     conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
     tenant_id: Mapped[str] = _tenant_fk()
     role: Mapped[str]
-    body: Mapped[str]  # prohibited data removed (DESIGN.md §15); personal data from 2.7 part B
-    pii_tokens: Mapped[bytes | None] = mapped_column(LargeBinary)  # encrypted placeholder map
+    # Prohibited data removed, and emails and phone numbers as placeholders ([EMAIL_1]) whose
+    # values are in pii_tokens, encrypted (DESIGN.md §15). Read with the values restored.
+    body: Mapped[str]
+    pii_tokens: Mapped[dict[str, str] | None] = mapped_column(EncryptedJSON)
     created_at: Mapped[datetime] = _created_at()
     trace_id: Mapped[str | None]
 
@@ -198,7 +223,7 @@ class Verification(Base):
 class Action(Base):
     """A change to the tenant's systems the agent asked for, one row per idempotency key
     (DESIGN.md §9): the latest attempt's policy decision, mode, and outcome. Every attempt
-    also writes an audit event. Arguments are stored as given until PII masking (2.7).
+    also writes an audit event. Arguments are encrypted, since they can hold an address.
     """
 
     __tablename__ = "actions"
@@ -208,7 +233,7 @@ class Action(Base):
     conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
     tool: Mapped[str]
     order_id: Mapped[str]
-    args: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    args: Mapped[dict[str, Any]] = mapped_column(EncryptedJSON)
     idempotency_key: Mapped[str] = mapped_column(unique=True)
     # succeeded, denied, pending_approval, rejected (by the system), failed (no answer, so
     # the outcome is unknown), handed_over (dry run)
@@ -260,6 +285,7 @@ class AgentMessage(Base):
     thinking with signatures) and only ever appended: the model checks that earlier turns
     are unchanged when thinking blocks are replayed, and an edited history also loses the
     prompt cache. `messages` holds what the customer saw; this holds what the model saw.
+    Encrypted as a whole (DESIGN.md §15): placeholders would change what's replayed.
     """
 
     __tablename__ = "agent_messages"
@@ -270,7 +296,7 @@ class AgentMessage(Base):
     tenant_id: Mapped[str] = _tenant_fk()
     seq: Mapped[int]
     role: Mapped[str]  # user, assistant
-    content: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    content: Mapped[list[dict[str, Any]]] = mapped_column(EncryptedJSON)
     created_at: Mapped[datetime] = _created_at()
 
 
@@ -444,7 +470,7 @@ class ContentGap(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
-    query: Mapped[str]  # the model's search: prohibited data never reaches it (§15)
+    query: Mapped[str]  # the model's search, with emails and phone numbers masked (§15)
     kb_version_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("kb_versions.id", ondelete="SET NULL")
     )

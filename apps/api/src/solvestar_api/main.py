@@ -34,7 +34,7 @@ def create_app(
 ) -> FastAPI:
     """Pass `chat`, `console` and `webhooks` to use ready-made services (tests); otherwise
     they are built at startup."""
-    logs.install()  # no card numbers, ID numbers, or passwords in the logs (DESIGN.md §15)
+    logs.install()  # prohibited data removed, emails and phones masked (DESIGN.md §15)
     settings = settings or Settings()
 
     @asynccontextmanager

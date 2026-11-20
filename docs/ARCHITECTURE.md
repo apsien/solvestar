@@ -178,7 +178,7 @@ Modules with enforced boundaries (DESIGN.md §2.2). Arrows show which module cal
 flowchart TB
     subgraph api
         CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>✅ chat 1.6 · ⏳ email 3.1]
-        PR[privacy<br/>PII detection, masking<br/>✅ prohibited data 2.7 · 🔜 personal data]
+        PR[privacy<br/>PII detection, masking<br/>✅ 2.7]
         CV[conversations<br/>state machine, persistence<br/>✅ 1.5, inside agent]
         RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
         AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>✅ 1.5]
@@ -225,7 +225,7 @@ flowchart TB
 | Module | Responsibility | Key rule |
 |---|---|---|
 | `channels` | Convert chat and email to and from the normalized `InboundMessage` / `OutboundMessage` envelope; render replies per medium | The agent never sees channel-specific data |
-| `privacy` | Detect and mask PII before anything is stored or sent to a model | Prohibited data (cards, government ids) is never stored or sent |
+| `privacy` | Detect PII: remove prohibited data before anything stores it or sends it to a model; mask emails and phone numbers where they aren't needed, and encrypt them where they're kept | Prohibited data (cards, government ids) is never stored or sent; personal data is encrypted at rest |
 | `conversations` | Conversation and message persistence, lifecycle state machine ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)) | State persisted after every agent step |
 | `rollout` | Stage and canary bucket for tenant × intent | Decides whether replies and actions are live, assisted, or shadowed |
 | `agent` | Triage, resolution tool-use loop, tool registry, prompt assembly, escalation rules, handoff summary | Every LLM call goes through the gateway; step limit and cost budget |
@@ -296,7 +296,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Console: escalation queue, live takeover, helpdesk webhooks | ✅ | 2.6 part B |
 | Console: approvals, widget theme, policies edited by admins | ✅ | 2.6 part C |
 | PII: prohibited data (cards, IDs, passwords) removed before storage, models, tickets, and logs | ✅ | 2.7 part A |
-| PII: personal data masked and encrypted | 🔜 | 2.7 part B |
+| PII: personal data masked and encrypted | ✅ | 2.7 part B |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

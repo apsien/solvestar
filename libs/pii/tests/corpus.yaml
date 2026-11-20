@@ -1,6 +1,9 @@
-# Test set for prohibited data (DESIGN.md §15). `prohibited`: each value must be gone from
-# the text, replaced by its kind's placeholder. `allowed`: text that must stay as it is. The
-# card numbers are the networks' published test numbers, or made up to pass the Luhn check.
+# Test set for PII (DESIGN.md §15).
+# Prohibited data: `prohibited`: each value must be gone from the text, replaced by its kind's
+# placeholder. `allowed`: text that must stay as it is. The card numbers are the networks'
+# published test numbers, or made up to pass the Luhn check.
+# Personal data: `personal`: each value must be masked ([EMAIL], [PHONE]) and tokenized.
+# `not_personal`: text that must stay as it is. Phone numbers use 555-01xx, kept for fiction.
 
 prohibited:
   # Card numbers: networks, lengths, and how people type them.
@@ -78,3 +81,49 @@ allowed:
   - "4 tents and 3 sleeping bags"
   - "Order total 249.95, tax 21.87"
   - "I have 2 orders: EO-100002 and EO-100003"
+
+personal:
+  # Emails.
+  - {text: "my email is jane.doe@example.com", values: ["jane.doe@example.com"], kind: email}
+  - {text: "Send it to John_Smith+orders@Mail.Example.co.uk please", values: ["John_Smith+orders@Mail.Example.co.uk"], kind: email}
+  - {text: "email: a.b-c@sub.example.org.", values: ["a.b-c@sub.example.org"], kind: email}
+  - {text: "(contact: maria@example.io)", values: ["maria@example.io"], kind: email}
+  - {text: "<sam.lee@example.net>", values: ["sam.lee@example.net"], kind: email}
+  - {text: "it's priya.k@example.com, not priya@example.com", values: ["priya.k@example.com", "priya@example.com"], kind: email}
+  - {text: "Order EO-101631, email ALEX.R@EXAMPLE.COM", values: ["ALEX.R@EXAMPLE.COM"], kind: email}
+  # Phone numbers: US formats.
+  - {text: "Call me at (415) 555-0132", values: ["(415) 555-0132"], kind: phone}
+  - {text: "my number is +1 415 555 0133", values: ["+1 415 555 0133"], kind: phone}
+  - {text: "415-555-0134", values: ["415-555-0134"], kind: phone}
+  - {text: "text 415.555.0135 after 5", values: ["415.555.0135"], kind: phone}
+  - {text: "phone: 4155550136", values: ["4155550136"], kind: phone}
+  - {text: "phone 14155550137", values: ["14155550137"], kind: phone}
+  - {text: "+1-415-555-0138 is my cell", values: ["+1-415-555-0138"], kind: phone}
+  - {text: "(415)555-0139, evenings", values: ["(415)555-0139"], kind: phone}
+  - {text: "1 (415) 555-0140", values: ["1 (415) 555-0140"], kind: phone}
+  # Phone numbers: international, from the "+".
+  - {text: "UK: +44 20 7946 0958", values: ["+44 20 7946 0958"], kind: phone}
+  - {text: "WhatsApp +919876543210", values: ["+919876543210"], kind: phone}
+  - {text: "Berlin office +49 30 901820", values: ["+49 30 901820"], kind: phone}
+  - {text: "+61 (2) 9876-5432 is the number", values: ["+61 (2) 9876-5432"], kind: phone}
+
+not_personal:
+  - "Where is my order EO-101631?"
+  - "I have 2 orders: EO-100002 and EO-100003"
+  - "FedEx 443225122048 hasn't moved"
+  - "USPS tracking 9400140222447915148438"
+  - "UPS 1ZDMBYHNZ7LRVL1CK2"
+  - "It was delivered on 2026-11-20"
+  - "on 11/20/2026 at 3:45 pm"
+  - "My code is 482913"
+  - "The tent cost $1,299.99"
+  - "Order total 249.95, tax 21.87"
+  - "ZIP 94107-1234"
+  - "Item SKU EO-TNT-0105, quantity 2"
+  - "1234567890123 is a 13-digit number"
+  - "See help.eastwind-outdoor.example/returns"
+  - "@eastwind on social media"
+  - "version 1.2.3 of the app"
+  - "Charge my card [REDACTED_CARD]"
+  - "I got +5 points"
+  - "between 9 and 5, Monday to Friday"

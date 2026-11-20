@@ -86,7 +86,7 @@ flowchart LR
         WEB[web<br/>Next.js<br/>✅ widget 1.6 · ⏳ console 2.6]
         API[api<br/>FastAPI<br/>✅ agent 1.5]
         GW[gateway<br/>FastAPI<br/>✅ 1.3]
-        WK[worker<br/>Temporal workers<br/>✅ approvals, conversations 2.4]
+        WK[worker<br/>Temporal workers<br/>✅ approvals, conversations, ingestion 2.4]
         PG[(Postgres + pgvector<br/>solvestar DB<br/>✅)]
         RD[(Redis<br/>✅ embedding cache)]
         TP[Temporal server<br/>✅ running, unused]
@@ -136,7 +136,7 @@ flowchart LR
 |---|---|---|
 | `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoints with SSE (1.6 part A); account verification (2.1); the action executor and write tools (2.3) |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); budgets 2.5 |
-| `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ✅ approvals, escalations, and the conversation lifecycle (2.4); ⏳ the others |
+| `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ✅ approvals, escalations, the conversation lifecycle, and KB ingestion (2.4); ⏳ the others |
 | `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ✅ chat widget, `widget.js` loader, demo storefronts (1.6); ⏳ console 2.6 |
 | `simulator` | Synthetic customer traffic with human-baseline labels, for shadow mode and demos | ⏳ 5.3 |
 | `eastwind-mock` | **Not part of SolveStar.** Stands in for the customer's commerce system in development and demos | ✅ |
@@ -150,7 +150,7 @@ flowchart LR
 | Postgres (`solvestar` DB) with pgvector | Conversations, messages, AI decisions, audit, metering, knowledge base (versions, chunks, vectors), verifications, actions, approvals, and later rollout ([DATA_MODEL.md](DATA_MODEL.md)) | api, worker, gateway | ✅ migrations 0001–0009 |
 | Postgres (Temporal's DBs) | Workflow state | Temporal server | ✅ running |
 | Redis | Caches (embeddings, retrieval, rollout state), rate-limit buckets. Never the only copy of anything | api, gateway | ✅ gateway embedding cache (1.4) |
-| Temporal server | Durable workflow execution | api (starts and signals), worker (executes) | ✅ approvals and conversations (2.4) |
+| Temporal server | Durable workflow execution | api (starts and signals), worker (executes) | ✅ approvals, conversations, and ingestion (2.4) |
 
 ### 2.4 Local development
 
@@ -287,7 +287,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Write actions: store side, action executor, the agent's write tools, `live` and `dry_run` per tenant | ✅ | 2.3 |
 | Worker and approvals on Temporal | ✅ | 2.4 part A |
 | Escalations and the conversation lifecycle on Temporal | ✅ | 2.4 part B1 |
-| Ingestion workflow (2.4 part B2), tenancy hardening, console, PII | 🔜 | Phase 2 |
+| Ingestion workflow on Temporal | ✅ | 2.4 part B2 |
+| Tenancy hardening, console, PII | 🔜 | Phase 2 |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

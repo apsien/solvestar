@@ -391,7 +391,7 @@ source (help center, policy docs, resolved tickets)
   → embed (via gateway) → store in Postgres with metadata
 ```
 
-Ingestion runs as a Temporal workflow per source (Phase 2; a command until then), versioned: a new KB version is built alongside the old one and switched atomically, so in-flight conversations are never served a half-updated index. A failed build is marked `failed` and never served; the two most recent retired versions are kept.
+Ingestion runs as a Temporal workflow per tenant (`KbIngestionWorkflow`, §11), versioned: a new KB version is built alongside the old one and switched atomically, so in-flight conversations are never served a half-updated index. A failed build is marked `failed` and never served; the two most recent retired versions are kept.
 
 Chunks are heading sections. Sections under ~50 tokens merge with the next one; sections over 800 tokens split between paragraphs, so tables and lists stay whole. (Help-center articles are short, 100–230 words, so most chunks are one section; a 300–800 token target would have made every article a single chunk.) Re-ingesting reuses the context of unchanged chunks, and the gateway's embedding cache serves their vectors, so only changed content costs model calls.
 
@@ -622,6 +622,11 @@ Activities are idempotent; workflow code is deterministic; versioning via Tempor
 - **Escalated:** creates the ticket if the handoff couldn't (every 5 s doubling to 10 min, for a day; the same idempotency key, so one ticket). Then reads the ticket every 15 minutes (`HelpdeskService.get_ticket`; helpdesk webhooks can replace polling in 2.6). With no comment from a person by the first-response deadline, counted in the tenant's support hours (`support` in `tenant.yaml`; `agent/support_hours.py`), the customer is told it's still with the team (chat and email), and the ticket gets an internal note; once. A solved ticket resolves the conversation.
 - **Resolved:** the customer's next message within `conversations.reopen_days` (default 7) reopens it (the agent sets it `active`); after that it's `closed`, and the thread's next message starts a new conversation (one open conversation per thread). A handoff after the AI resolved a conversation opens its ticket again, so a conversation has one ticket.
 - Long-running workflows continue as new when Temporal suggests it. Without Temporal, conversations stay as they are (not resolved or closed), and a handoff's ticket is retried on the customer's next message, as before.
+
+**As built (2.4 part B2):** `KbIngestionWorkflow`, one per tenant at a time (`kb-ingestion-<tenant>`), started by `make kb-ingest`, which waits for its result.
+- Activities: `start` (list the articles, then create the `building` version), `build_document` per article (its chunks, context sentences, and embeddings, written in one transaction that replaces an earlier attempt's rows; 4 at a time), `activate` (checks every document is there and one embedding model was used, then switches in one transaction, as before), and `fail`.
+- Each step is retried 3 times (5 s, then 10 s); a build that can't succeed (no articles, mixed models) isn't. If a document fails every retry, the version is marked `failed`, its rows are removed, and the active version stays.
+- `make kb-ingest DIRECT=1` runs the same steps one after another without the worker (also used by tests and evals).
 
 ---
 

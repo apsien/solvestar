@@ -2,6 +2,7 @@
 activities (activities.py), which do everything that touches the database or other systems.
 """
 
+import asyncio
 from contextlib import suppress
 from datetime import timedelta
 from typing import Any
@@ -14,6 +15,13 @@ with workflow.unsafe.imports_passed_through():
     from solvestar_api.agent.approvals import DECIDE_SIGNAL, WORKFLOW, ApprovalInput, Decision
     from solvestar_api.agent.lifecycle import ConversationState, TicketState
     from solvestar_api.agent.workflows import CONVERSATION_WORKFLOW, ConversationInput
+    from solvestar_api.retrieval.ingest import (
+        INGESTION_WORKFLOW,
+        DocumentBuilt,
+        IngestionInput,
+        IngestResult,
+        NewVersion,
+    )
 
 STEP_TIMEOUT = timedelta(seconds=30)
 # Making an approved change: retried with the same key while the store doesn't answer, for
@@ -195,3 +203,87 @@ async def _call(
         retry_policy=retry,
         result_type=result_type,
     )
+
+
+# A help-center build: each step retried a few times, a minute apart at most; a build that
+# can't succeed (IngestError) isn't retried.
+INGEST_RETRY = RetryPolicy(
+    initial_interval=timedelta(seconds=5),
+    backoff_coefficient=2,
+    maximum_interval=timedelta(minutes=1),
+    maximum_attempts=3,
+    non_retryable_error_types=["IngestError"],
+)
+DOCUMENT_TIMEOUT = timedelta(minutes=5)  # context sentences and embeddings for one article
+DOCUMENTS_AT_ONCE = 4
+FAILURES_NAMED = 3  # in the error, the rest counted
+
+
+@workflow.defn(name=INGESTION_WORKFLOW)
+class KbIngestionWorkflow:
+    """Builds a new version of a tenant's knowledge base from its help center and activates
+    it (DESIGN.md §7.1): start the version, build each document (retried on its own), then
+    switch to it. If a document fails every retry, the version is marked `failed` and the
+    active one stays. Returns the result; fails with the reason."""
+
+    @workflow.run
+    async def run(self, request: IngestionInput) -> IngestResult:
+        tenant_id = request.tenant_id
+        new: NewVersion = await _ingest_step("start", tenant_id, result_type=NewVersion)
+        limit = asyncio.Semaphore(DOCUMENTS_AT_ONCE)
+
+        async def build(article: dict[str, object]) -> DocumentBuilt:
+            async with limit:
+                built: DocumentBuilt = await workflow.execute_activity(
+                    "build_document",
+                    args=[tenant_id, new.version_id, article],
+                    start_to_close_timeout=DOCUMENT_TIMEOUT,
+                    retry_policy=INGEST_RETRY,
+                    result_type=DocumentBuilt,
+                )
+                return built
+
+        results = await asyncio.gather(
+            *(build(article) for article in new.articles), return_exceptions=True
+        )
+        failures = [
+            f"{article['id']}: {_reason(result)}"
+            for article, result in zip(new.articles, results, strict=True)
+            if isinstance(result, BaseException)
+        ]
+        built = [result for result in results if not isinstance(result, BaseException)]
+        try:
+            if failures:
+                more = len(failures) - FAILURES_NAMED
+                raise ApplicationError(
+                    f"{len(failures)} of {len(new.articles)} documents failed: "
+                    + "; ".join(failures[:FAILURES_NAMED])
+                    + (f"; and {more} more" if more > 0 else ""),
+                    non_retryable=True,
+                )
+            result: IngestResult = await _ingest_step(
+                "activate", tenant_id, new.version_id, built, result_type=IngestResult
+            )
+        except (ActivityError, ApplicationError) as exc:
+            reason = _reason(exc)
+            await _ingest_step("fail", new.version_id, reason)
+            raise ApplicationError(
+                f"Version {new.version} failed: {reason}", non_retryable=True
+            ) from None
+        return result
+
+
+async def _ingest_step(name: str, *args: object, result_type: type | None = None) -> Any:
+    return await workflow.execute_activity(
+        name,
+        args=list(args),
+        start_to_close_timeout=STEP_TIMEOUT,
+        retry_policy=INGEST_RETRY,
+        result_type=result_type,
+    )
+
+
+def _reason(exc: BaseException) -> str:
+    """The underlying error's message: an activity's failure is wrapped in ActivityError."""
+    cause = exc.cause if isinstance(exc, ActivityError) else exc
+    return getattr(cause, "message", None) or str(cause)

@@ -8,7 +8,7 @@
 
 This document explains, end to end, how SolveStar answers questions from a customer's own documents: how documents are fetched, chunked, and embedded; how they are stored and searched in Postgres; where reranking happens; and how the agent's model uses the results.
 
-**What is built:** ingestion and search (item 1.4), and the agent that calls search as a tool (item 1.5). **What is planned:** sources other than the help center (later phases). Planned parts are marked as such.
+**What is built:** ingestion and search (item 1.4; ingestion as a Temporal workflow in 2.4), and the agent that calls search as a tool (item 1.5). **What is planned:** sources other than the help center (later phases). Planned parts are marked as such.
 
 ---
 
@@ -16,7 +16,7 @@ This document explains, end to end, how SolveStar answers questions from a custo
 
 RAG has two halves that run at different times:
 
-- **Ingestion (offline):** the customer's documents are turned into searchable chunks and stored in Postgres. It runs when the documents change (today a command, `make kb-ingest`; a Temporal workflow in Phase 2).
+- **Ingestion (offline):** the customer's documents are turned into searchable chunks and stored in Postgres. It runs when the documents change: `make kb-ingest` starts a Temporal workflow in the worker (2.4).
 - **Retrieval and generation (per message):** when the model needs knowledge to answer a customer, it calls the `search_knowledge_base` tool; the search finds the most relevant chunks, and the model writes its answer from them, with citations.
 
 ```mermaid
@@ -144,14 +144,14 @@ The 28 current articles produce 62 chunks (35 outdoor, 27 home). No section is l
 
 ## 4. Ingestion: context sentences, embeddings, and KB versions
 
-Code: `ingest()` in `apps/api/src/solvestar_api/retrieval/ingest.py`. Run with `make kb-ingest` (both tenants) or `uv run python -m solvestar_api.retrieval ingest --tenant eastwind-outdoor`.
+Code: the steps in `IngestSteps` (`apps/api/src/solvestar_api/retrieval/ingest.py`), run as activities by `KbIngestionWorkflow` in the worker (`apps/worker`, DESIGN §11), or one after another by `ingest()`. Run with `make kb-ingest [TENANT=…]` (needs `make run-worker`), or `make kb-ingest DIRECT=1` without the worker.
 
 ### 4.1 Steps
 
 ```mermaid
 sequenceDiagram
     participant CLI as make kb-ingest
-    participant IN as api: ingest
+    participant IN as worker: KbIngestionWorkflow
     participant DB as Postgres
     participant HC as Eastwind adapter
     participant EW as Eastwind API
@@ -160,39 +160,41 @@ sequenceDiagram
     participant H as Claude Haiku
     participant V as Voyage AI
 
-    CLI->>IN: ingest(tenant)
-    IN->>DB: Lock tenant row, insert kb_versions (version n+1, building)
+    CLI->>IN: start workflow (tenant), wait for the result
+    Note over IN: activity start
     IN->>HC: list_articles()
     HC->>EW: GET /stores/outdoor/help-center/articles
     EW-->>HC: articles (markdown)
     HC-->>IN: list of Article
-    IN->>DB: Load context sentences of the active version
-    IN->>IN: Chunk each article, reuse contexts of unchanged chunks
-    loop each chunk without a context (8 at a time)
-        IN->>GW: generate(route contextualize, article + chunk)
-        GW->>H: Messages API
-        H-->>GW: one sentence
-        GW-->>IN: context sentence
-    end
-    loop batches of 64 chunks
-        IN->>GW: embed(route embed, texts, input_type document)
+    IN->>DB: Lock tenant row, insert kb_versions (version n+1, building)
+    loop activity build_document, per article (4 at a time, each retried on its own)
+        IN->>DB: Load the article's context sentences from the active version, if unchanged
+        IN->>IN: Chunk the article, reuse contexts of unchanged chunks
+        loop each chunk without a context (8 at a time)
+            IN->>GW: generate(route contextualize, article + chunk)
+            GW->>H: Messages API
+            H-->>GW: one sentence
+            GW-->>IN: context sentence
+        end
+        IN->>GW: embed(route embed, the article's chunks, input_type document)
         GW->>R: MGET cache keys
         R-->>GW: cached vectors (hits)
         GW->>V: POST /v1/embeddings (misses only)
         V-->>GW: 1024-number vectors
         GW->>R: SET new vectors (30-day expiry)
         GW-->>IN: vectors + cache hits
+        IN->>DB: One transaction: replace the article's kb_documents row and kb_chunks (tsv computed by Postgres)
     end
-    IN->>DB: Insert kb_documents, then kb_chunks (tsv computed by Postgres)
-    IN->>DB: One transaction: active → retired, new → active, prune old versions
+    Note over IN: activity activate
+    IN->>DB: One transaction: check every document is there, active → retired, new → active, prune old versions
     IN-->>CLI: version, documents, chunks, contexts reused, embeddings cached
 ```
 
-1. **Create a version.** A new `kb_versions` row with status `building`. The tenant row is locked so two builds cannot pick the same version number.
-2. **Fetch articles** through the `HelpCenter` port (§2). No articles is an error, so a broken source can never replace a good knowledge base with an empty one.
+1. **Fetch articles** through the `HelpCenter` port (§2). No articles is an error, so a broken source can never replace a good knowledge base with an empty one.
+2. **Create a version.** A new `kb_versions` row with status `building`. The tenant row is locked so two builds cannot pick the same version number. Steps 3 to 6 run per article, each article in its own activity, retried on its own.
 3. **Chunk** each article (§3).
-4. **Write a context sentence** for each chunk (contextual retrieval). The gateway's `contextualize` route (Claude Haiku) gets the whole article and one chunk, and writes one sentence placing the chunk in the article, for example *"This section of Eastwind Outdoor's return policy explains who pays return shipping."* This helps a chunk such as a bare shipping-cost table match questions that never use its words. Up to 8 calls run at once.
-5. **Embed** each chunk through the gateway's `embed` route, 64 per call, as `input_type: document`. What is embedded is the heading path, the context sentence, and the text, joined by blank lines (`embedding_text()`):
+4. **Write a context sentence** for each chunk (contextual retrieval). The gateway's `contextualize` route (Claude Haiku) gets the whole article and one chunk, and writes one sentence placing the chunk in the article, for example *"This section of Eastwind Outdoor's return policy explains who pays return shipping."* This helps a chunk such as a bare shipping-cost table match questions that never use its words. Up to 8 calls run at once per article.
+5. **Embed** the article's chunks through the gateway's `embed` route, up to 64 per call, as `input_type: document`. What is embedded is the heading path, the context sentence, and the text, joined by blank lines (`embedding_text()`):
    ```
    Return policy > Return shipping
 
@@ -201,11 +203,11 @@ sequenceDiagram
    | Reason | Return shipping |
    ...
    ```
-6. **Store** documents and chunks in the new version (§5).
-7. **Activate** in one transaction: the old active version becomes `retired`, the new one `active`. Searches use the old version until this moment, so no customer sees a half-built knowledge base.
+6. **Store** the document and its chunks in the new version (§5), in one transaction that replaces what an earlier attempt wrote.
+7. **Activate** in one transaction, after checking that every article's document is there and all were embedded with one model: the old active version becomes `retired`, the new one `active`. Searches use the old version until this moment, so no customer sees a half-built knowledge base.
 8. **Prune**: the two newest retired versions are kept (for rollback or comparison); older retired and failed versions are deleted, with their documents and chunks (cascade).
 
-If any step fails, the version is marked `failed` with the error and is never served; the previous active version keeps serving.
+Each step is retried 3 times. If one still fails, the version is marked `failed` with the error, its rows are removed, and it is never served; the previous active version keeps serving.
 
 ### 4.2 Re-ingesting is cheap
 
@@ -549,7 +551,7 @@ Measured costs: a full ingest of both stores costs well under a cent (context se
 | What | When |
 |---|---|
 | The retrieval test set (`make eval-retrieval`) in the CI gate. The 1.7 golden set already checks which articles answers cite, end to end | 5.x (release safety) |
-| Ingestion as a Temporal workflow, scheduled or triggered by help-center changes | Phase 2 |
+| Ingestion scheduled, or triggered by help-center changes (the workflow is built, 2.4) | Phase 2 |
 | Policy documents, internal documents (with visibility), resolved tickets as sources | Later phases |
 | Retrieval-results cache and semantic answer cache (DESIGN §6.5) | When there is real traffic |
 | Self-hosted embedding option for customers whose data must stay in their environment | Phase 4 |

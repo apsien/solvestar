@@ -89,9 +89,11 @@ smoke-llm:
 	RUN_LIVE_TESTS=1 uv run pytest -s -q apps/gateway/tests/test_live.py
 
 # Knowledge base. Need the gateway (make run-gateway) and, for ingestion, the Eastwind mock
-# (make run-eastwind) running.
+# (make run-eastwind) running. make kb-ingest [TENANT=…] builds in the worker (make
+# run-worker); DIRECT=1 builds here, without it.
 kb-ingest:
-	uv run python -m solvestar_api.retrieval ingest $(if $(TENANT),--tenant $(TENANT))
+	uv run python -m solvestar_api.retrieval ingest $(if $(TENANT),--tenant $(TENANT)) \
+		$(if $(DIRECT),--direct)
 
 # make kb-search Q="Can I return a tent?" [TENANT=eastwind-home]
 kb-search:

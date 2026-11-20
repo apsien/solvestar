@@ -338,7 +338,7 @@ routes:
     primary:   { platform: anthropic, model: claude-haiku-5-5 }
 ```
 
-Tenants can override routes (e.g. a customer that requires Bedrock-only).
+Tenants can override routes (e.g. a customer that requires Bedrock-only). As built (2.5): `routes:` in `config/tenants/<id>/gateway.yaml` replaces default routes by name for that tenant (same kind; every model priced).
 
 ### 6.3 Resilience
 
@@ -371,6 +371,13 @@ Responses are checked for `stop_reason` before use. Refusals are handled with th
 - Per-tenant token and cost budgets (daily and monthly) with soft (alert) and hard (reject → escalate) limits.
 - Per-tenant and per-source rate limits (Redis token bucket). The public demo adds per-IP limits.
 - Every call emits a metering record: tenant, route, model, platform, input/output/cache tokens, cost, latency, fallback path, cache hits. This is the basis for cost dashboards and, for a SaaS model, billing.
+
+**As built (2.5 part B):**
+- **Service key:** callers send `Authorization: Bearer <GATEWAY_API_KEY>` on `/v1/*` (401 otherwise); the gateway doesn't start without one (an empty value counts as none). Per-service credentials come with AWS (4.4).
+- **Known tenants only:** the gateway serves tenants with a `config/tenants/<id>/gateway.yaml` (403 `unknown_tenant` otherwise), before any model call or cached embedding.
+- **Budgets** in that file, per UTC day and calendar month, read from the metering table before each call: past `soft_usd` a warning is logged once per period; at `hard_usd` calls are refused (429 `budget_exceeded`) until the period ends, and the agent hands the conversation to the team ("The store's AI budget is used up for now."). If the spend can't be read, the call goes ahead (logged). Eastwind: $5 soft and $20 hard a day, $300 hard a month, per store (assumed).
+- **Rate limit** per tenant: `calls_per_minute` (default 600), fixed one-minute windows in Redis (429 `rate_limited`); if Redis is down, calls go ahead (logged).
+- Refused calls aren't metered: no model was called.
 
 ### 6.7 Guardrail hooks
 
@@ -674,7 +681,7 @@ Tenant-ready, not full multi-tenant SaaS (ADR-007):
 - Postgres row-level security is a documented hardening option, not enabled by default.
 - Not included: self-service onboarding, per-tenant billing, per-tenant databases.
 
-**As built (2.5 part A):**
+**As built (2.5 part A; the gateway's part, part B, is in §6.6):**
 - **Tenant scope in the data layer** (`libs/db/.../scope.py`). Every statement through a SolveStar session needs a scope. `tenant_scope(id)` adds `tenant_id = id` to every select, update, and delete on the 15 tenant-owned tables (lookups by id and joins included), and refuses new rows for another tenant. `system_scope()` sees every tenant. Without a scope, the statement fails (`NoTenantScope`) rather than reading every tenant's rows.
 - **Where the scope comes from:** the chat endpoints, from the widget key (the turn's task inherits it); `make chat` and `make kb-search`, from `--tenant`; ingestion, from its tenant; the worker's activities, from their record: a conversation's or approval's tenant is looked up across tenants (`AgentStore.tenant_of`), then the step runs in that tenant's scope. Code given a tenant id (the agent's turn, search, ingestion steps) checks it matches the scope. Only `make approvals` (every tenant's pending approvals) and the startup tenant sync work across tenants.
 - **Tools per tenant:** `agent.tools` in `tenant.yaml` lists the tools the store's agent may use (all when left out; `escalate_to_human` is required). The model is offered only those, and a call to another is refused in code.

@@ -20,7 +20,7 @@ AI customer support platform: resolves routine support requests end to end, take
 ## Quick start
 
 ```bash
-cp .env.example .env      # then fill in API keys
+cp .env.example .env      # then fill in the API keys, and set GATEWAY_API_KEY (openssl rand -hex 32)
 make install              # create the Python environment, install the web app and its test browser
 make up                   # start local infrastructure
 make seed                 # migrate the SolveStar database, load tenants and synthetic Eastwind data

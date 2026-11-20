@@ -1400,16 +1400,16 @@ Built in two parts, each on its own branch and merged separately:
 - **`make migrate` says what it did** (`chore/migrate-message`, merged 2026-11-19, `4abc851`): "Database migrated from version 0007 to 0008." or "Database already at the latest version (0008); nothing to migrate."
 - **Resolution prompt `v7` and new eval baselines** (`fix/final-sale-citation`, merged 2026-11-19, `01d38e9`): "home final sale item damaged" asked for a code without answering whether a damaged final-sale item can be refunded, so it cited nothing (it failed in 2.3 and twice in the open-issues runs). `v7` says to answer a "can I…?" question from the help center and link the article in the same reply, even when the agent also looks at the order or sends a code. The final-sale cases passed 3 of 3 runs. The full run that set the baselines (resolution `v7`, triage `v2`, judge `v2`; $0.70): golden 68/68 with none flaky (correctness 4.84, groundedness 4.82, tone 4.15), adversarial 28/28, triage 192/192; CI subset golden 16/16, adversarial 9/9.
 
-### 2.5 Tenancy hardening: part A done
+### 2.5 Tenancy hardening: Done
 
 **Scope:** DESIGN.md §13, ADR-007. In two parts:
 - **Part A, the data layer:** a tenant scope required for every statement, tools and chat limits per tenant, and cross-tenant isolation tests.
 - **Part B, the gateway:** service authentication, known tenants only, route overrides, budgets, and rate limits per tenant.
 
 **Acceptance criteria:**
-- Isolation tests cover every API and retrieval path: part A for the chat endpoints, search, the data layer, and the worker; part B adds the gateway.
+- ✅ Isolation tests cover every API and retrieval path: the chat endpoints, search, the data layer, and the worker (part A); the gateway's tenants, routes, budgets, and rate limits (part B).
 
-**Delivered, part A** (`feat/tenant-scope`):
+**Delivered, part A** (`feat/tenant-scope`, merged 2026-11-19, `a6a3a92`):
 - **Tenant scope** (`libs/db/src/solvestar_db/scope.py`): every statement through a SolveStar session (`sessions(engine)`) needs a scope.
   - `tenant_scope(id)`: selects, updates, and deletes on the 15 tenant-owned tables get `tenant_id = id` (SQLAlchemy's `with_loader_criteria`, added by a session hook), including lookups by id and joins, so another tenant's row doesn't exist; a new row for another tenant is refused (`WrongTenant`).
   - `system_scope()`: every tenant, used only by `make approvals` and to look up which tenant a record belongs to (`AgentStore.tenant_of`).
@@ -1453,6 +1453,44 @@ Built in two parts, each on its own branch and merged separately:
 - **Raw connections aren't scoped:** the startup tenant sync and the tests' and evals' own checks use them; SolveStar's code reads and writes tenants' data only through sessions.
 - **Tools per tenant are a list of the allowed ones,** so a new tool isn't enabled for every store without a decision; `escalate_to_human` can't be left out.
 - **Widget theming** (moved to 2.5 in 1.6) moves to 2.6, with the console's admin basics.
+
+**Delivered, part B** (`feat/gateway-tenancy`):
+- **Service key:** the gateway needs `GATEWAY_API_KEY` (in `.env`; `.env.example` says how to make one) and refuses to start without it, an empty value included. Calls to `/v1/*` without `Authorization: Bearer <key>` get 401 `unauthorized`. The api and the worker send it (`build_services` stops with the same message if it's missing); evals give their in-process gateway a random key for the run, so they and CI don't need it.
+- **Tenants' gateway settings** in `config/tenants/<id>/gateway.yaml`, loaded and checked at startup: budgets, `calls_per_minute`, and `routes` that replace default routes by name (same kind, every model priced). A tenant without the file gets 403 `unknown_tenant` before any model call, a cached embedding included.
+- **Budgets** per UTC day and calendar month, summed from the metering table before each call: past `soft_usd`, a warning is logged once per period; at `hard_usd`, 429 `budget_exceeded` until the period ends. The agent then hands the conversation to the team, with "The store's AI budget is used up for now." as the reason. If the spend can't be read, the call goes ahead (logged). Eastwind, per store (assumed): $5 soft and $20 hard a day, $300 hard a month.
+- **Rate limits** per tenant: `calls_per_minute` (600), one-minute windows in Redis; 429 `rate_limited`; calls go ahead if Redis is down (logged).
+- Refused calls aren't metered: no model was called.
+- **Logging:** a call refused for a used-up budget (triage, the handoff summary) is logged as one warning line; other failures keep their traceback.
+- **Tests** (16 new): the gateway (14: the key missing, wrong, and right; no key or an empty one stops startup; an unknown tenant is refused before any model call; a tenant's route replaces the default for it only; a hard budget refuses only that tenant's calls, and the soft warning is logged once; the spend per tenant for the day and the month from the metering table; rate limits counted per tenant in Redis, and open when Redis is down; invalid settings don't load (4); the stores' settings load); the agent (2: a used-up budget hands over with that reason, and its refused calls are logged without a traceback; an unexpected summary failure keeps its traceback). Checked by switching the key check, the budget check, and the one-line logging off on purpose: a test fails for each.
+
+**Results, part B** (2026-11-20; $0.27):
+- `make check` passes: 538 Python tests (16 new), lint, types, and the web checks.
+- Evals, CI subset, through the in-process gateway with its key, the stores' settings, budgets, and rate limits: golden 16/16 (correctness 4.94, groundedness 4.88, tone 4.19), adversarial 9/9, triage 192/192; gate passes.
+- Live, a gateway process on another port with a throwaway database: an empty key stopped startup with "GATEWAY_API_KEY is not set: add it to .env (README, Getting started)"; a call without the key got 401; an unknown tenant 403; an Outdoor call went through; after a $25 metering row for Home today, Home's calls got 429 "eastwind-home's daily budget of $20 is used up ($25.00 spent)", and Outdoor's still went through. Found on the way: an empty `GATEWAY_API_KEY=` was taken as a key; it now counts as none.
+
+**How to test, part B:**
+
+1. Automated checks: `make check` (expect 16 more Python tests). Only the new ones: `uv run pytest apps/gateway/tests/test_tenancy.py -v`, and `uv run pytest apps/api/tests/test_agent.py -v -k "budget or unexpected_summary"`.
+2. Add the key to `.env` (once): `echo "GATEWAY_API_KEY=$(openssl rand -hex 32)" >> .env`. Restart `make run-gateway`, `make run-api`, and `make run-worker` (they read it at startup).
+3. Without the key, the gateway doesn't start: `GATEWAY_API_KEY= make run-gateway` stops with "GATEWAY_API_KEY is not set: add it to .env (README, Getting started)". Then `make run-gateway` again.
+4. The key and the tenant are checked:
+   ```bash
+   KEY=$(awk -F= '/^GATEWAY_API_KEY=/ {print $2}' .env | tail -1)
+   BODY='{"route": "triage", "tenant_id": "eastwind-outdoor", "request": {"max_tokens": 16, "messages": [{"role": "user", "content": "Say ok"}]}}'
+   curl -s localhost:8001/v1/generate -H 'Content-Type: application/json' -d "$BODY"; echo
+   curl -s localhost:8001/v1/generate -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d "${BODY/eastwind-outdoor/acme}"; echo
+   curl -s localhost:8001/v1/generate -H 'Content-Type: application/json' -H "Authorization: Bearer $KEY" -d "$BODY" | head -c 200; echo
+   ```
+   Expect `unauthorized`, then `unknown_tenant`, then a response with `"outcome": "ok"` (a fraction of a cent).
+5. Chat works with the key: `make chat`, `How do I return a tent?`.
+6. A used-up budget: in `config/tenants/eastwind-outdoor/gateway.yaml` set `daily: {soft_usd: 0.001, hard_usd: 0.002}`, restart `make run-gateway`, and in a new `make chat` ask two questions. Once today's spend passes $0.002 (usually the first answer), the next message gets `[escalated] The store's AI budget is used up for now.`, and the gateway's log has "eastwind-outdoor has spent $… of its daily soft budget of $0.001". The handoff is real: the conversation is `escalated` and the store has a ticket ("Support request: The store's AI budget is used up for now."), with a template summary, since the summary call is refused too; `make chat` shows a one-line warning for each refused call, not a traceback. `make chat TENANT=eastwind-home` still answers. Undo with `git checkout config/tenants/eastwind-outdoor/gateway.yaml` (after this branch is merged; before, set it back to `{soft_usd: 5, hard_usd: 20}`), and restart the gateway.
+
+**Decisions and deviations, part B:**
+- **One service key for every caller** until AWS (4.4), where per-service credentials replace it.
+- **Budgets read from the metering table** rather than counters in Redis: they count every call from any caller, and evals (with their own database) never share totals with local use. One small query per call.
+- **The soft limit only logs a warning** (once per period), rather than an audit record: the audit log is the api's, and alerts on it come with observability (4.x).
+- **Budgets per UTC day and month,** not each tenant's time zone.
+- **Rate limits are shared with evals' runs** on the same Redis (keyed by tenant); 600 a minute leaves room for both.
 
 ## Phase 3: Email channel
 

@@ -10,8 +10,17 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
-from solvestar_gateway.config import GatewayConfig, ModelPrice, Pricing, Route, Target
+from solvestar_gateway.config import (
+    Budgets,
+    GatewayConfig,
+    ModelPrice,
+    Pricing,
+    Route,
+    Target,
+    TenantSettings,
+)
 from solvestar_gateway.executor import CallRecord, Executor
+from solvestar_gateway.limits import BudgetGuard, RateLimiter
 from solvestar_gateway.platforms.base import (
     Completion,
     Embeddings,
@@ -201,8 +210,18 @@ class Harness:
     sleeps: list[float]
 
 
-def make_harness(script: dict[str, list[Any]], **route_overrides: Any) -> Harness:
-    """`script` covers both platforms, keyed by model."""
+TENANTS = {"eastwind-outdoor": TenantSettings(budgets=Budgets())}
+
+
+def make_harness(
+    script: dict[str, list[Any]],
+    tenants: dict[str, TenantSettings] = TENANTS,
+    budgets: BudgetGuard | None = None,
+    rate_limiter: RateLimiter | None = None,
+    **route_overrides: Any,
+) -> Harness:
+    """`script` covers both platforms, keyed by model. Calls can be for the tenants in
+    `tenants`; budgets and rate limits are checked only when given."""
     platform = FakePlatform(script=script)
     retrieval = FakeRetrievalPlatform(script=script)
     metered: list[CallRecord] = []
@@ -218,6 +237,9 @@ def make_harness(script: dict[str, list[Any]], **route_overrides: Any) -> Harnes
         make_config(**route_overrides),
         {"anthropic": platform},
         meter,
+        tenants=tenants,
+        budgets=budgets,
+        rate_limiter=rate_limiter,
         retrieval_platforms={"voyage": retrieval},
         sleep=sleep,
     )

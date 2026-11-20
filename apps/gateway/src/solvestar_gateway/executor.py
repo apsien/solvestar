@@ -1,5 +1,9 @@
 """Runs a call on a route: each target in turn, with timeouts, retries, and circuit breaking.
 
+Before a call, the tenant must be known (its gateway.yaml), and within its budget and rate
+limit; its own route replaces the default where it has one. A refused call isn't metered:
+no model was called.
+
 Generate requests are passed to the platform unchanged apart from the route's model, effort,
 and default max_tokens. In particular, message history is never edited: models check that
 earlier turns are unchanged when thinking blocks are replayed.
@@ -13,7 +17,8 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Literal
 
-from solvestar_gateway.config import GatewayConfig, Route, RouteKind, Target
+from solvestar_gateway.config import GatewayConfig, Route, RouteKind, Target, TenantSettings
+from solvestar_gateway.limits import BudgetGuard, LimitReached, RateLimiter
 from solvestar_gateway.platforms.base import (
     Completion,
     Embeddings,
@@ -28,7 +33,15 @@ from solvestar_gateway.pricing import Usage, cost_usd
 from solvestar_gateway.resilience import CircuitBreakers, RetryPolicy
 
 Outcome = Literal["ok", "refused", "max_tokens", "unavailable", "error"]
-GatewayErrorKind = Literal["unknown_route", "invalid_request", "unavailable", "interrupted"]
+GatewayErrorKind = Literal[
+    "unknown_route",
+    "unknown_tenant",
+    "invalid_request",
+    "budget_exceeded",
+    "rate_limited",
+    "unavailable",
+    "interrupted",
+]
 
 
 @dataclass(frozen=True)
@@ -62,8 +75,9 @@ Meter = Callable[[CallRecord], Awaitable[None]]
 
 
 class GatewayError(Exception):
-    """unknown_route and invalid_request are the caller's to fix; unavailable means every
-    target failed; interrupted means a stream failed after output had been sent."""
+    """unknown_route, unknown_tenant, and invalid_request are the caller's to fix;
+    budget_exceeded and rate_limited are the tenant's limits; unavailable means every target
+    failed; interrupted means a stream failed after output had been sent."""
 
     def __init__(self, message: str, kind: GatewayErrorKind):
         super().__init__(message)
@@ -143,6 +157,9 @@ class Executor:
         platforms: Mapping[str, Platform],
         meter: Meter,
         *,
+        tenants: Mapping[str, TenantSettings],
+        budgets: BudgetGuard | None = None,
+        rate_limiter: RateLimiter | None = None,
         retrieval_platforms: Mapping[str, RetrievalPlatform] | None = None,
         breakers: CircuitBreakers | None = None,
         retry: RetryPolicy | None = None,
@@ -150,6 +167,9 @@ class Executor:
         clock: Callable[[], float] = time.monotonic,
     ):
         self._config = config
+        self._tenants = tenants
+        self._budgets = budgets
+        self._rate_limiter = rate_limiter
         self._platforms = platforms
         self._retrieval_platforms = retrieval_platforms or {}
         self._meter = meter
@@ -158,9 +178,13 @@ class Executor:
         self._sleep = sleep
         self._clock = clock
 
-    def route(self, route_name: str, kind: RouteKind) -> Route:
-        """The named route, which must serve `kind` calls; raises GatewayError otherwise."""
-        route = self._config.routes.get(route_name)
+    def route(self, route_name: str, kind: RouteKind, tenant_id: str) -> Route:
+        """The named route for the tenant (its own, or the default), which must serve `kind`
+        calls; raises GatewayError for an unknown tenant or route."""
+        tenant = self._tenants.get(tenant_id)
+        if tenant is None:
+            raise GatewayError(f"Unknown tenant {tenant_id!r}", "unknown_tenant")
+        route = tenant.routes.get(route_name) or self._config.routes.get(route_name)
         if route is None or route.kind != kind:
             raise GatewayError(f"Unknown {kind} route {route_name!r}", "unknown_route")
         return route
@@ -168,7 +192,7 @@ class Executor:
     async def generate(
         self, route_name: str, request: dict[str, Any], context: CallContext
     ) -> Generated:
-        call = self._start(route_name, "generate", context)
+        call = await self._admit(route_name, "generate", context)
 
         async def attempt(target: Target) -> Completion:
             platform = self._platforms[target.platform]
@@ -197,7 +221,7 @@ class Executor:
         `interrupted`) rather than splicing in a second answer.
         """
         try:
-            call = self._start(route_name, "generate", context)
+            call = await self._admit(route_name, "generate", context)
         except GatewayError as exc:
             yield StreamFailed(error=exc, record=None)
             return
@@ -268,7 +292,7 @@ class Executor:
     async def embed(
         self, route_name: str, texts: list[str], input_type: InputType, context: CallContext
     ) -> Embedded:
-        call = self._start(route_name, "embed", context)
+        call = await self._admit(route_name, "embed", context)
         dimensions = call.route.dimensions
         assert dimensions is not None  # validated in config
 
@@ -297,7 +321,7 @@ class Executor:
         top_k: int | None,
         context: CallContext,
     ) -> Reranked:
-        call = self._start(route_name, "rerank", context)
+        call = await self._admit(route_name, "rerank", context)
 
         async def attempt(target: Target) -> Ranking:
             platform = self._retrieval_platforms[target.platform]
@@ -314,8 +338,22 @@ class Executor:
         await self._meter(record)
         return Reranked(results=result.results, record=record)
 
-    def _start(self, route_name: str, kind: RouteKind, context: CallContext) -> _Call:
-        route = self.route(route_name, kind)
+    async def _admit(self, route_name: str, kind: RouteKind, context: CallContext) -> _Call:
+        """The call, once the tenant and route are known and its limits allow it."""
+        tenant_id = context.tenant_id
+        route = self.route(route_name, kind, tenant_id)
+        tenant = self._tenants[tenant_id]
+        if self._budgets is not None:
+            try:
+                await self._budgets.check(tenant_id, tenant)
+            except LimitReached as exc:
+                raise GatewayError(str(exc), "budget_exceeded") from exc
+        if self._rate_limiter is not None and not await self._rate_limiter.allow(
+            tenant_id, tenant.calls_per_minute
+        ):
+            raise GatewayError(
+                f"{tenant_id} is over {tenant.calls_per_minute} calls a minute", "rate_limited"
+            )
         return _Call(route_name=route_name, route=route, context=context, started=self._clock())
 
     async def _run_metered[T](self, call: _Call, attempt: Callable[[Target], Awaitable[T]]) -> T:

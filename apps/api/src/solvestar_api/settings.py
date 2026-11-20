@@ -1,6 +1,7 @@
 from decimal import Decimal
 from pathlib import Path
 
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -13,6 +14,7 @@ class Settings(BaseSettings):
     # Prompt name -> file used instead of its current version, for one run (evals).
     prompt_overrides: dict[str, Path] = {}
     gateway_url: str = "http://localhost:8001"
+    gateway_api_key: SecretStr | None = None  # GATEWAY_API_KEY, the gateway's service key
     eastwind_api_url: str = "http://localhost:8002"
     redis_url: str = "redis://localhost:6379/0"
     # Reranker relevance below which a knowledge-base result is not used. With rerank-3,
@@ -32,3 +34,8 @@ class Settings(BaseSettings):
     temporal_address: str = "localhost:7233"
     temporal_namespace: str = "default"
     temporal_task_queue: str = "solvestar"
+
+    @field_validator("gateway_api_key", mode="before")
+    @classmethod
+    def _empty_is_missing(cls, value: object) -> object:
+        return None if value == "" else value

@@ -414,7 +414,7 @@ One row per model call made for a conversation: the evidence for what the AI did
 Example: `step='triage', route='triage', model='claude-haiku-5-5', triage={"intent": "order_status", "confidence": 0.93, "risk": "low", "sentiment": "neutral", "language": "en", "needs_human": false}, input_tokens=812, output_tokens=64, cost_usd=0.001132, latency_ms=410`. (Illustrative values.)
 
 #### `metering`
-One row per call through the LLM gateway, written by the gateway (DESIGN.md §6.6): which model answered, how many attempts it took, and what it cost. The basis for cost dashboards, budgets (item 2.5), and SaaS billing.
+One row per call through the LLM gateway, written by the gateway (DESIGN.md §6.6): which model answered, how many attempts it took, and what it cost. The basis for cost dashboards, the gateway's budgets per tenant (2.5: today's and this month's spend is summed from it before each call), and SaaS billing.
 
 | Column | Type | Notes |
 |---|---|---|

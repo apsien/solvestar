@@ -1,4 +1,5 @@
-"""Route and pricing configuration (config/gateway/), validated when the gateway starts."""
+"""Route and pricing configuration (config/gateway/), and each tenant's gateway settings
+(config/tenants/<id>/gateway.yaml), validated when the gateway starts."""
 
 from decimal import Decimal
 from pathlib import Path
@@ -98,3 +99,49 @@ def load_config(routes_file: Path, pricing_file: Path) -> GatewayConfig:
     routes = yaml.safe_load(routes_file.read_text())["routes"]
     pricing = yaml.safe_load(pricing_file.read_text())
     return GatewayConfig.model_validate({"routes": routes, "pricing": pricing})
+
+
+class Budget(_Config):
+    """Spending in US dollars per period. Soft: a warning; hard: calls are refused."""
+
+    soft_usd: Decimal | None = Field(default=None, gt=0)
+    hard_usd: Decimal | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _soft_below_hard(self) -> Self:
+        if self.soft_usd and self.hard_usd and self.soft_usd >= self.hard_usd:
+            raise ValueError("soft_usd must be below hard_usd")
+        return self
+
+
+class Budgets(_Config):
+    daily: Budget = Budget()  # the UTC day
+    monthly: Budget = Budget()  # the UTC calendar month
+
+
+class TenantSettings(_Config):
+    """A tenant's gateway settings: the gateway serves only tenants that have them."""
+
+    budgets: Budgets
+    calls_per_minute: int = Field(default=600, gt=0)
+    # Routes replaced for this tenant, for example to use other models; same names and kinds.
+    routes: dict[str, Route] = {}
+
+
+def load_tenants(tenants_dir: Path, config: GatewayConfig) -> dict[str, TenantSettings]:
+    """Every tenant's settings (config/tenants/<id>/gateway.yaml), checked against the
+    routes and prices."""
+    tenants = {}
+    for path in sorted(tenants_dir.glob("*/gateway.yaml")):
+        settings = TenantSettings.model_validate(yaml.safe_load(path.read_text()) or {})
+        for name, route in settings.routes.items():
+            default = config.routes.get(name)
+            if default is None or default.kind != route.kind:
+                raise ValueError(f"{path}: no {route.kind} route {name!r} to replace")
+            unpriced = sorted(
+                {t.model for t in route.targets if t.model not in config.pricing.models}
+            )
+            if unpriced:
+                raise ValueError(f"{path}: models without prices: {unpriced}")
+        tenants[path.parent.name] = settings
+    return tenants

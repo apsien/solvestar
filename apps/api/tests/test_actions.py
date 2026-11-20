@@ -264,7 +264,7 @@ async def test_a_verified_account_cancels_its_processing_order(engine: AsyncEngi
     assert (method, key) == ("cancel_order", action.idempotency_key)
     assert (action.status, action.mode, action.policy_outcome) == ("succeeded", "live", "allow")
     assert (action.tool, action.order_id, action.attempts) == ("cancel_order", "EO-200001", 1)
-    assert action.policy_version == 2
+    assert action.policy_version == 5
     assert action.result["status"] == "cancelled"
     (event,) = await _events(engine, done.conversation_id)
     assert (event.event, event.actor) == ("action.succeeded", "ai")
@@ -417,8 +417,10 @@ async def test_a_policy_saved_in_the_console_is_enforced_and_described(
     for old, new in [
         ("gt: 100", "gt: 500"),
         ("Refunds over $100 are", "Refunds over $500 are"),
-        ("amount: { gt: 50 }", "amount: { gt: 500 }"),
+        ("toward the $100", "toward the $500"),
+        ("order_refund_total: { gt: 50 }", "order_refund_total: { gt: 500 }"),
         ("Refunds over $50 for", "Refunds over $500 for"),
+        ("toward the $50.", "toward the $500."),
     ]:
         assert old in source
         source = source.replace(old, new)
@@ -681,6 +683,29 @@ async def _status(engine: AsyncEngine, conversation_id: uuid.UUID) -> str:
             select(Conversation.status).where(Conversation.id == conversation_id)
         )
     return str(status)
+
+
+async def test_smaller_refunds_on_one_order_count_toward_the_review_threshold(
+    engine: AsyncEngine,
+) -> None:
+    # $45 for damage needs no review; $40 more on the same order makes $85, over the $50
+    # that damage refunds are reviewed from.
+    shop = _shop(delivered())
+    approvals = FakeApprovals()
+    gateway = ScriptedGateway()
+    agent = _agent(engine, gateway, shop, approvals=approvals)
+    ref = _ref()
+    await _sign_in(agent, gateway, shop, ref)
+    gateway.replies += [_check(shop), calls(_refund("45")), answer("Refunded $45.")]
+    await _turn(agent, ref, "123456. My tent arrived torn; refund $45")
+    gateway.replies += [calls(_refund("40", tool_id="toolu_b")), answer("Sent for review.")]
+
+    done = await _turn(agent, ref, "And $40 more please")
+
+    first, second = sorted(await _actions(engine, done.conversation_id), key=lambda a: a.created_at)
+    assert (first.status, second.status) == ("succeeded", "pending_approval")
+    assert second.rule_ids == ["refund-approval-damage-claim"]
+    assert len(shop.store.orders["EO-200002"].refunds) == 1
 
 
 async def test_an_action_needing_approval_waits_for_a_decision(engine: AsyncEngine) -> None:

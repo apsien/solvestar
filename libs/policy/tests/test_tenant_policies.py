@@ -31,6 +31,7 @@ REFUND = RETURN | {
     "claimed_reason": "damaged",
     "amount": 40,
     "amount_exceeds_refundable": False,
+    "order_refund_total": 40,  # no earlier refunds on the order
     "customer_refunds_last_90d": 0,
     "shipment_lost": False,
 }
@@ -103,7 +104,12 @@ CASES: list[tuple[str, dict[str, Any], str, list[str]]] = [
     ),
     # Refunds for damaged, defective, or wrong items.
     ("issue_refund", REFUND, "allow", []),
-    ("issue_refund", REFUND | {"claimed_reason": "wrong_item", "amount": 50}, "allow", []),
+    (
+        "issue_refund",
+        REFUND | {"claimed_reason": "wrong_item", "amount": 50, "order_refund_total": 50},
+        "allow",
+        [],
+    ),
     ("issue_refund", REFUND | {"verification_level": "order"}, "deny", ["refund-needs-account"]),
     ("issue_refund", REFUND | {"claimed_reason": "changed_mind"}, "deny", ["refund-reason"]),
     ("issue_refund", REFUND | {"claimed_reason": "other"}, "deny", ["refund-reason"]),
@@ -123,13 +129,13 @@ CASES: list[tuple[str, dict[str, Any], str, list[str]]] = [
     ("issue_refund", REFUND | {"days_since_delivery": 31}, "deny", ["refund-damage-window"]),
     (
         "issue_refund",
-        REFUND | {"amount": 50.01},
+        REFUND | {"amount": 50.01, "order_refund_total": 50.01},
         "require_approval",
         ["refund-approval-damage-claim"],
     ),
     (
         "issue_refund",
-        REFUND | {"amount": 100.01},
+        REFUND | {"amount": 100.01, "order_refund_total": 100.01},
         "require_approval",
         ["refund-approval-amount", "refund-approval-damage-claim"],
     ),
@@ -140,14 +146,33 @@ CASES: list[tuple[str, dict[str, Any], str, list[str]]] = [
         ["refund-approval-velocity"],
     ),
     ("issue_refund", REFUND | {"customer_refunds_last_90d": 2}, "allow", []),
+    # Several smaller refunds on one order: the thresholds count the earlier ones.
+    (
+        "issue_refund",
+        REFUND | {"amount": 45, "order_refund_total": 90},
+        "require_approval",
+        ["refund-approval-damage-claim"],
+    ),
+    ("issue_refund", REFUND | {"amount": 5, "order_refund_total": 50}, "allow", []),
     # Refunds for lost packages.
-    ("issue_refund", LOST | {"amount": 100}, "allow", []),
+    ("issue_refund", LOST | {"amount": 100, "order_refund_total": 100}, "allow", []),
     ("issue_refund", LOST | {"shipment_lost": False}, "deny", ["refund-lost-not-lost"]),
-    ("issue_refund", LOST | {"amount": 140}, "require_approval", ["refund-approval-amount"]),
+    (
+        "issue_refund",
+        LOST | {"amount": 140, "order_refund_total": 140},
+        "require_approval",
+        ["refund-approval-amount"],
+    ),
+    (
+        "issue_refund",
+        LOST | {"amount": 60, "order_refund_total": 120},
+        "require_approval",
+        ["refund-approval-amount"],
+    ),
     # A deny wins over approvals.
     (
         "issue_refund",
-        REFUND | {"amount": 500, "amount_exceeds_refundable": True},
+        REFUND | {"amount": 500, "order_refund_total": 500, "amount_exceeds_refundable": True},
         "deny",
         ["refund-over-refundable"],
     ),

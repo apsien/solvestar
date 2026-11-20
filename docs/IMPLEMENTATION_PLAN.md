@@ -1817,6 +1817,10 @@ Built in two parts, each on its own branch and merged separately:
 - **One key per deployment,** in `.env` locally (Secrets Manager in AWS, 4.4); changing it isn't built (rows encrypted with the old key would need re-encrypting).
 - **No backfill:** rows from before stay as they were, and are read as they are; the migration converts the two columns to bytes with their JSON unchanged.
 
+### During 2.8
+
+- **Split refunds count toward the review thresholds** (`fix/refund-split`): an eval case for 2.8 found that a refund could be split to get around a review. The thresholds compared each refund alone, so $45 and then $40 for a damaged item each stayed under the $50 review limit (the same amount twice is one request, by its idempotency key). A new fact, `order_refund_total` (the requested amount plus the refunds already made on the order), replaces `amount` in `refund-approval-amount` and `refund-approval-damage-claim`; the policies are Home's version 3 and Outdoor's version 5 (above the versions 3 and 4 saved in the console while testing 2.6 part C, so the file takes over again), and each rule's reason adds "Earlier refunds on the order count toward the $100" (or $50). Tests: the new fact, policy cases for a second refund over each threshold and a small one under it, and the executor sending a $40 refund after a $45 one for approval (it fails with the old rule). No model calls ($0).
+
 ## Phase 3: Email channel
 
 | Item | Scope | Acceptance criteria |

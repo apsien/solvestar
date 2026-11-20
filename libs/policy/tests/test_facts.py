@@ -143,6 +143,13 @@ def test_refund_amount_against_what_is_left_to_refund() -> None:
     assert facts(refund_of("48.01"))["amount"] == Decimal("48.01")
 
 
+def test_the_order_refund_total_counts_earlier_refunds_on_the_order() -> None:
+    o = order(refunds=[refund("45", days_ago=1)])
+    other = order(id="EO-2", refunds=[refund("70", days_ago=1)])  # another order's
+    assert facts(refund_of("45"), o, customer_orders=[other])["order_refund_total"] == 90
+    assert facts(refund_of("45"))["order_refund_total"] == 45
+
+
 def test_refunds_in_the_last_90_days_across_the_customers_orders() -> None:
     this = order(refunds=[refund("5", days_ago=5)])
     other = order(id="EO-2", refunds=[refund("5", days_ago=90), refund("5", days_ago=91)])

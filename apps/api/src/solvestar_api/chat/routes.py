@@ -16,6 +16,9 @@ the conversation. A message may carry a client message id: a repeat of one alrea
 answered (a network retry, a double click) gets 409 instead of a second reply.
 
 Reply events:
+  notice     {"text"}              before the reply: card numbers, ID numbers, or passwords
+                                   were removed from the customer's message (a fixed text;
+                                   the message is stored without them)
   delta      {"text"}              reply text as it is written
   status     {"text"}              what the assistant is doing ("Looking up your order…")
   escalated  {}                    the conversation is now with the support team
@@ -41,7 +44,15 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from solvestar_api.agent.agent import Agent, AgentEvent, Escalated, TextDelta, ToolCalled, TurnDone
+from solvestar_api.agent.agent import (
+    Agent,
+    AgentEvent,
+    Escalated,
+    Notice,
+    TextDelta,
+    ToolCalled,
+    TurnDone,
+)
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.triage import MAX_MESSAGE_CHARS
 from solvestar_api.chat.guard import ChatGuard
@@ -247,6 +258,8 @@ async def _run_turn(
 
 async def _event(chat: ChatService, tenant_id: str, event: AgentEvent) -> str | None:
     match event:
+        case Notice(text=text):
+            return _sse("notice", {"text": text})
         case TextDelta(text=text):
             return _sse("delta", {"text": text})
         case ToolCalled(name=name) if name in STATUS:

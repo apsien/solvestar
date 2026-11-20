@@ -17,6 +17,7 @@ import uuid
 from solvestar_api.agent.agent import (
     Agent,
     Escalated,
+    Notice,
     TextDelta,
     ToolCalled,
     ToolFinished,
@@ -27,6 +28,7 @@ from solvestar_api.agent.store import AgentStore
 from solvestar_api.services import build_services
 from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
+from solvestar_pii import logs
 
 CHANNEL = "chat"
 DIM, RESET = "\033[2m", "\033[0m"
@@ -87,6 +89,8 @@ async def chat(tenant_id: str, conversation: str) -> None:
                         _note(f"[tool] {name} {args}")
                     case ToolFinished(name=name, is_error=is_error, summary=summary):
                         _note(f"[tool] {name}: {'error: ' if is_error else ''}{summary}")
+                    case Notice(text=notice):
+                        print(f"\nagent> {notice}")
                     case Escalated(reason=reason):
                         if started:
                             print()
@@ -110,6 +114,7 @@ async def _history(store: AgentStore, tenant_id: str, ref: str) -> list[tuple[st
 
 
 def main() -> None:
+    logs.install()  # no card numbers, ID numbers, or passwords in the logs (DESIGN.md §15)
     parser = argparse.ArgumentParser(prog="python -m solvestar_api.agent")
     parser.add_argument("--tenant", default="eastwind-outdoor")
     parser.add_argument("--conversation", default=f"cli-{uuid.uuid4().hex[:8]}")

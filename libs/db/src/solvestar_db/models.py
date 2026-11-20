@@ -141,7 +141,7 @@ class Message(Base):
     conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
     tenant_id: Mapped[str] = _tenant_fk()
     role: Mapped[str]
-    body: Mapped[str]  # PII-masked once masking is enabled (DESIGN.md §15)
+    body: Mapped[str]  # prohibited data removed (DESIGN.md §15); personal data from 2.7 part B
     pii_tokens: Mapped[bytes | None] = mapped_column(LargeBinary)  # encrypted placeholder map
     created_at: Mapped[datetime] = _created_at()
     trace_id: Mapped[str | None]
@@ -444,7 +444,7 @@ class ContentGap(Base):
 
     id: Mapped[uuid.UUID] = _uuid_pk()
     tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"))
-    query: Mapped[str]  # as typed; PII masking arrives in Phase 2 (ADR-015)
+    query: Mapped[str]  # the model's search: prohibited data never reaches it (§15)
     kb_version_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("kb_versions.id", ondelete="SET NULL")
     )

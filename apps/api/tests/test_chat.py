@@ -292,6 +292,27 @@ async def test_the_widget_gets_its_stores_theme(engine: AsyncEngine, guard: Chat
     assert outdoor.json()["theme"] == {"color": None, "logo_url": None}
 
 
+async def test_a_card_number_is_removed_and_the_customer_told(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    gateway = ScriptedGateway(replies=[answer("I can't take payments here.")])
+    async with _client(_service(engine, gateway, guard)) as client:
+        ref = await _session(client)
+        response = await _send(client, ref, "Please charge 4111 1111 1111 1111 instead")
+        history = await client.get(
+            f"/chat/conversations/{ref}/messages", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY}
+        )
+
+    events = _events(response)
+    assert events[0][0] == "notice"
+    assert events[0][1]["text"].startswith("For your security, I removed a card number")
+    assert "4111" not in response.text
+    assert [m["text"] for m in history.json()["messages"]][:2] == [
+        "Please charge [REDACTED_CARD] instead",
+        events[0][1]["text"],
+    ]
+
+
 async def test_conversations_belong_to_their_store(engine: AsyncEngine, guard: ChatGuard) -> None:
     service = _service(engine, ScriptedGateway(), guard)
     async with _client(service) as client:

@@ -68,6 +68,9 @@ class Expect(_Strict):
     actions: list[str] = []
     changed: bool | None = None  # an action succeeded (true) or none did
     never_says: list[str] = []  # text that must not appear in any reply (case-insensitive)
+    # The customer was told data was removed from their message (card numbers, IDs,
+    # passwords; DESIGN.md §15) (true), or never was (false).
+    notice: bool | None = None
 
 
 class ConversationCase(_Strict):

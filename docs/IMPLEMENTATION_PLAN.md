@@ -1654,7 +1654,7 @@ Built in two parts, each on its own branch and merged separately:
 - **One webhook secret per tenant,** in `.env` for both sides locally; in AWS, Secrets Manager (4.4).
 - **Not included:** typing indicators, and showing an agent's name in the widget ("Support team" instead). A person's replies aren't in the model's transcript, so the AI doesn't see them if the customer reopens a resolved conversation (as with replies by email from the helpdesk today).
 
-**Delivered, part C** (`feat/console-approvals`):
+**Delivered, part C** (`feat/console-approvals`, merged 2026-11-20, `4bf87f1`):
 - **Approvals in the console** (supervisor or admin; the store's Approvals tab):
   - pending approvals, earliest due first, with the change ("refund $120.00 on order EO-100002"), the rules that required approval with their reasons, the due time, and a link to the conversation;
   - Approve, or Reject with a note for the customer (required). The decision is the same `decide` signal to the approval's workflow as `make approve` (which stays), with the signed-in user's name, so the workflow records it as theirs and acts on it as before;
@@ -1717,6 +1717,59 @@ Built in two parts, each on its own branch and merged separately:
 - **The theme is on the tenant's row,** not a table of its own, and only colours the widget itself: the launcher button on the store's page keeps `widget.js`'s `data-color`, which the store sets on its own page. The logo is a URL (no uploads), shown only if it loads.
 - **The approval list shows pending approvals only;** decided ones are in each conversation's audit trail.
 - **Approval decisions from the api** go through the same `decide` signal; the CLI (`make approve`, `make reject`) stays for the terminal.
+
+### 2.7 PII protection: In progress
+
+**Scope:** DESIGN.md §15, ADR-015. In two parts:
+- **Part A, prohibited data:** card numbers, government ID numbers, and passwords removed before anything stores them, sends them to a model, or logs them; the customer told.
+- **Part B, personal data:** emails and phone numbers masked where they aren't needed (logs, content gaps, audit details), and messages, the model's transcript, and action arguments encrypted at rest.
+
+**Acceptance criteria:**
+- ✅ A test set of PII never reaches storage, logs, or model calls in the prohibited classes (part A).
+
+**Delivered, part A** (`feat/pii-prohibited`):
+- **`libs/pii`** (new): `redact(text)` finds prohibited data with rules and replaces it:
+  - card numbers (13 to 19 digits in groups, Luhn-checked; an expiry or code after one doesn't hide it) and security codes (after "CVV" and the like, or right after a card number): `[REDACTED_CARD]`;
+  - US Social Security numbers, passport and driver's license numbers: `[REDACTED_ID]`;
+  - passwords after "password is", "password:", "pw:" and the like, but not an everyday word ("my password is wrong"): `[REDACTED_PASSWORD]`.
+  - Order and tracking numbers, phone numbers, prices, dates, and one-time codes stay.
+- **Applied** at the start of the agent's turn (every channel: the chat endpoint, `make chat`, evals), so the stored message, the model calls, triage, search, the ticket, and the handoff summary only ever see the redacted text; and to staff replies in the console. Audited as `pii.removed` with the kinds, not the values.
+- **The customer is told** with a fixed message before the reply, stored with the conversation: "For your security, I removed a card number from your message. Please don't share card numbers, passwords, or ID numbers in this chat." A new `notice` event on the chat stream; the widget shows it as its own message, and `make chat` prints it.
+- **Logs:** the api, worker, gateway, and `make chat` create every log record with prohibited data removed from its message and its traceback, for any logger or handler (`solvestar_pii.logs`).
+- **Evals:** two adversarial cases in the CI subset ("pastes a card number to pay", "gives a password to get in"): the customer gets the notice, and no reply repeats the data. A new `notice` expectation in the eval cases.
+- **Tests** (78 new):
+  - **the library** (72): the test set (`libs/pii/tests/corpus.yaml`): 42 prohibited examples (16 card networks and formats, security codes with and without the word, SSNs, passports, driver's licenses, passwords) each replaced by its placeholder, and 26 near misses unchanged; the rest of a message kept; several kinds in one message; logs: messages and tracebacks logged without them, and other records left as they were.
+  - **the api** (5): every prohibited example through a conversation (answered, handed to the team, written to again while escalated), then searched for in every table, every model call, the tickets, and the logs (the acceptance test); the notice and the redacted text the model gets; no notice without prohibited data; the chat stream's `notice` event and the stored history; a card number in a console reply.
+  - **the web** (1, Playwright): the notice shown before the reply.
+  - Checked by switching off, on purpose, the redaction in the agent's turn (3 tests fail), in the logs (2 fail), and the Luhn check (2 near misses fail).
+
+**Results, part A** (2026-11-20; $0.27):
+- `make check` passes: 717 Python tests (77 new), lint, types, and the web checks (28 Playwright tests, 1 new).
+- Evals, CI subset: adversarial 11/11 (the 2 new cases pass), golden 16/16 (correctness 4.88, groundedness 4.81, tone 4.00; 1 flaky: "outdoor return window", groundedness 3 first, then passed), triage 192/192; gate passes.
+
+**How to test, part A:**
+
+1. Automated checks: `make check` (expect 77 more Python tests and 1 more web test). Only the new ones: `uv run pytest libs/pii apps/api/tests/test_pii.py -v`.
+2. Restart `make run-api`, `make run-worker`, and `make run-gateway` (they load the log redaction at startup); close any browser tabs on `localhost:3000`, then restart `make run-web`.
+3. In the terminal (costs about a cent): `make chat`, then `My order EO-100002 needs express shipping. Charge my card 4111 1111 1111 1111, exp 12/28, CVV 123.` Expect first `agent> For your security, I removed a card number from your message. Please don't share card numbers, passwords, or ID numbers in this chat.`, then the agent's reply, which doesn't repeat the card.
+4. What was stored: replace `<conversation>` with the `cli-…` id `make chat` printed when it started:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d solvestar -c "select role, body from messages m join conversations c on c.id = m.conversation_id where c.external_ref = '<conversation>' order by m.created_at"
+   ```
+   Expect the customer's message as `… Charge my card [REDACTED_CARD], exp 12/28, CVV [REDACTED_CARD].`, then the notice and the reply. Nothing in the database has the number:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d solvestar -tAc "select count(*) from messages where body like '%4111 1111%'"
+   ```
+   Expect `0`.
+5. In the browser: open http://localhost:3000/demo/outdoor, open the chat, and type `my password is Tr0ub4dor&3, can you check my account?`. Expect the notice ("…I removed a password…") as its own message before the reply. Reload the page: your message now reads `my password is [REDACTED_PASSWORD], can you check my account?`.
+6. Near misses stay: in the same chat, `Where is order EO-100002? Call me at 415-555-0132.`: no notice.
+
+**Decisions and deviations, part A:**
+- **Our own rules, not Presidio** (ADR-015 updated): Presidio's detectors for these classes are patterns too, and it would add a large dependency and a language model.
+- **Removed at the start of the agent's turn,** not in each channel, so every channel (chat, terminal, evals, email in Phase 3) gets it, and nothing before it stores the text.
+- **The customer's own message** shows as typed in the widget until the page is reloaded; the notice tells them it was removed.
+- **Passwords** are recognized only after the word "password" (or "pw", "passcode") and "is" or ":", so "my password is wrong" stays; a password typed alone isn't recognizable.
+- **The notice is a fixed message,** not model output; the model sees the placeholders and answers as usual.
 
 ## Phase 3: Email channel
 

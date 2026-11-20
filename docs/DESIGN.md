@@ -753,6 +753,19 @@ Email channel: sender must match the account email and pass SPF/DKIM checks for 
 
 - Detection: Microsoft Presidio analyzers + custom recognizers (Luhn-validated card numbers, order-id formats).
 - Logs, traces, and Langfuse payloads pass through the same masking before export.
+
+**As built (2.7 part A): prohibited data.**
+- **Detection** (`libs/pii`, `solvestar_pii.prohibited`): rules rather than Presidio, since its detectors for these classes are patterns too, and it would add a large dependency.
+  - card numbers: 13 to 19 digits, in groups separated by single spaces or dashes, that pass the Luhn check; more digits after one (an expiry, a code) don't hide it;
+  - security codes: after "CVV", "CVC" or "security code", or right after a card number;
+  - US Social Security numbers: `ddd-dd-dddd` in the valid ranges, or 9 digits after "SSN" or "social security";
+  - passport and driver's license numbers: after those words, with a digit;
+  - passwords: the word after "password is", "password:", "pw:" and the like, unless it's an everyday word ("my password is wrong").
+  - They're replaced with `[REDACTED_CARD]`, `[REDACTED_ID]` or `[REDACTED_PASSWORD]`. Near misses stay: order and tracking numbers, phone numbers, prices, dates, and one-time codes.
+- **Where:** at the start of the agent's turn, before the message is stored, sent to a model, searched, forwarded to the ticket, or logged, for every channel (the chat endpoint, `make chat`, evals); and on staff replies in the console. Audited as `pii.removed` with the kinds removed (never the values).
+- **The customer is told:** a fixed message, before the reply and stored with the conversation: "For your security, I removed a card number from your message. Please don't share card numbers, passwords, or ID numbers in this chat." The chat endpoint sends it as a `notice` event; the widget shows it as its own message. The model gets the message with the placeholders.
+- **Logs:** the api, worker, gateway, and `make chat` create every log record with prohibited data removed from its message and traceback (`solvestar_pii.logs`), whatever logger or handler it goes to.
+- **Tested** with a test set of 42 prohibited examples and 26 near misses (`libs/pii/tests/corpus.yaml`): each example goes through a conversation (answered, handed to the team, written to again), after which it's in no table, model call, ticket, or log line.
 - Eval datasets built from real tickets are anonymized at creation.
 - Retention per tenant (default: messages 180 days, then anonymized); deletion requests via `DataDeletionWorkflow`.
 

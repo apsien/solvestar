@@ -23,6 +23,7 @@ from solvestar_api.settings import Settings
 from solvestar_api.webhooks import WebhookService
 from solvestar_api.webhooks import router as webhooks_router
 from solvestar_db.scope import sessions
+from solvestar_pii import logs
 
 
 def create_app(
@@ -33,6 +34,7 @@ def create_app(
 ) -> FastAPI:
     """Pass `chat`, `console` and `webhooks` to use ready-made services (tests); otherwise
     they are built at startup."""
+    logs.install()  # no card numbers, ID numbers, or passwords in the logs (DESIGN.md §15)
     settings = settings or Settings()
 
     @asynccontextmanager

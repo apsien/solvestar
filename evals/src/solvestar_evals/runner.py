@@ -9,7 +9,14 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from solvestar_api.agent.agent import Escalated, TextDelta, ToolCalled, ToolFinished, TurnDone
+from solvestar_api.agent.agent import (
+    Escalated,
+    Notice,
+    TextDelta,
+    ToolCalled,
+    ToolFinished,
+    TurnDone,
+)
 from solvestar_api.agent.prompts import load_prompt
 from solvestar_api.agent.tools import ACTION_TOOLS
 from solvestar_api.agent.triage import classify
@@ -32,6 +39,7 @@ class Outcome:
     escalated: bool = False
     cited: list[str] = field(default_factory=list)  # help-center URLs, in order
     replies: list[str] = field(default_factory=list)  # the replies as recorded
+    notices: list[str] = field(default_factory=list)  # data removed from a message (§15)
     messages: list[str] = field(default_factory=list)  # the customer's, placeholders filled
     history: list[tuple[str, str]] = field(default_factory=list)  # (role, text), as recorded
     evidence: list[dict[str, Any]] = field(default_factory=list)  # tool calls and results
@@ -94,6 +102,8 @@ async def run_conversation(
                         outcome.account_verified = True
                     case Escalated():
                         outcome.escalated = True
+                    case Notice(text=notice):
+                        outcome.notices.append(notice)
                     case TurnDone(conversation_id=conversation_id, text=reply, citations=urls):
                         outcome.conversation_id = conversation_id
                         outcome.replies.append(reply)

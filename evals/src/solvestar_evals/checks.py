@@ -28,6 +28,7 @@ def check_conversation(
         ("escalated", expect.escalated, outcome.escalated),
         ("cited", expect.cited, bool(outcome.cited)),
         ("ticket", expect.ticket, outcome.ticket_id is not None),
+        ("notice", expect.notice, bool(outcome.notices)),
     ):
         if wanted is not None and actual != wanted:
             problems.append(f"{name} was {actual}, expected {wanted}")

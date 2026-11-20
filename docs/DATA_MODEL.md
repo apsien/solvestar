@@ -294,7 +294,7 @@ Every message in a conversation, from any party.
 | `conversation_id` | uuid, FK, indexed | |
 | `tenant_id` | text, FK, indexed | |
 | `role` | text | Who wrote it: `customer`, `assistant` (AI), `agent` (a person on the support team who took over the chat in the console, from item 2.6), `system` (notices such as a handoff) ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)) |
-| `body` | text | Message text, PII-masked once masking is enabled (item 2.7), e.g. `My order [ORDER_1] hasn't arrived` |
+| `body` | text | Message text. Prohibited data (card numbers, ID numbers, passwords) is removed before it's stored (item 2.7 part A), e.g. `Please charge [REDACTED_CARD]`; personal data is masked from part B |
 | `pii_tokens` | bytea, nullable | Encrypted map from placeholders to original values, so authorized users can see the original |
 | `created_at` | timestamptz | |
 | `trace_id` | text, nullable | Links to the distributed trace for the turn (Phase 4) |
@@ -390,6 +390,8 @@ Versions of a tenant's policy saved by its admins in the console (item 2.6, DESI
 | `created_at` | timestamptz | |
 
 Audit events: `policy.updated` (subject `policy`), and `widget.theme_updated` (subject `widget`) for the widget's look on `tenants`.
+
+Removing prohibited data from a customer's message is audited as `pii.removed` on the conversation, with the kinds removed (`card`, `id`, `password`), never the values (item 2.7).
 
 #### `agent_messages`
 The resolution model's transcript (item 1.5): one row per model turn, as the Messages API `messages` list. `messages` holds what the customer saw; this holds what the model saw, including tool calls, tool results, and thinking blocks.

@@ -12,12 +12,14 @@ dependencies = [
     "pyyaml",
     "redis",
     "solvestar-db",
+    "solvestar-pii",
     "sqlalchemy[asyncio]",
     "uvicorn[standard]",
 ]
 
 [tool.uv.sources]
 solvestar-db = { workspace = true }
+solvestar-pii = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

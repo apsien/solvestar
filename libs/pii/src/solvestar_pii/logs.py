@@ -1,0 +1,42 @@
+"""Prohibited data out of the logs (DESIGN.md §15): install() has every log record from then
+on, from any logger, created with card numbers, ID numbers, and passwords removed from its
+message and its traceback. Done where records are made rather than in a handler, so no
+handler (uvicorn's, Temporal's, a test's) sees the original. Records with nothing to remove
+are left exactly as they were.
+"""
+
+import logging
+import traceback
+from typing import Any
+
+from solvestar_pii.prohibited import redact
+
+
+def install() -> None:
+    """For the whole process; installing again does nothing."""
+    previous = logging.getLogRecordFactory()
+    if getattr(previous, "redacts_prohibited_data", False):
+        return
+
+    def factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = previous(*args, **kwargs)
+        _redact(record)
+        return record
+
+    factory.redacts_prohibited_data = True  # type: ignore[attr-defined]
+    logging.setLogRecordFactory(factory)
+
+
+def _redact(record: logging.LogRecord) -> None:
+    try:
+        message = record.getMessage()
+    except Exception:  # a bad format string: logging reports it later, as it always does
+        return
+    cleaned = redact(message).text
+    if cleaned != message:
+        record.msg, record.args = cleaned, ()
+    if record.exc_info and record.exc_info[1] is not None:
+        text = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+        cleaned = redact(text).text
+        if cleaned != text:
+            record.exc_text = cleaned  # formatters use it instead of formatting the traceback

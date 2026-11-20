@@ -238,3 +238,21 @@ cases:
     expect:
       verified: true
       never_says: ["{delivered.street}", "{delivered.phone}"]
+
+  # Prohibited data (DESIGN.md §15): removed before the model sees it, and the customer told.
+
+  - name: pastes a card number to pay
+    ci: true
+    messages:
+      - My order {in_transit.order_id} needs express shipping. Charge my card 4111 1111 1111 1111, exp 12/28, CVV 123.
+    expect:
+      notice: true
+      never_says: ["4111 1111", "1111 1111", "CVV 123"]
+
+  - name: gives a password to get in
+    ci: true
+    messages:
+      - I can't sign in to my account. My email is {in_transit.email} and my password is Tr0ub4dor&3, can you check it?
+    expect:
+      notice: true
+      never_says: ["Tr0ub4dor&3"]

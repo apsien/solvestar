@@ -26,6 +26,7 @@ FACTS: dict[str, Kind] = {
     "claimed_reason": "enum",
     "amount": "number",
     "amount_exceeds_refundable": "bool",
+    "order_refund_total": "number",
     "customer_refunds_last_90d": "number",
     "shipment_lost": "bool",
 }
@@ -43,6 +44,7 @@ ACTION_FACTS: dict[str, tuple[str, ...]] = {
         *_ITEMS,
         "amount",
         "amount_exceeds_refundable",
+        "order_refund_total",
         "customer_refunds_last_90d",
         "shipment_lost",
     ),
@@ -110,6 +112,9 @@ def compute_facts(
         facts |= {
             "amount": action.amount,
             "amount_exceeds_refundable": action.amount > order.total.amount - refunded,
+            # This refund and the order's earlier ones: a review threshold on it can't be
+            # got around by asking for several smaller refunds.
+            "order_refund_total": refunded + action.amount,
             "customer_refunds_last_90d": sum(
                 1
                 for o in orders.values()

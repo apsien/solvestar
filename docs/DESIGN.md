@@ -486,9 +486,9 @@ rules:
 
   - id: refund-approval-amount
     action: issue_refund
-    when: { amount: { gt: 100 } }
+    when: { order_refund_total: { gt: 100 } }
     outcome: require_approval
-    reason: Refunds over $100 are reviewed by the support team first.
+    reason: Refunds over $100 are reviewed by the support team first. Earlier refunds on the order count toward the $100.
 
   - id: refund-approval-velocity
     action: issue_refund
@@ -517,6 +517,7 @@ defaults:
 | `includes_final_sale` | bool | The order lines in the request | Returns, refunds |
 | `claimed_reason` | `damaged`, `defective`, `wrong_item`, `lost`, `changed_mind`, `other` | The model's request | Returns, refunds |
 | `amount`, `amount_exceeds_refundable` | number, bool | The requested amount; the order total less refunds made | Refunds |
+| `order_refund_total` | number | The requested amount plus the refunds already made on the order, so a review threshold can't be got around with several smaller refunds | Refunds |
 | `customer_refunds_last_90d` | number | Refunds across the customer's orders | Refunds |
 | `shipment_lost` | bool | Shipments with the items: no tracking update for 7 days, or 5 or more business days past the estimate (the help center's rule) | Refunds |
 

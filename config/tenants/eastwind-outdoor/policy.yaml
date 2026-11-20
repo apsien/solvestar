@@ -2,7 +2,7 @@
 # help-center articles: return policy, change or cancel an order, damaged or defective items,
 # delayed or lost packages, final sale items. Any deny wins, then any require_approval, then
 # the default. Change the version with every change; decisions record it.
-version: 2
+version: 5
 
 rules:
   # Verification (DESIGN.md §14.2): account actions need a verified account.
@@ -102,17 +102,17 @@ rules:
 
   - id: refund-approval-amount
     action: issue_refund
-    when: { amount: { gt: 100 } }
+    when: { order_refund_total: { gt: 100 } }
     outcome: require_approval
-    reason: Refunds over $100 are reviewed by the support team first.
+    reason: Refunds over $100 are reviewed by the support team first. Earlier refunds on the order count toward the $100.
 
   - id: refund-approval-damage-claim
     action: issue_refund
     when:
       claimed_reason: { in: [damaged, defective, wrong_item] }
-      amount: { gt: 50 }
+      order_refund_total: { gt: 50 }
     outcome: require_approval
-    reason: Refunds over $50 for damaged, defective, or wrong items are reviewed by the support team first.
+    reason: Refunds over $50 for damaged, defective, or wrong items are reviewed by the support team first. Earlier refunds on the order count toward the $50.
 
   - id: refund-approval-velocity
     action: issue_refund

@@ -545,7 +545,8 @@ async def test_a_supervisor_sees_the_stores_pending_approvals_with_their_rules(
     assert row["rules"] == [
         {
             "id": "refund-approval-amount",
-            "reason": "Refunds over $100 are reviewed by the support team first.",
+            "reason": "Refunds over $100 are reviewed by the support team first. Earlier "
+            "refunds on the order count toward the $100.",
         }
     ]
 

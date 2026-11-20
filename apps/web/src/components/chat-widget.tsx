@@ -65,6 +65,7 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
   const [busy, setBusy] = useState(false);
   const [escalated, setEscalated] = useState(false);
   const [takenOver, setTakenOver] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
   const framed = useSyncExternalStore(
     noSubscription,
@@ -241,6 +242,10 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
     void send({ text, clientMessageId: crypto.randomUUID() });
   }
 
+  // The store's theme (set by its admins in the console): header colour and logo.
+  const color = info?.theme?.color ?? undefined;
+  const logo = info?.theme?.logo_url ?? undefined;
+
   if (unavailable) {
     return (
       <Shell>
@@ -253,16 +258,32 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
 
   return (
     <Shell>
-      <header className="flex items-center gap-2 border-b px-4 py-3">
-        <MessageCircle className="size-5 shrink-0" aria-hidden />
+      <header
+        className={cn("flex items-center gap-2 border-b px-4 py-3", color && "text-white")}
+        style={color ? { backgroundColor: color } : undefined}
+      >
+        {logo && !logoFailed ? (
+          // eslint-disable-next-line @next/next/no-img-element -- any site's logo, by URL
+          <img
+            src={logo}
+            alt=""
+            className="size-6 shrink-0 rounded object-contain"
+            onError={() => setLogoFailed(true)} // a wrong URL: the chat icon instead
+          />
+        ) : (
+          <MessageCircle className="size-5 shrink-0" aria-hidden />
+        )}
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold">{info?.brand ?? "Chat"}</h1>
-          <p className="text-xs text-muted-foreground">AI assistant</p>
+          <p className={cn("text-xs", color ? "text-white/80" : "text-muted-foreground")}>
+            AI assistant
+          </p>
         </div>
         {framed && (
           <Button
             variant="ghost"
             size="icon"
+            className={color ? "hover:bg-white/20 hover:text-white" : undefined}
             aria-label="Close chat"
             onClick={() => window.parent.postMessage({ type: "solvestar:close" }, "*")}
           >
@@ -343,7 +364,11 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
               }
             }}
           />
-          <Button type="submit" disabled={busy || !draft.trim()}>
+          <Button
+            type="submit"
+            disabled={busy || !draft.trim()}
+            style={color ? { backgroundColor: color } : undefined}
+          >
             Send
           </Button>
         </div>

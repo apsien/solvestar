@@ -42,6 +42,7 @@ from solvestar_api.agent.approvals import ApprovalSteps
 from solvestar_api.agent.orders import NOT_VERIFIED
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.tools import RefundInput
+from solvestar_api.policies import Policies
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import ActionsConfig, TenantConfig, load_tenant_configs
@@ -405,6 +406,44 @@ async def test_a_repeated_action_returns_the_first_result(engine: AsyncEngine) -
     assert len(shop.store.orders["EO-200002"].refunds) == 1
     (action,) = await _actions(engine, done.conversation_id)
     assert action.attempts == 1
+
+
+async def test_a_policy_saved_in_the_console_is_enforced_and_described(
+    engine: AsyncEngine,
+) -> None:
+    # Outdoor's admin raises the approval threshold for refunds from $100 (and $50 for
+    # damage) to $500: a $120 refund for a damaged tent no longer needs approval.
+    source = (REPO_ROOT / "config" / "tenants" / TENANT / "policy.yaml").read_text()
+    for old, new in [
+        ("gt: 100", "gt: 500"),
+        ("Refunds over $100 are", "Refunds over $500 are"),
+        ("amount: { gt: 50 }", "amount: { gt: 500 }"),
+        ("Refunds over $50 for", "Refunds over $500 for"),
+    ]:
+        assert old in source
+        source = source.replace(old, new)
+    shop = _shop(delivered())
+    gateway = ScriptedGateway()
+    agent = _agent(engine, gateway, shop)
+    tenants = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
+    policies = Policies(sessions(engine), tenants, REPO_ROOT / "config" / "tenants")
+    saved = await policies.save(TENANT, source, tenants[TENANT].policy.version, "ada")
+    try:
+        ref = _ref()
+        await _sign_in(agent, gateway, shop, ref)
+        gateway.replies += [_check(shop), calls(_refund("120")), answer("Refunded $120.")]
+
+        done = await _turn(agent, ref, "123456. My tent arrived torn; refund $120")
+    finally:
+        async with engine.begin() as conn:  # the module's other tests use the policy file
+            await conn.execute(sql("DELETE FROM policies"))
+
+    assert json.loads(_results(gateway)[-1]["content"])["refunded"] == "120.00 USD"
+    (action,) = await _actions(engine, done.conversation_id)
+    assert (action.status, action.policy_version) == ("succeeded", saved.version)
+    system = gateway.resolution_requests()[-1]["system"][0]["text"]
+    assert "Refunds over $500 are reviewed" in system
+    assert "Refunds over $100" not in system
 
 
 async def test_retries_with_the_same_key_until_the_store_answers(engine: AsyncEngine) -> None:

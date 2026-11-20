@@ -18,8 +18,8 @@ from typing import Literal, Protocol
 from temporalio.client import Client
 
 from solvestar_api.agent.actions import ApprovalStarter
+from solvestar_api.agent.approvals import DECIDE_SIGNAL, ApprovalInput, Decision
 from solvestar_api.agent.approvals import WORKFLOW as APPROVAL_WORKFLOW
-from solvestar_api.agent.approvals import ApprovalInput
 from solvestar_db.models import Approval
 
 logger = logging.getLogger(__name__)
@@ -72,6 +72,15 @@ class TemporalWorkflows:
                 id=approval.workflow_id,
                 task_queue=self._task_queue,
             ),
+            self.TIMEOUT.total_seconds(),
+        )
+
+    async def decide(self, workflow_id: str, decision: Decision) -> None:
+        """A person's decision for an approval's workflow (the console, `make approve`).
+        Raises if Temporal can't be reached."""
+        client = await self.client()
+        await asyncio.wait_for(
+            client.get_workflow_handle(workflow_id).signal(DECIDE_SIGNAL, decision),
             self.TIMEOUT.total_seconds(),
         )
 

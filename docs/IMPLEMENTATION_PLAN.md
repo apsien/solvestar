@@ -1492,7 +1492,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Budgets per UTC day and month,** not each tenant's time zone.
 - **Rate limits are shared with evals' runs** on the same Redis (keyed by tenant); 600 a minute leaves room for both.
 
-### 2.6 Console and access: In progress
+### 2.6 Console and access: Done
 
 **Scope:** DESIGN.md §14.1. In three parts, each on its own branch:
 - **Part A, sign-in and access:** Keycloak's realm, sign-in in the web app, the api's role and store checks, and read-only conversations.
@@ -1500,8 +1500,8 @@ Built in two parts, each on its own branch and merged separately:
 - **Part C, approvals and admin basics:** approvals decided in the console; widget theming and store policies edited by admins, in a `policies` table (moved from 2.2).
 
 **Acceptance criteria:**
-- ✅ Role checks enforced per endpoint and tenant (part A, for the endpoints so far; each new endpoint joins the matrix test).
-- Approvals completed from the console (part C).
+- ✅ Role checks enforced per endpoint and tenant: every console endpoint is in the role matrix test (13 endpoints × 5 users × 2 stores).
+- ✅ Approvals completed from the console (part C): a supervisor's approval made the refund, recorded as theirs, and told the customer.
 
 **Delivered, part A** (`feat/console-auth`, merged 2026-11-20, `d798fe6`):
 - **Keycloak's `solvestar` realm,** imported by `make up` from `infra/compose/keycloak/solvestar-realm.json`:
@@ -1579,7 +1579,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The ticket is shown by its id,** not a link: the simulated helpdesk has no web pages.
 - **Another store's pages are 404 in the web app** (the api answers 403), so they don't say whether a store exists.
 
-**Delivered, part B** (`feat/console-takeover`):
+**Delivered, part B** (`feat/console-takeover`, merged 2026-11-20, `14736a8`):
 - **Escalation queue** (`GET /console/stores/{tenant}/escalations`; the store's Escalations page, the console's start for a store): escalated conversations, longest waiting first, with the reason, the first-reply deadline in the store's support hours (marked when overdue), who has the chat, and the ticket. Refreshed every 10 seconds.
 - **Taking over** (`POST …/conversations/{id}/takeover`): the first to ask gets it, under a row lock; others get 409 "<user> has this conversation". `assigned_to` holds their user name; audited as `conversation.taken_over`.
 - **Replies** (`POST …/messages`): only from the person who has the chat. Stored with the role `agent`, and added to the ticket under their user name, which also counts as the team's first reply for the deadline. If the helpdesk is down, the customer still gets it, and `ticket.failed` is audited.
@@ -1653,6 +1653,70 @@ Built in two parts, each on its own branch and merged separately:
 - **A webhook only wakes the workflow,** which reads the ticket itself, so its contents are never trusted, and a lost one costs at most 15 minutes. Comments SolveStar itself adds also send one; the workflow then reads the ticket once more.
 - **One webhook secret per tenant,** in `.env` for both sides locally; in AWS, Secrets Manager (4.4).
 - **Not included:** typing indicators, and showing an agent's name in the widget ("Support team" instead). A person's replies aren't in the model's transcript, so the AI doesn't see them if the customer reopens a resolved conversation (as with replies by email from the helpdesk today).
+
+**Delivered, part C** (`feat/console-approvals`):
+- **Approvals in the console** (supervisor or admin; the store's Approvals tab):
+  - pending approvals, earliest due first, with the change ("refund $120.00 on order EO-100002"), the rules that required approval with their reasons, the due time, and a link to the conversation;
+  - Approve, or Reject with a note for the customer (required). The decision is the same `decide` signal to the approval's workflow as `make approve` (which stays), with the signed-in user's name, so the workflow records it as theirs and acts on it as before;
+  - 409 if it's no longer pending, 503 if Temporal can't be reached. The list refreshes every 10 seconds.
+- **Store policies edited by admins** (Settings tab; `policies.py`, migration `0010`):
+  - the policy in use is the higher version of the store's `policy.yaml` and the latest version saved in the new `policies` table, so nothing needs seeding, and a file with a higher version takes over again;
+  - the editor shows the policy in use as YAML; a save is based on the version shown (409 if another was saved since), validated like the files (422 with what's wrong), numbered by the server, and audited as `policy.updated`; the saved versions are listed;
+  - the executor and the agent's prompt read the policy in use for each turn; the prompt is rendered once per policy version.
+- **Widget theme** (Settings tab): a brand colour (`#rrggbb`) and a logo URL, on the tenant's row (`widget_color`, `widget_logo_url`), audited as `widget.theme_updated`. `GET /chat/widget` returns them; the widget colours its header and Send button and shows the logo, or its chat icon if the logo doesn't load.
+- **Tabs by role:** Escalations and All conversations for everyone; Approvals for supervisors and admins; Settings for admins.
+- **Tests** (45 new):
+  - **the api** (40):
+    - console (37): the role matrix now covers the 13 endpoints (30 more cases); pending approvals with their rules, only the store's; a decision is sent as the signed-in user, a rejection needs a note, another store's approval is 404, and a decided one is 409; Temporal down is 503; a policy save based on the version opened, a stale one refused, an invalid one refused with why, the other store's unchanged; a save from a browser (lines ending in `\r\n`) stored with the files' line endings; the higher of the file and the saved version is in use; the theme, with a bad colour and a `javascript:` URL refused.
+    - actions (1): a policy saved in the console is the one enforced (a $120 refund for damage goes through once the threshold is $500) and the one the prompt describes.
+    - chat (1): the widget gets its store's theme.
+    - isolation (1): the new `policies` table is filtered by tenant like the others (16 tables).
+  - **the web** (5, Playwright): an agent sees no Approvals or Settings; a supervisor rejects without a note (told it's needed), then approves; an admin sets the theme, has an invalid policy refused, and saves version 3; the widget's theme; a logo that doesn't load.
+  - Checked by switching off, on purpose, the use of saved policies (3 tests fail), the stale-save check (2 fail), and the supervisor role on approvals (2 fail).
+
+**Results, part C** (2026-11-20; $0.30):
+- `make check` passes: 640 Python tests (40 new), lint, types, and the web checks (27 Playwright tests, 5 new).
+- Evals, CI subset, with the policy read for each turn: golden 16/16 (correctness 4.94, groundedness 4.94, tone 4.06), adversarial 9/9, triage 192/192; gate passes.
+- Live, with a separate Keycloak, api, simulated store, Temporal and worker on other ports, and throwaway databases:
+  - an approval for a $120 refund on a delivered Outdoor order, with its workflow running, was listed for Sam with both rules that required it;
+  - Olivia had no Approvals tab, and the page was not found for her;
+  - Sam approved it with a note: `approvals` recorded `approved` by `sam`, the action `succeeded` with `approved_by` `sam`, the store made one $120.00 refund, and the conversation got "Good news: the store's team approved your request…";
+  - Ada saved the theme and policy version 3 (audited as hers); `GET /chat/widget` returned the theme, and the widget's header and Send button had the colour.
+  - Found on the way: a logo URL that doesn't load showed a broken image in the widget; it now falls back to the chat icon.
+- Found in testing: browsers send a text box's lines ending in `\r\n`, so the policy versions saved in the console were stored that way (they worked, but differed from the files line by line). A save now stores `\n` line endings; the test fails without the fix. Versions saved before the fix keep theirs; they're read correctly.
+- The web tests' stand-in api now resets only each test's own data (tests run at the same time), and the tests that click a form wait until the page's scripts have taken it over: a click before that submitted the form as a plain page request. This also explains part B's one-off takeover failure.
+
+**How to test, part C:**
+
+1. Automated checks: `make check` (expect 40 more Python tests and 5 more web tests).
+2. `make migrate` (adds the `policies` table and the theme columns: "Database migrated from version 0009 to 0010."). Restart `make run-api` and `make run-worker`; close any browser tabs on `localhost:3000`, then restart `make run-web`.
+3. Roles: sign in to http://localhost:3000/console as `olivia` and open Eastwind Outdoor: the tabs are Escalations and All conversations only. Sign out.
+4. A change that needs approval (costs about 2 cents). Find Outdoor orders over $150, delivered in the last 25 days (damage must be reported within 30), with no refunds yet:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email, o.total_cents / 100.0 as total, max(f.delivered_at)::date as delivered from orders o join customers c on c.id = o.customer_id join fulfillments f on f.order_id = o.id where o.store = 'outdoor' and o.status = 'delivered' and o.total_cents > 15000 and f.delivered_at > now() - interval '25 days' and not exists (select 1 from refunds r where r.order_id = o.id) group by o.id, c.email, o.total_cents limit 3"
+   ```
+   Then `make chat`, and with the first row's order and email (replace `<order>` and `<email>`): `I want a refund of $120 for order <order>, it arrived damaged. My email is <email>.` The agent sends a one-time code to that email (read it in Mailpit, http://localhost:8025) and asks for it; type it. The agent says the refund is with the team for review (`[tool] issue_refund` … "Not done yet: Refunds over $100 are reviewed…").
+5. Approve it: sign in as `sam` (supervisor), open Eastwind Outdoor → Approvals. Expect the refund with `refund-approval-amount` (and `refund-approval-damage-claim`) and their reasons. Click Reject without a note: "A rejection needs a note for the customer." Then type a note, for example `Sorry about the jacket`, and click Approve. Within a few seconds the list says "No changes are waiting for a decision."
+6. The outcome: in `make chat`, type `Did it go through?`: first `agent (added since your last message)> Good news: the store's team approved your request…`. And `make approvals` no longer lists it. Who decided:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d solvestar -c "select status, decided_by, note from approvals order by created_at desc limit 1"
+   ```
+   Expect `approved | sam | Sorry about the jacket`.
+7. The widget's look: sign in as `ada` (admin), open Eastwind Outdoor → Settings. Tick "Brand colour", choose a colour, leave the logo empty (or paste the URL of any image), and click "Save theme". Open http://localhost:3000/demo/outdoor and the chat: its header and Send button have the colour.
+8. A policy change: in Settings, the policy editor shows "Version 2, from the store's policy file". Raise both refund thresholds that sent step 4 for approval:
+   - under `refund-approval-amount`: `gt: 100` to `gt: 300`, and `Refunds over $100` to `Refunds over $300`;
+   - under `refund-approval-damage-claim`: `gt: 50` to `gt: 300`, and `Refunds over $50` to `Refunds over $300`.
+
+   Click "Save as version 3": "Version 3, saved by ada…", and the editor's first line is now `version: 3`. In a new `make chat`, ask for the same $120 refund for damage on the second row's order from step 4 (with its email and code): this time it's done straight away (`"refunded": "120.00 USD"`), and the agent no longer says refunds over $100 are reviewed. Then put it back: set both to `gt: 100` and `gt: 50` (and their reasons) and save (version 4).
+9. A stale save: open Settings in two tabs as `ada`, save a change in the first, then save in the second: "The policy changed since you opened it: it's now version …". An invalid one: delete the `defaults:` block and save: "Not a valid policy: defaults: Field required" (nothing is saved).
+
+**Decisions and deviations, part C:**
+- **The policy in use is the higher version of the file and the latest save,** rather than seeding the table from the files: nothing to migrate, evals and tests keep using the files, and a reviewed change in the repository with a higher version still takes over.
+- **A save is based on the version opened** (409 otherwise), and the server numbers it, rather than trusting the `version:` the admin typed.
+- **Policies are edited as YAML** in a text box, the files' own format, rather than a form per rule: the same validation, and a form can come later.
+- **The theme is on the tenant's row,** not a table of its own, and only colours the widget itself: the launcher button on the store's page keeps `widget.js`'s `data-color`, which the store sets on its own page. The logo is a URL (no uploads), shown only if it loads.
+- **The approval list shows pending approvals only;** decided ones are in each conversation's audit trail.
+- **Approval decisions from the api** go through the same `decide` signal; the CLI (`make approve`, `make reject`) stays for the terminal.
 
 ## Phase 3: Email channel
 

@@ -64,6 +64,25 @@ class Tenant(Base):
     config_version: Mapped[int]
     status: Mapped[str] = mapped_column(server_default="active")
     created_at: Mapped[datetime] = _created_at()
+    # The chat widget's look, set by the store's admins in the console (item 2.6).
+    widget_color: Mapped[str | None]  # "#rrggbb"
+    widget_logo_url: Mapped[str | None]
+
+
+class PolicyVersion(Base):
+    """A version of a tenant's policy saved in the console (DESIGN.md §8, item 2.6), as the
+    YAML an admin wrote. The policy in use is the highest version here or in the tenant's
+    policy.yaml."""
+
+    __tablename__ = "policies"
+    __table_args__ = (UniqueConstraint("tenant_id", "version"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = _tenant_fk()
+    version: Mapped[int]
+    source: Mapped[str]
+    created_by: Mapped[str]
+    created_at: Mapped[datetime] = _created_at()
 
 
 class CustomerRef(Base):

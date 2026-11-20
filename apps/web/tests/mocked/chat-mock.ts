@@ -35,7 +35,11 @@ export function answer(text: string, citations: object[] = [], streamed = text):
 export async function mockChat(
   page: Page,
   // history: what the history endpoint answers, or a function asked on each request.
-  options: { replies?: Reply[]; history?: History | (() => History) } = {},
+  options: {
+    replies?: Reply[];
+    history?: History | (() => History);
+    theme?: { color: string | null; logo_url: string | null };
+  } = {},
 ) {
   const replies = [...(options.replies ?? [])];
   const calls: { path: string; body?: Record<string, unknown> }[] = [];
@@ -47,7 +51,12 @@ export async function mockChat(
     calls.push({ path, body });
     if (path === "/chat/widget") {
       return route.fulfill({
-        json: { brand: "Eastwind Outdoor", disclosure: DISCLOSURE, allowed_origins: [] },
+        json: {
+          brand: "Eastwind Outdoor",
+          disclosure: DISCLOSURE,
+          allowed_origins: [],
+          theme: options.theme ?? { color: null, logo_url: null },
+        },
       });
     }
     if (path === "/chat/sessions") {

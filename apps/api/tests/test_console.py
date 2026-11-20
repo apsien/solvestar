@@ -6,6 +6,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +19,15 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from solvestar_api.agent.approvals import Decision
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.console.auth import InvalidToken, IssuerKeys, TokenVerifier
 from solvestar_api.console.routes import ConsoleService
 from solvestar_api.main import create_app
+from solvestar_api.policies import Policies
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import load_tenant_configs
-from solvestar_db.models import Conversation
+from solvestar_db.models import Approval, Conversation
 from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.errors import UpstreamError
 
@@ -32,7 +35,8 @@ pytestmark = pytest.mark.anyio
 
 REPO_ROOT = Path(__file__).parents[3]
 ALEMBIC_INI = Path(__file__).parents[1] / "alembic.ini"
-TENANTS = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
+TENANTS_DIR = REPO_ROOT / "config" / "tenants"
+TENANTS = {c.id: c for c in load_tenant_configs(TENANTS_DIR)}
 OUTDOOR, HOME = "eastwind-outdoor", "eastwind-home"
 ISSUER, AUDIENCE, KEY_ID = "https://id.test/realms/solvestar", "solvestar-api", "test-key"
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -130,13 +134,35 @@ def helpdesk() -> Helpdesk:
     return Helpdesk()
 
 
+class Decisions:
+    """Records the decisions sent to approvals' workflows; fails while `down`."""
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, Decision]] = []
+        self.down = False
+
+    async def decide(self, workflow_id: str, decision: Decision) -> None:
+        if self.down:
+            raise ConnectionError("Temporal is down")
+        self.sent.append((workflow_id, decision))
+
+
 @pytest.fixture
-async def client(engine: AsyncEngine, helpdesk: Helpdesk) -> AsyncIterator[httpx2.AsyncClient]:
+def decisions() -> Decisions:
+    return Decisions()
+
+
+@pytest.fixture
+async def client(
+    engine: AsyncEngine, helpdesk: Helpdesk, decisions: Decisions
+) -> AsyncIterator[httpx2.AsyncClient]:
     console = ConsoleService(
         sessions(engine),
         TENANTS,
         TokenVerifier(TestKeys(), ISSUER, AUDIENCE),
         lambda tenant_id: helpdesk,  # type: ignore[arg-type,return-value]
+        Policies(sessions(engine), TENANTS, TENANTS_DIR),
+        decisions,
     )
     app = create_app(Settings(_env_file=None), console=console)  # type: ignore[call-arg]
     async with httpx2.AsyncClient(
@@ -207,8 +233,19 @@ ENDPOINT_ROLES = {
     ("post", f"{CONVERSATION}/takeover"): "agent",
     ("post", f"{CONVERSATION}/messages"): "agent",
     ("post", f"{CONVERSATION}/release"): "agent",
+    ("get", "/console/stores/{tenant}/approvals"): "supervisor",
+    ("post", "/console/stores/{tenant}/approvals/{approval_id}/decision"): "supervisor",
+    ("get", "/console/stores/{tenant}/policy"): "admin",
+    ("put", "/console/stores/{tenant}/policy"): "admin",
+    ("get", "/console/stores/{tenant}/theme"): "admin",
+    ("put", "/console/stores/{tenant}/theme"): "admin",
 }
-BODIES = {f"{CONVERSATION}/messages": {"text": "Hello"}}
+BODIES = {
+    f"{CONVERSATION}/messages": {"text": "Hello"},
+    "/console/stores/{tenant}/approvals/{approval_id}/decision": {"approved": True},
+    "/console/stores/{tenant}/policy": {"source": "rules: []", "based_on": 0},  # refused: 409
+    "/console/stores/{tenant}/theme": {"color": None, "logo_url": None},
+}
 USERS = {  # token, role, stores
     "agent-outdoor": (AGENT_OUTDOOR, "agent", {OUTDOOR}),
     "agent-home": (AGENT_HOME, "agent", {HOME}),
@@ -236,16 +273,18 @@ async def test_each_endpoint_checks_the_role_and_the_store(
     needed = ENDPOINT_ROLES[endpoint]
     method, template = endpoint
     for tenant in (OUTDOOR, HOME):
-        path = template.format(tenant=tenant, conversation_id=uuid.uuid4())
-        body = BODIES.get(template)
+        path = template.format(
+            tenant=tenant, conversation_id=uuid.uuid4(), approval_id=uuid.uuid4()
+        )
+        body = BODIES.get(template) if method != "get" else None
 
         anonymous = await client.request(method, path, json=body)
         response = await client.request(method, path, json=body, headers=_as(bearer))
 
         allowed = RANK[role] >= RANK[needed] and ("{tenant}" not in template or tenant in stores)
         assert anonymous.status_code == 401
-        if allowed:
-            assert response.status_code in (200, 404), (path, response.text)
+        if allowed:  # 404, 409: an id made up for the test, or a save based on no version
+            assert response.status_code in (200, 404, 409), (path, response.text)
         else:
             assert response.status_code == 403, (path, response.text)
 
@@ -466,3 +505,195 @@ async def test_releasing_puts_it_back_in_the_queue_and_supervisors_can_release_a
     assert taken_again.status_code == 200
     released = [e for e in detail["audit"] if e["event"] == "conversation.released"]
     assert [(e["actor"], e["details"]) for e in released] == [("sam", {"had": "olivia"})]
+
+
+async def _pending_approval(engine: AsyncEngine, tenant_id: str = OUTDOOR) -> Approval:
+    store = AgentStore(sessions(engine))
+    conversation = await _conversation(store, tenant_id, "Refund my tent please")
+    key = f"key-{uuid.uuid4().hex}"
+    with tenant_scope(tenant_id):
+        await store.record_action(
+            conversation,
+            key,
+            tool="issue_refund",
+            order_id="EO-200002",
+            args={"amount": "120.00", "reason": "damaged", "skus": ["TENT-1"]},
+            status="pending_approval",
+            mode="live",
+            policy_outcome="require_approval",
+            rule_ids=["refund-approval-amount"],
+            policy_version=2,
+        )
+        due = datetime.now(UTC) + timedelta(hours=24)
+        return await store.request_approval(conversation, key, due, "refund")
+
+
+async def test_a_supervisor_sees_the_stores_pending_approvals_with_their_rules(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    approval = await _pending_approval(engine)
+    home = await _pending_approval(engine, HOME)
+
+    rows = (
+        await client.get(f"/console/stores/{OUTDOOR}/approvals", headers=_as(SUPERVISOR_OUTDOOR))
+    ).json()["approvals"]
+
+    ids = [row["id"] for row in rows]
+    assert str(approval.id) in ids and str(home.id) not in ids
+    row = rows[ids.index(str(approval.id))]
+    assert row["change"] == "refund $120.00 on order EO-200002"
+    assert row["rules"] == [
+        {
+            "id": "refund-approval-amount",
+            "reason": "Refunds over $100 are reviewed by the support team first.",
+        }
+    ]
+
+
+async def test_a_decision_is_sent_to_the_approvals_workflow_as_the_signed_in_user(
+    client: httpx2.AsyncClient, engine: AsyncEngine, decisions: Decisions
+) -> None:
+    approval = await _pending_approval(engine)
+    path = f"/console/stores/{OUTDOOR}/approvals/{approval.id}/decision"
+
+    no_note = await client.post(path, json={"approved": False}, headers=_as(SUPERVISOR_OUTDOOR))
+    other_store = await client.post(
+        f"/console/stores/{HOME}/approvals/{approval.id}/decision",
+        json={"approved": True},
+        headers=_as(ADMIN_BOTH),
+    )
+    sent = await client.post(
+        path,
+        json={"approved": False, "note": "Please send a photo"},
+        headers=_as(SUPERVISOR_OUTDOOR),
+    )
+    with tenant_scope(OUTDOOR):  # the workflow records it
+        await AgentStore(sessions(engine)).decide_approval(
+            approval.id, "rejected", "sam", "Please send a photo"
+        )
+    again = await client.post(path, json={"approved": True}, headers=_as(SUPERVISOR_OUTDOOR))
+
+    assert no_note.status_code == 422
+    assert other_store.status_code == 404
+    assert sent.status_code == 200
+    assert decisions.sent == [
+        (approval.workflow_id, Decision(approved=False, by="sam", note="Please send a photo"))
+    ]
+    assert (
+        again.status_code == 409 and again.json()["detail"] == "This approval is already rejected"
+    )
+
+
+async def test_a_decision_when_temporal_is_down_says_to_try_again(
+    client: httpx2.AsyncClient, engine: AsyncEngine, decisions: Decisions
+) -> None:
+    approval = await _pending_approval(engine)
+    decisions.down = True
+
+    response = await client.post(
+        f"/console/stores/{OUTDOOR}/approvals/{approval.id}/decision",
+        json={"approved": True},
+        headers=_as(SUPERVISOR_OUTDOOR),
+    )
+
+    assert response.status_code == 503
+
+
+async def test_an_admin_saves_a_new_policy_version_based_on_the_one_they_opened(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    path = f"/console/stores/{HOME}/policy"
+    opened = (await client.get(path, headers=_as(ADMIN_BOTH))).json()
+    edited = opened["source"].replace("version: 2", "version: 99")  # the server numbers it
+
+    saved = await client.put(
+        path, json={"source": edited, "based_on": opened["version"]}, headers=_as(ADMIN_BOTH)
+    )
+    stale = await client.put(
+        path, json={"source": edited, "based_on": opened["version"]}, headers=_as(ADMIN_BOTH)
+    )
+    invalid = await client.put(
+        path,
+        json={"source": "rules: []\ndefaults: {}", "based_on": opened["version"] + 1},
+        headers=_as(ADMIN_BOTH),
+    )
+    now = (await client.get(path, headers=_as(ADMIN_BOTH))).json()
+    outdoor = (
+        await client.get(f"/console/stores/{OUTDOOR}/policy", headers=_as(ADMIN_BOTH))
+    ).json()
+
+    assert opened["version"] == TENANTS[HOME].policy.version and opened["saved_by"] is None
+    assert saved.json() == {"version": opened["version"] + 1}
+    assert stale.status_code == 409
+    assert (
+        stale.json()["detail"]
+        == f"The policy changed since you opened it: it's now version {opened['version'] + 1}"
+    )
+    assert invalid.status_code == 422 and "no default for" in invalid.json()["detail"]
+    assert now["version"] == opened["version"] + 1 and now["saved_by"] == "ada"
+    assert f"version: {opened['version'] + 1}" in now["source"]
+    assert [v["version"] for v in now["history"]] == [opened["version"] + 1]
+    assert outdoor["version"] == TENANTS[OUTDOOR].policy.version  # the other store's is its own
+
+
+async def test_a_saved_policy_keeps_the_files_line_endings(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    path = f"/console/stores/{HOME}/policy"
+    opened = (await client.get(path, headers=_as(ADMIN_BOTH))).json()
+    from_a_browser = opened["source"].replace("\n", "\r\n")
+
+    await client.put(
+        path,
+        json={"source": from_a_browser, "based_on": opened["version"]},
+        headers=_as(ADMIN_BOTH),
+    )
+    saved = (await client.get(path, headers=_as(ADMIN_BOTH))).json()["source"]
+
+    assert "\r" not in saved
+
+    def unversioned(source: str) -> list[str]:
+        return [line for line in source.split("\n") if not line.startswith("version:")]
+
+    assert unversioned(saved) == unversioned(opened["source"])
+
+
+async def test_the_higher_version_of_the_file_and_the_saved_one_is_in_use(
+    engine: AsyncEngine,
+) -> None:
+    policies = Policies(sessions(engine), TENANTS, TENANTS_DIR)
+    file = TENANTS[OUTDOOR].policy
+    try:
+        with tenant_scope(OUTDOOR):
+            source = (await policies.source(OUTDOOR)).source
+            await policies.save(OUTDOOR, source, file.version, "ada")
+            saved = await policies.current(OUTDOOR)
+            newer_file = {
+                OUTDOOR: TENANTS[OUTDOOR].model_copy(
+                    update={"policy": file.model_copy(update={"version": file.version + 5})}
+                )
+            }
+            bumped = await Policies(sessions(engine), newer_file, TENANTS_DIR).current(OUTDOOR)
+    finally:
+        async with engine.begin() as conn:  # the other tests use Outdoor's policy file
+            await conn.execute(text("DELETE FROM policies WHERE tenant_id = :t"), {"t": OUTDOOR})
+
+    assert saved.version == file.version + 1
+    assert bumped.version == file.version + 5  # a newer policy.yaml takes over again
+
+
+async def test_an_admin_sets_the_widgets_theme(client: httpx2.AsyncClient) -> None:
+    path = f"/console/stores/{OUTDOOR}/theme"
+    theme = {"color": "#2f5d50", "logo_url": "https://cdn.example/logo.png"}
+
+    bad = await client.put(path, json={"color": "green", "logo_url": None}, headers=_as(ADMIN_BOTH))
+    script = await client.put(
+        path, json={"color": None, "logo_url": "javascript:alert(1)"}, headers=_as(ADMIN_BOTH)
+    )
+    saved = await client.put(path, json=theme, headers=_as(ADMIN_BOTH))
+    read = await client.get(path, headers=_as(ADMIN_BOTH))
+    home = await client.get(f"/console/stores/{HOME}/theme", headers=_as(ADMIN_BOTH))
+
+    assert bad.status_code == script.status_code == 422
+    assert saved.json() == read.json() == theme
+    assert home.json() == {"color": None, "logo_url": None}

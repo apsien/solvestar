@@ -17,6 +17,7 @@ from solvestar_api.chat.routes import router as chat_router
 from solvestar_api.console.auth import IssuerKeys, TokenVerifier
 from solvestar_api.console.routes import ConsoleService
 from solvestar_api.console.routes import router as console_router
+from solvestar_api.policies import Policies
 from solvestar_api.services import build_services
 from solvestar_api.settings import Settings
 from solvestar_api.webhooks import WebhookService
@@ -67,6 +68,8 @@ def create_app(
                     settings.console_audience,
                 ),
                 services.helpdesk,
+                Policies(sessions(services.engine), services.tenants, settings.tenants_dir),
+                services.workflows,
             )
             app.state.webhooks = WebhookService(
                 sessions(services.engine),

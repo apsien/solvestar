@@ -14,6 +14,7 @@ const OUTDOOR = { id: "eastwind-outdoor", name: "Eastwind Outdoor" };
 const HOME = { id: "eastwind-home", name: "Eastwind Home" };
 const USERS = {
   olivia: { username: "olivia", name: "Olivia Park", role: "agent", stores: [OUTDOOR] },
+  sam: { username: "sam", name: "Sam Rivera", role: "supervisor", stores: [OUTDOOR] },
   ada: { username: "ada", name: "Ada Okafor", role: "admin", stores: [HOME, OUTDOOR] },
   nobody: { username: "nobody", name: "No Role", role: null, stores: [OUTDOOR] },
 };
@@ -120,7 +121,7 @@ async function oidc(request, response, url) {
 
 // A second escalated conversation whose chat the takeover test takes over, replies in, and
 // releases; it keeps its state here (only that test changes it).
-// POST /test/reset puts it back as it started.
+// POST /test/reset?what=chat puts it back as it started.
 const newChat = () => ({
   ...CONVERSATION,
   id: "0b1c2d3e-0000-4000-8000-000000000002",
@@ -130,6 +131,25 @@ const newChat = () => ({
 });
 let CHAT = newChat();
 
+// Home's settings, which the settings test changes, and the decisions sent on Outdoor's
+// pending approval (the approval test); POST /test/reset?what=settings or ?what=decisions.
+// Each test resets only its own, since tests run at the same time.
+const POLICY_SOURCE = "version: 2\nrules: []\ndefaults:\n  issue_refund: allow\n";
+const newSettings = () => ({
+  theme: { color: null, logo_url: null },
+  policy: { version: 2, source: POLICY_SOURCE, saved_by: null, saved_at: null, history: [] },
+});
+let SETTINGS = newSettings();
+let DECISIONS = [];
+const APPROVAL = {
+  id: "a1b2c3d4-0000-4000-8000-000000000001",
+  conversation_id: CONVERSATION.id,
+  change: "refund $120.00 on order EO-200002",
+  rules: [{ id: "refund-approval-amount", reason: "Refunds over $100 are reviewed by the support team first." }],
+  requested_at: "2026-11-20T09:00:00Z",
+  due_at: "2026-11-21T09:00:00Z",
+};
+
 async function console_(request, response, url) {
   const user = USERS[(request.headers.authorization ?? "").replace(/^Bearer token-/, "")];
   if (!user) return json(response, 401, { detail: "Sign in to use the console" });
@@ -138,6 +158,51 @@ async function console_(request, response, url) {
   const [, , , store, view, id, action] = url.pathname.split("/");
   if (!user.stores.some((s) => s.id === store)) return json(response, 403, { detail: "Not your store" });
   const outdoor = store === OUTDOOR.id;
+  const rank = { agent: 0, supervisor: 1, admin: 2 }[user.role];
+  if (view === "approvals" || view === "policy" || view === "theme") {
+    if (rank < (view === "approvals" ? 1 : 2)) return json(response, 403, { detail: "Not allowed" });
+  }
+  if (view === "approvals" && id) {
+    const { approved, note } = JSON.parse(await read(request));
+    if (!approved && !note) return json(response, 422, { detail: "A rejection needs a note for the customer" });
+    DECISIONS.push({ id, approved, note, by: user.username });
+    return json(response, 200, { status: "sent" });
+  }
+  if (view === "approvals") {
+    const decided = DECISIONS.some((d) => d.id === APPROVAL.id);
+    return json(response, 200, { approvals: outdoor && !decided ? [APPROVAL] : [] });
+  }
+  if (view === "theme") {
+    if (request.method === "PUT") {
+      const theme = JSON.parse(await read(request));
+      if (theme.color && !/^#[0-9a-f]{6}$/i.test(theme.color)) return json(response, 422, { detail: "Bad colour" });
+      SETTINGS.theme = theme;
+    }
+    return json(response, 200, SETTINGS.theme);
+  }
+  if (view === "policy") {
+    if (request.method === "PUT") {
+      const { source, based_on } = JSON.parse(await read(request));
+      const current = SETTINGS.policy.version;
+      if (based_on !== current) {
+        return json(response, 409, { detail: `The policy changed since you opened it: it's now version ${current}` });
+      }
+      if (!source.includes("defaults:")) {
+        return json(response, 422, { detail: "Not a valid policy: defaults: Field required" });
+      }
+      const version = current + 1;
+      const saved_at = new Date().toISOString();
+      SETTINGS.policy = {
+        version,
+        source: source.replace(/^version:.*$/m, `version: ${version}`),
+        saved_by: user.username,
+        saved_at,
+        history: [{ version, saved_by: user.username, saved_at }, ...SETTINGS.policy.history],
+      };
+      return json(response, 200, { version });
+    }
+    return json(response, 200, SETTINGS.policy);
+  }
   if (view === "escalations") {
     const rows = outdoor ? [CONVERSATION, CHAT] : [];
     return json(response, 200, {
@@ -185,8 +250,13 @@ const failedOnce = new Set();
 createServer((request, response) => {
   const url = new URL(request.url, "http://localhost");
   const key = request.headers["x-widget-key"] ?? "";
-  if (url.pathname === "/test/reset") {
-    CHAT = newChat();
+  if (url.pathname === "/test/decisions") {
+    json(response, 200, DECISIONS);
+  } else if (url.pathname === "/test/reset") {
+    const what = url.searchParams.get("what");
+    if (what === "chat") CHAT = newChat();
+    if (what === "settings") SETTINGS = newSettings();
+    if (what === "decisions") DECISIONS = [];
     response.writeHead(204).end();
   } else if (url.pathname.startsWith("/oidc/")) {
     oidc(request, response, url);

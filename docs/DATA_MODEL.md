@@ -66,6 +66,7 @@ erDiagram
     conversations ||--o{ actions : "requests"
     actions ||--o| approvals : "may need"
     ai_decisions |o--o| metering : "call_id"
+    tenants ||--o{ policies : "versions saved in the console"
 
     tenants {
         string id PK "eastwind-outdoor"
@@ -242,6 +243,8 @@ One row per brand SolveStar serves. Synced from `config/tenants/<id>/tenant.yaml
 | `config_version` | integer | Version of the tenant config file, recorded so decisions can be traced to the config in force |
 | `status` | text, default `active` | |
 | `created_at` | timestamptz, default now | |
+| `widget_color` | text, nullable | The chat widget's colour, `#rrggbb`, set by the store's admins in the console (2.6); not touched by the sync |
+| `widget_logo_url` | text, nullable | The logo shown in the widget's header (2.6) |
 
 Example: `('eastwind-outdoor', 'Eastwind Outdoor', 1, 'active', …)`
 
@@ -373,6 +376,20 @@ A person's decision on an action the policy sends for approval, one per action (
 | `created_at` | timestamptz | |
 
 Audit events: `approval.requested`, `approval.approved`, `approval.rejected`, `approval.expired`, and `approval.email_failed`.
+
+#### `policies`
+Versions of a tenant's policy saved by its admins in the console (item 2.6, DESIGN.md §8). The policy in use is the higher version of the latest row here and the tenant's `config/tenants/<id>/policy.yaml`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `tenant_id` | text, FK, indexed | |
+| `version` | integer | Unique per tenant; the next after the version in use when it was saved |
+| `source` | text | The policy as the admin wrote it (YAML, in the policy file's format), with its `version:` line set to `version` |
+| `created_by` | text | The admin's user name |
+| `created_at` | timestamptz | |
+
+Audit events: `policy.updated` (subject `policy`), and `widget.theme_updated` (subject `widget`) for the widget's look on `tenants`.
 
 #### `agent_messages`
 The resolution model's transcript (item 1.5): one row per model turn, as the Messages API `messages` list. `messages` holds what the customer saw; this holds what the model saw, including tool calls, tool results, and thinking blocks.
@@ -589,7 +606,6 @@ erDiagram
 | Table(s) | Purpose | Item |
 |---|---|---|
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version. **Decided (1.7):** files for now (`evals/reports/<run>/results.json`, git-ignored; baselines committed in `evals/baselines/`); tables when the console shows eval history | 5.x |
-| `policies` | Active policy version per tenant (policy content lives in versioned YAML). **Decided (2.2):** not needed until policies are edited from the admin console; until then the files in `config/tenants/<tenant>/policy.yaml` are the source, and each decision records the policy version | 2.6 |
 | `outbox_emails` | Demo and test email outbox | 3.2 |
 | `rollout_stages`, `feature_flags` | Stage and canary % per tenant × intent; feature flags | 5.1 |
 | `shadow_messages`, `shadow_actions` | What the AI would have said and done in shadow stage | 5.2 |

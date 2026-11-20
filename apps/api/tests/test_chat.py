@@ -37,6 +37,7 @@ from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig, load_tenant_configs
+from solvestar_api.tenants.theme import Theme, set_theme
 from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
 
@@ -189,6 +190,7 @@ async def test_session_and_a_streamed_reply_with_citations(
         "disclosure": "You're chatting with Eastwind Outdoor's AI assistant. It can make "
         "mistakes, and you can ask for a person at any time.",
         "allowed_origins": ["http://localhost:3000"],
+        "theme": {"color": None, "logo_url": None},  # none set: the widget's defaults
     }
     assert ref.startswith("chat_") and len(ref) > 20
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -271,6 +273,23 @@ async def test_a_person_who_took_over_answers_in_the_widget(
         {"role": "agent", "text": "Hi, I'm Olivia."},
         {"role": "customer", "text": "Hi Olivia"},
     ]
+
+
+async def test_the_widget_gets_its_stores_theme(engine: AsyncEngine, guard: ChatGuard) -> None:
+    service = _service(engine, ScriptedGateway(), guard)
+    with tenant_scope("eastwind-home"):
+        await set_theme(
+            service.store.sessions,
+            "eastwind-home",
+            Theme("#9a4a2f", "https://cdn.example/h.png"),
+            "ada",
+        )
+    async with _client(service) as client:
+        home = await client.get("/chat/widget", headers={WIDGET_KEY_HEADER: HOME_KEY})
+        outdoor = await client.get("/chat/widget", headers={WIDGET_KEY_HEADER: OUTDOOR_KEY})
+
+    assert home.json()["theme"] == {"color": "#9a4a2f", "logo_url": "https://cdn.example/h.png"}
+    assert outdoor.json()["theme"] == {"color": None, "logo_url": None}
 
 
 async def test_conversations_belong_to_their_store(engine: AsyncEngine, guard: ChatGuard) -> None:

@@ -31,14 +31,14 @@ export default async function StoreConversations({
         `/stores/${encodeURIComponent(store.id)}/conversations${query}`,
       )
     : "forbidden";
-  if (!store || result === "forbidden") {
+  if (!store || me === "forbidden" || result === "forbidden") {
     notFound();
   }
 
   return (
     <>
       <h1 className="mb-4 text-2xl font-semibold">{store.name}</h1>
-      <StoreNav store={store.id} current="" />
+      <StoreNav store={store.id} current="" role={me.role} />
       <nav className="mb-4 flex flex-wrap gap-2 text-sm" aria-label="Filter by status">
         {FILTERS.map((f) => (
           <Link

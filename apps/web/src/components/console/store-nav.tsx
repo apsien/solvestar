@@ -1,16 +1,21 @@
 import Link from "next/link";
 
+import type { Role } from "@/lib/console/api";
 import { cn } from "@/lib/utils";
 
-const VIEWS = [
-  { label: "Escalations", path: "/escalations" },
-  { label: "All conversations", path: "" },
-] as const;
+type View = "" | "/escalations" | "/approvals" | "/settings";
 
-export function StoreNav({ store, current }: { store: string; current: "" | "/escalations" }) {
+const VIEWS: { label: string; path: View; roles: Role[] }[] = [
+  { label: "Escalations", path: "/escalations", roles: ["agent", "supervisor", "admin"] },
+  { label: "All conversations", path: "", roles: ["agent", "supervisor", "admin"] },
+  { label: "Approvals", path: "/approvals", roles: ["supervisor", "admin"] },
+  { label: "Settings", path: "/settings", roles: ["admin"] },
+];
+
+export function StoreNav({ store, current, role }: { store: string; current: View; role: Role }) {
   return (
     <nav className="mb-4 flex gap-4 border-b text-sm" aria-label="Store views">
-      {VIEWS.map((view) => (
+      {VIEWS.filter((view) => view.roles.includes(role)).map((view) => (
         <Link
           key={view.label}
           href={`/console/${store}${view.path}`}

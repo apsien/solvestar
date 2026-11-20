@@ -5,9 +5,9 @@ a rendered prompt changes only with a new prompt version or tenant configuration
 stays in the prompt cache. To change a prompt, add a new version file and point
 PROMPT_VERSIONS at it; every ai_decisions row records the version its call used.
 
-$policy is the tenant's policy for the agent's actions, written out from its policy file
-(policy_text), so the prompt can't describe a different policy from the one the action
-executor enforces.
+$policy is the tenant's policy for the agent's actions, the version in use (policies.py),
+written out by policy_text, so the prompt can't describe a different policy from the one
+the action executor enforces.
 
 An override file replaces a prompt's version for one run (settings `prompt_overrides`), so
 the evals can try a candidate prompt before it becomes a version; its version is recorded
@@ -38,7 +38,11 @@ class Prompt:
 
 
 def load_prompt(
-    prompts_dir: Path, name: str, tenant: TenantConfig, override: Path | None = None
+    prompts_dir: Path,
+    name: str,
+    tenant: TenantConfig,
+    policy: Policy,
+    override: Path | None = None,
 ) -> Prompt:
     if override is not None:
         version, path = override.stem, override
@@ -49,7 +53,7 @@ def load_prompt(
     text = template.substitute(
         brand_name=tenant.name,
         brand_description=tenant.brand.description if tenant.brand else "a range of products",
-        policy=policy_text(tenant.policy),
+        policy=policy_text(policy),
     )
     return Prompt(version=f"{name}/{version}", text=text.strip())
 

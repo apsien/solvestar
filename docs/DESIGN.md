@@ -520,6 +520,11 @@ defaults:
 | `customer_refunds_last_90d` | number | Refunds across the customer's orders | Refunds |
 | `shipment_lost` | bool | Shipments with the items: no tracking update for 7 days, or 5 or more business days past the estimate (the help center's rule) | Refunds |
 
+**As built (2.6 part C): policies edited in the console.** A store's admins edit its policy in the console (Settings), as the same YAML (`policies.py`).
+- **The policy in use** is the higher version of two: the store's `policy.yaml`, and the latest version saved in the `policies` table. The file is the starting version; a save takes over from it; a file with a higher version (changed in the repository) takes over again.
+- **A save** is based on the version the admin opened: if another was saved since, it's refused (409), so nobody overwrites a change they haven't seen. The server numbers it (the next version, written into its `version:` line), validates it as a policy file is validated (422 with what's wrong), and audits it as `policy.updated`.
+- **Read for each turn:** the executor evaluates against the policy in use, and the agent's prompt describes it ($policy), rendered once per policy version. So a save applies from the customer's next message, and every action records the version that decided it.
+
 ### 8.1 Why rules decide, not the model
 
 When an action has real consequences, like moving money, changing an order or touching account data, the usual practice is for **the model to propose the action and deterministic code to decide whether it happens**. The model never gets the final say on its own permissions.
@@ -617,7 +622,7 @@ Temporal is used **only** for long-running or failure-sensitive processes; the r
 Activities are idempotent; workflow code is deterministic; versioning via Temporal's patching API.
 
 **As built (2.4 part A):** the `worker` service (`apps/worker`, `make run-worker`) runs `ApprovalWorkflow` on the `solvestar` task queue.
-- Started by the action executor (§9) with the tenant's SLA (`approvals.sla_hours`, default 24). It waits for a `decide` signal; the first decision counts. Until the console (2.6), decisions come from the terminal: `make approvals`, `make approve`, `make reject`.
+- Started by the action executor (§9) with the tenant's SLA (`approvals.sla_hours`, default 24). It waits for a `decide` signal; the first decision counts. Decisions come from the console's Approvals page (2.6, §14.1) or the terminal: `make approvals`, `make approve`, `make reject`.
 - Approved: makes the change through the executor with the action's original idempotency key, so it happens once however often it's retried (every 5 s doubling to 5 min, 10 attempts, while the store doesn't answer; a refusal isn't retried). The action records `approved_by`.
 - The customer is told the outcome with a template (no model call) in the conversation, and by email through the store's own email system (`NotificationService.send_message`). The model is told with the customer's next message, since its transcript can't take a turn of its own.
 - Rejected: the customer gets the person's note. Refused by the store, no answer after the retries, or no decision within the SLA: the conversation goes to the support team with a ticket, and the customer is told.
@@ -663,7 +668,7 @@ All tables carry `tenant_id`; every repository query is scoped by tenant (§13).
 | `kb_documents` / `kb_chunks` | §7.2 |
 | `rollout_stages` | tenant_id, intent, stage, canary_pct, updated_by, updated_at |
 | `feature_flags` | tenant_id, key, value |
-| `policies` | tenant_id, version, yaml, status |
+| `policies` | tenant_id, version, source (the YAML), created_by, created_at (2.6; the policy in use is the higher version of this and the store's file, §8) |
 | `feedback` | conversation_id, kind (csat, thumbs, agent_edit), value, comment |
 | `audit_events` | id, tenant_id, actor, event, subject, details, trace_id, created_at (append-only) |
 | `metering` | tenant_id, route, model, platform, tokens…, cost, created_at (partitioned by month) |
@@ -712,6 +717,12 @@ Tenant-ready, not full multi-tenant SaaS (ADR-007):
   - `POST .../conversations/{id}/messages`: only the person who has it; stored with the role `agent` and added to the ticket under their user name, which counts as the team's first reply. If the helpdesk is down, the customer still gets it, and `ticket.failed` is audited.
   - `POST .../conversations/{id}/release`: back to the queue (still `escalated`; never back to the AI). Their own, or anyone's for a supervisor or admin. Audited as `conversation.released`.
   - While a person has the chat, the customer's messages go to them and the ticket, with no acknowledgement from the AI. The widget checks the history every 5 seconds while escalated (agent replies, and `taken_over` for its notice); the console's conversation page re-renders every 3 seconds, and the queue every 10.
+- **Approvals and admin basics (2.6 part C):**
+  - `GET /console/stores/{tenant}/approvals` (supervisor): pending approvals, earliest due first, with the change ("refund $120.00 on order EO-200002"), the rules that required approval and their reasons, and the due time.
+  - `POST …/approvals/{id}/decision` (supervisor): `{approved, note}`; a rejection needs a note for the customer (422). Sent to the approval's workflow as the same `decide` signal as `make approve` (§11), with the signed-in user's name, so `approvals.decided_by` and `actions.approved_by` are theirs. 409 if it's no longer pending; 503 if Temporal can't be reached.
+  - `GET`/`PUT …/policy` (admin): the policy in use as written, with its saved versions, and saving a new version (§8).
+  - `GET`/`PUT …/theme` (admin): the chat widget's colour (`#rrggbb`) and logo URL (http or https), on the tenant's row; the widget gets them from `GET /chat/widget` and colours its header and Send button, showing the logo (its chat icon if the logo doesn't load). Audited as `widget.theme_updated`. The launcher button on the store's page keeps `widget.js`'s `data-color`.
+  - In the web app, a store's tabs follow the role: Escalations and All conversations for everyone, Approvals for supervisors and admins, Settings for admins.
 - **Locally:** Keycloak's `solvestar` realm is imported at startup (`infra/compose/keycloak/solvestar-realm.json`): the console client, the groups, and four demo users. Access tokens last 5 minutes and sessions 8 hours idle (10 at most).
 
 ### 14.2 End customers (step-up verification)

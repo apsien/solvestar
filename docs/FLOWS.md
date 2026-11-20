@@ -427,6 +427,8 @@ sequenceDiagram
 
 Duplicate deliveries are processed once: the `Message-ID` check drops repeats, and the workflow id equals the thread id, so a second start is rejected by Temporal.
 
+- As built in 3.1: the steps up to saving the message, with a signed webhook in place of SNS (locally `make email`; SES and SNS in 4.4). The `Message-ID` check is a unique key per store, so deliveries at the same moment are stored once too. The workflow, the agent's reply, and sender verification are 3.2.
+
 ### F7. Degraded dependencies
 
 Failures end in a correct answer from a backup path or a graceful escalation, never an error page or a made-up answer (DESIGN.md §19).

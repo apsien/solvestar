@@ -172,6 +172,32 @@ class Message(Base):
     trace_id: Mapped[str | None]
 
 
+class Email(Base):
+    """An email in a conversation's thread (DESIGN.md §4.3), one row per Message-ID per
+    tenant, so a repeated delivery is stored once. Its text is the conversation's message;
+    this keeps what threading and replies need. The raw email isn't kept (in AWS it stays in
+    S3).
+    """
+
+    __tablename__ = "email_messages"
+    __table_args__ = (UniqueConstraint("tenant_id", "message_id"),)
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = _tenant_fk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
+    direction: Mapped[str]  # inbound
+    message_id: Mapped[str]
+    # The Message-ID of the thread's first email: the conversation's external_ref.
+    thread_id: Mapped[str]
+    in_reply_to: Mapped[str | None]
+    references: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
+    subject: Mapped[str]
+    # {"address": …, "name": …}, encrypted: personal data (§15).
+    sender: Mapped[dict[str, str]] = mapped_column(EncryptedJSON)
+    attachments: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")  # file names
+    received_at: Mapped[datetime] = _created_at()
+
+
 class OrderVerification(Base):
     """Proof, in one conversation, that the customer placed an order (order number and the
     order's email matched; DESIGN.md §14.2). Order tools check it in code. It never carries

@@ -102,7 +102,7 @@ flowchart LR
         ANT[Anthropic API]
         BR[Bedrock<br/>⏳ 4.4]
         EMB[Voyage AI<br/>embeddings, rerank<br/>✅ 1.4]
-        SES[SES / Mailpit<br/>⏳ 3.1]
+        SES[SES / Mailpit<br/>✅ inbound 3.1 · ⏳ outbound 3.2]
     end
 
     WID -->|HTTPS, SSE| API
@@ -177,7 +177,7 @@ Modules with enforced boundaries (DESIGN.md §2.2). Arrows show which module cal
 ```mermaid
 flowchart TB
     subgraph api
-        CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>✅ chat 1.6 · ⏳ email 3.1]
+        CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>✅ chat 1.6 · ✅ email intake 3.1]
         PR[privacy<br/>PII detection, masking<br/>✅ 2.7]
         CV[conversations<br/>state machine, persistence<br/>✅ 1.5, inside agent]
         RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
@@ -247,7 +247,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | # | From → To | Protocol | Sync / async | Auth | Timeout and retries | On failure | Status |
 |---|---|---|---|---|---|---|---|
 | 1 | Widget → api | HTTPS `POST /chat/messages`, reply stream over SSE; history every 5 s while escalated (2.6) | Sync, streaming | Widget key identifies tenant and sets the request's tenant scope; rate limits per store, per IP, and per conversation (2.5) | Widget reloads the conversation from the history endpoint; a repeated client message id gets 409 ([FLOWS.md](FLOWS.md#5-open-points-found-while-drawing-the-flows), open point 6) | Widget shows error and retry | ✅ 1.6 |
-| 2 | SES → api | SNS-signed webhook; raw mail in S3 | Async | SNS signature check | SNS redelivers; dedup by `Message-ID` | Mail retained in S3; processed when api recovers | ⏳ 3.1 |
+| 2 | SES → api | SNS-signed webhook; raw mail in S3 | Async | SNS signature check | SNS redelivers; dedup by `Message-ID` | Mail retained in S3; processed when api recovers | ✅ 3.1: `POST /webhooks/email/inbound` with the raw email, HMAC-signed; locally from `make email`; the SES and SNS adapter in front is 4.4 |
 | 3 | web (console) → api | HTTPS JSON | Sync | OIDC token, role checks | Standard | Error shown to staff | ✅ 2.6: the Next.js server calls with the user's access token; role and store checked per endpoint (part A); takeover, replies, release (part B); approvals, policy, theme (part C) |
 | 4 | api, worker → gateway | HTTPS JSON; SSE for streaming | Sync | Service key (`GATEWAY_API_KEY`, 2.5); per-service credentials in 4.4 | Per-attempt and time-to-first-token timeouts, set per route | `unavailable` (503), `budget_exceeded` and `rate_limited` (429) → escalate; `refused` and `max_tokens` outcomes handled by the caller | ✅ 1.3; tenancy 2.5 |
 | 5 | gateway → Anthropic API | HTTPS (Anthropic SDK), streaming | Sync | API key (`.env` locally; Secrets Manager or identity federation in AWS) | Backoff with jitter on 429/5xx, honour `retry-after`; circuit breaker | Fall back per route (another model now, Bedrock from 4.4), then `unavailable` | ✅ 1.3 |
@@ -297,6 +297,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Console: approvals, widget theme, policies edited by admins | ✅ | 2.6 part C |
 | PII: prohibited data (cards, IDs, passwords) removed before storage, models, tickets, and logs | ✅ | 2.7 part A |
 | PII: personal data masked and encrypted | ✅ | 2.7 part B |
-| Email channel | ⏳ | Phase 3 |
+| Email channel: inbound, deduplicated and threaded | ✅ | 3.1 |
+| Email channel: replies and the workflow | ⏳ | 3.2 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

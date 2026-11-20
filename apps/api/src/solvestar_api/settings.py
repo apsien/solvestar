@@ -45,8 +45,11 @@ class Settings(BaseSettings):
     # The key personal data is encrypted with in the database (DESIGN.md §15): messages'
     # emails and phone numbers, the model's transcript, and action arguments.
     pii_encryption_key: SecretStr | None = None
+    # Inbound email (DESIGN.md §4.3): the secret its calls are signed with
+    # (EMAIL_WEBHOOK_SECRET). Without it, no email is accepted.
+    email_webhook_secret: SecretStr | None = None
 
-    @field_validator("gateway_api_key", "pii_encryption_key", mode="before")
+    @field_validator("gateway_api_key", "pii_encryption_key", "email_webhook_secret", mode="before")
     @classmethod
     def _empty_is_missing(cls, value: object) -> object:
         return None if value == "" else value

@@ -14,6 +14,8 @@ chat:
   widget_key: wk_TnowuC4p9R2f1Q1wvtt4SBTj
   allowed_origins:
     - http://localhost:3000
+email:
+  address: support@eastwind-home.example
 notifications:
   adapter: eastwind
   store: home

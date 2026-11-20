@@ -46,6 +46,18 @@ class ChatConfig(BaseModel):
     messages_per_minute: int = Field(default=300, gt=0)
 
 
+class EmailConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # The store's support address: email to it comes to SolveStar (DESIGN.md §4.3).
+    address: str = Field(pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+    @field_validator("address")
+    @classmethod
+    def _lowercase(cls, value: str) -> str:
+        return value.lower()
+
+
 class NotificationsConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -154,6 +166,7 @@ class TenantConfig(BaseModel):
     help_center: HelpCenterConfig | None = None  # source of the knowledge base
     helpdesk: HelpdeskConfig | None = None  # where escalations become tickets
     chat: ChatConfig | None = None  # the chat widget; no widget without it
+    email: EmailConfig | None = None  # the support address; no email channel without it
     notifications: NotificationsConfig | None = (
         None  # the store's email; no one-time codes without it
     )
@@ -180,4 +193,7 @@ def load_tenant_configs(tenants_dir: Path) -> list[TenantConfig]:
     widget_keys = [config.chat.widget_key for config in configs if config.chat]
     if len(widget_keys) != len(set(widget_keys)):
         raise ValueError("Two tenants have the same chat widget_key")
+    addresses = [config.email.address for config in configs if config.email]
+    if len(addresses) != len(set(addresses)):
+        raise ValueError("Two tenants have the same email address")
     return configs

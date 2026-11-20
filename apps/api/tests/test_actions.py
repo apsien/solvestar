@@ -143,6 +143,9 @@ class FakeApprovals:
             raise ConnectionError("Temporal is down")
         self.started.append((approval, sla))
 
+    async def conversation_event(self, conversation_id: uuid.UUID, event: str) -> None:
+        pass
+
 
 def _agent(
     engine: AsyncEngine,

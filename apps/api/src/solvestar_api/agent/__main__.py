@@ -46,7 +46,7 @@ async def chat(tenant_id: str, conversation: str) -> None:
             services,
             services.tenants,
             services.settings,
-            services.approvals,
+            services.workflows,
         )
         store = AgentStore(async_sessionmaker(services.engine, expire_on_commit=False))
         seen = len(await _history(store, tenant_id, conversation))

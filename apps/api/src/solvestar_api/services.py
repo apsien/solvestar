@@ -9,7 +9,7 @@ import httpx2
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_adapters.eastwind import EastwindAdapter
-from solvestar_api.agent.approvals import TemporalApprovals
+from solvestar_api.agent.workflows import TemporalWorkflows
 from solvestar_api.gateway import GatewayClient
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
@@ -24,7 +24,7 @@ class Services:
     gateway: GatewayClient
     retriever: Retriever
     eastwind: httpx2.AsyncClient
-    approvals: TemporalApprovals
+    workflows: TemporalWorkflows
 
     def help_center(self, tenant_id: str) -> EastwindAdapter:
         source = self.tenants[tenant_id].help_center
@@ -70,7 +70,7 @@ async def build_services(settings: Settings | None = None) -> AsyncIterator[Serv
             gateway=gateway,
             retriever=Retriever(engine, gateway, settings.kb_min_relevance),
             eastwind=eastwind,
-            approvals=TemporalApprovals(
+            workflows=TemporalWorkflows(
                 settings.temporal_address, settings.temporal_namespace, settings.temporal_task_queue
             ),
         )

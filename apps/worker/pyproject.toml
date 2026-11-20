@@ -1,7 +1,7 @@
 [project]
 name = "solvestar-worker"
 version = "0.1.0"
-description = "SolveStar worker: durable workflows on Temporal (approvals)"
+description = "SolveStar worker: durable workflows on Temporal (approvals, conversations)"
 requires-python = ">=3.12"
 dependencies = [
     "solvestar-api",

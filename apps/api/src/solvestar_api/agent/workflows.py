@@ -1,0 +1,93 @@
+"""The api's side of the worker's workflows (DESIGN.md §11): starting an ApprovalWorkflow,
+and telling a conversation's ConversationWorkflow what happened (signal-with-start, so the
+first event starts it).
+
+Temporal being down never fails a chat turn: starting an approval raises, and the executor
+hands the conversation to the support team instead; a conversation event that can't be sent
+is logged, and the conversation then stays as it is (not resolved or closed on its own; a
+handoff's ticket is retried on the customer's next message, as before).
+"""
+
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Literal, Protocol
+
+from temporalio.client import Client
+
+from solvestar_api.agent.actions import ApprovalStarter
+from solvestar_api.agent.approvals import WORKFLOW as APPROVAL_WORKFLOW
+from solvestar_api.agent.approvals import ApprovalInput
+from solvestar_db.models import Approval
+
+logger = logging.getLogger(__name__)
+
+CONVERSATION_WORKFLOW = "ConversationWorkflow"
+# message: the AI answered a turn (the idle timer starts again); escalated: handed to the
+# support team (its ticket and first-response deadline are followed).
+Event = Literal["message", "escalated"]
+
+
+@dataclass
+class ConversationInput:
+    conversation_id: str
+
+
+def conversation_workflow_id(conversation_id: uuid.UUID | str) -> str:
+    return f"conversation-{conversation_id}"
+
+
+class Workflows(ApprovalStarter, Protocol):
+    async def conversation_event(self, conversation_id: uuid.UUID, event: Event) -> None:
+        """Never raises."""
+        ...
+
+
+class TemporalWorkflows:
+    """Connects on first use, with a short timeout."""
+
+    TIMEOUT = timedelta(seconds=3)
+
+    def __init__(self, address: str, namespace: str, task_queue: str):
+        self._address, self._namespace, self._task_queue = address, namespace, task_queue
+        self._client: Client | None = None
+
+    async def client(self) -> Client:
+        if self._client is None:
+            self._client = await asyncio.wait_for(
+                Client.connect(self._address, namespace=self._namespace),
+                self.TIMEOUT.total_seconds(),
+            )
+        return self._client
+
+    async def start(self, approval: Approval, sla: timedelta) -> None:
+        client = await self.client()
+        await asyncio.wait_for(
+            client.start_workflow(
+                APPROVAL_WORKFLOW,
+                ApprovalInput(str(approval.id), sla.total_seconds()),
+                id=approval.workflow_id,
+                task_queue=self._task_queue,
+            ),
+            self.TIMEOUT.total_seconds(),
+        )
+
+    async def conversation_event(self, conversation_id: uuid.UUID, event: Event) -> None:
+        try:
+            client = await self.client()
+            await asyncio.wait_for(
+                client.start_workflow(
+                    CONVERSATION_WORKFLOW,
+                    ConversationInput(str(conversation_id)),
+                    id=conversation_workflow_id(conversation_id),
+                    task_queue=self._task_queue,
+                    start_signal=event,
+                ),
+                self.TIMEOUT.total_seconds(),
+            )
+        except Exception:
+            logger.warning(
+                "Couldn't send %s to conversation %s", event, conversation_id, exc_info=True
+            )

@@ -131,6 +131,19 @@ class Order(_Model):
     cancelled_at: datetime | None = None
 
 
+class TicketComment(_Model):
+    author: str  # "customer", "solvestar", or a person on the support team
+    created_at: datetime
+
+
+class Ticket(_Model):
+    """A helpdesk ticket as SolveStar follows it: its status and who has commented."""
+
+    id: str
+    status: str  # open, pending, solved
+    comments: list[TicketComment]
+
+
 class Article(_Model):
     """A help-center article. `body` is markdown."""
 

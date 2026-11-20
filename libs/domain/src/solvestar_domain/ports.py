@@ -17,6 +17,7 @@ from solvestar_domain.models import (
     Product,
     Refund,
     Return,
+    Ticket,
 )
 
 
@@ -90,6 +91,12 @@ class HelpdeskService(Protocol):
         ...
 
     async def add_comment(self, ticket_id: str, body: str, author: str) -> None: ...
+
+    async def get_ticket(self, ticket_id: str) -> Ticket | None: ...
+
+    async def set_status(self, ticket_id: str, status: str) -> None:
+        """open, pending, or solved."""
+        ...
 
 
 class NotificationService(Protocol):

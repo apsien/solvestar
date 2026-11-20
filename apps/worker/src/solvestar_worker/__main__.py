@@ -1,5 +1,5 @@
-"""Runs the worker: the workflows and their activities on the task queue (DESIGN.md §11).
-Needs Temporal (`make up`), the database, and the store's API.
+"""Runs the worker: the workflows (approvals, conversations) and their activities on the
+task queue (DESIGN.md §11). Needs Temporal (`make up`), the database, and the store's API.
 
 uv run python -m solvestar_worker
 """
@@ -13,10 +13,11 @@ from temporalio.worker import Worker
 
 from solvestar_api.agent.agent import Agent
 from solvestar_api.agent.approvals import ApprovalSteps
+from solvestar_api.agent.lifecycle import LifecycleSteps
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.services import build_services
-from solvestar_worker.activities import ApprovalActivities
-from solvestar_worker.workflows import ApprovalWorkflow
+from solvestar_worker.activities import ApprovalActivities, LifecycleActivities
+from solvestar_worker.workflows import ApprovalWorkflow, ConversationWorkflow
 
 
 async def main() -> None:
@@ -30,10 +31,16 @@ async def main() -> None:
             services,
             services.tenants,
             settings,
+            services.workflows,  # a handoff here starts its conversation's workflow too
         )
         store = AgentStore(async_sessionmaker(services.engine, expire_on_commit=False))
-        activities = ApprovalActivities(
+        approvals = ApprovalActivities(
             ApprovalSteps(store, services, agent.execute_approved, agent.hand_over)
+        )
+        lifecycle = LifecycleActivities(
+            LifecycleSteps(
+                store, services, services.tenants, agent.ensure_ticket, agent.file_resolved
+            )
         )
         client = await Client.connect(
             settings.temporal_address, namespace=settings.temporal_namespace
@@ -41,8 +48,8 @@ async def main() -> None:
         worker = Worker(
             client,
             task_queue=settings.temporal_task_queue,
-            workflows=[ApprovalWorkflow],
-            activities=[activities.decide, activities.execute, activities.finish],
+            workflows=[ApprovalWorkflow, ConversationWorkflow],
+            activities=[approvals.decide, approvals.execute, approvals.finish, *lifecycle.all()],
         )
         logging.info("Worker running on task queue %s", settings.temporal_task_queue)
         await worker.run()

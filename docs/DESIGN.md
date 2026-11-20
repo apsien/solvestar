@@ -298,6 +298,8 @@ Escalate to a human when any of the following holds:
 - Negative sentiment combined with a high-risk intent.
 - Any dependency degradation that prevents a correct answer (§19).
 
+A conversation handed to the team is followed until its ticket is solved: with no reply from a person by the tenant's first-response deadline (in its support hours), the customer is told it's still with the team, and the ticket gets a note (§11).
+
 Escalation always includes an AI-generated **handoff summary**: intent, what was tried, verification state, relevant orders, and suggested next steps.
 
 ---
@@ -613,6 +615,13 @@ Activities are idempotent; workflow code is deterministic; versioning via Tempor
 - The customer is told the outcome with a template (no model call) in the conversation, and by email through the store's own email system (`NotificationService.send_message`). The model is told with the customer's next message, since its transcript can't take a turn of its own.
 - Rejected: the customer gets the person's note. Refused by the store, no answer after the retries, or no decision within the SLA: the conversation goes to the support team with a ticket, and the customer is told.
 - Each activity is safe to retry: a decision is recorded once, the change is made once, and the customer is told once (the email is not retried, so it is never sent twice).
+
+**As built (2.4 part B1):** `ConversationWorkflow`, one per conversation (`conversation-<id>`), covers what this table lists as `EscalationWorkflow` and the conversation's lifecycle: one workflow owns a conversation's state, so a solved ticket and the reopen window that follows need no hand-over between workflows.
+- Started, or woken, by signal-with-start: `message` at the end of each turn the AI answered, `escalated` at every handoff (from triage, the model, code limits, or an approval). Its state is the conversation's status in the database, read at each step; signals only wake it.
+- **Answered, then quiet** for `conversations.idle_hours` (default 24): `resolved`, and filed in the helpdesk as a solved ticket tagged `ai_resolved`, so the helpdesk records every conversation. While `pending_approval`, it waits instead.
+- **Escalated:** creates the ticket if the handoff couldn't (every 5 s doubling to 10 min, for a day; the same idempotency key, so one ticket). Then reads the ticket every 15 minutes (`HelpdeskService.get_ticket`; helpdesk webhooks can replace polling in 2.6). With no comment from a person by the first-response deadline, counted in the tenant's support hours (`support` in `tenant.yaml`; `agent/support_hours.py`), the customer is told it's still with the team (chat and email), and the ticket gets an internal note; once. A solved ticket resolves the conversation.
+- **Resolved:** the customer's next message within `conversations.reopen_days` (default 7) reopens it (the agent sets it `active`); after that it's `closed`, and the thread's next message starts a new conversation (one open conversation per thread). A handoff after the AI resolved a conversation opens its ticket again, so a conversation has one ticket.
+- Long-running workflows continue as new when Temporal suggests it. Without Temporal, conversations stay as they are (not resolved or closed), and a handoff's ticket is retried on the customer's next message, as before.
 
 ---
 

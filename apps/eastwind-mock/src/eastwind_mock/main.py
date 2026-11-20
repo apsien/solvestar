@@ -39,6 +39,10 @@ class NewTicket(BaseModel):
     tags: list[str] = []
 
 
+class TicketUpdate(BaseModel):
+    status: Literal["open", "pending", "solved"]
+
+
 class NewComment(BaseModel):
     author: str = Field(min_length=1)
     body: str = Field(min_length=1)
@@ -462,6 +466,18 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
         return send(
             customer_email(store, row["email"], row["first_name"], request.subject, request.body)
         )
+
+    @app.patch("/stores/{store}/helpdesk/tickets/{ticket_id}")
+    def update_ticket(store: str, ticket_id: int, change: TicketUpdate) -> Json:
+        """Sets the status, as a person on the support team would (open, pending, solved)."""
+        with engine.begin() as conn:
+            _ticket(conn, store, ticket_id)  # 404 if it is not this store's ticket
+            conn.execute(
+                schema.tickets.update()
+                .where(schema.tickets.c.id == ticket_id)
+                .values(status=change.status)
+            )
+            return _ticket(conn, store, ticket_id)
 
     @app.get("/stores/{store}/helpdesk/tickets/{ticket_id}")
     def get_ticket(store: str, ticket_id: int) -> Json:

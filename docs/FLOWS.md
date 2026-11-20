@@ -59,7 +59,7 @@ flowchart TD
 
 ## 2. Conversation lifecycle
 
-Status values (open point 1, decided in item 1.5). `active` and `escalated` are used from item 1.5, `pending_approval` from 2.4 part A; `resolved` and `closed` arrive with 2.4 part B.
+Status values (open point 1, decided in item 1.5). `active` and `escalated` are used from item 1.5, `pending_approval` from 2.4 part A, `resolved` and `closed` from 2.4 part B1 (DESIGN.md §11).
 
 ```mermaid
 stateDiagram-v2
@@ -69,9 +69,9 @@ stateDiagram-v2
     pending_approval --> active: approved or rejected, customer informed
     pending_approval --> escalated: approval SLA missed
     active --> escalated: escalation rule fires
-    active --> resolved: customer confirms, or idle timeout after an answer
+    active --> resolved: idle timeout after an answer
     resolved --> active: customer writes again within reopen window
-    escalated --> resolved: human resolves the ticket
+    escalated --> resolved: the ticket is solved
     resolved --> closed: reopen window passes
     closed --> [*]
 ```
@@ -304,17 +304,18 @@ sequenceDiagram
         AG->>HDA: Append message to ticket
         AG-->>W: "Your message has been added to your case."
     end
-    HD-->>AG: Ticket solved (webhook or polling)
-    AG->>DB: Conversation: status resolved, audit conversation.resolved (actor human)
+    HD-->>AG: Ticket solved (the worker reads the ticket every 15 minutes; webhooks in 2.6)
+    AG->>DB: Conversation: status resolved, audit conversation.resolved
 ```
 
 Notes:
 - **Handoff summary** (DESIGN.md §5.5): intent, what was tried, verification state, relevant orders, suggested next steps. The human never has to re-ask what the customer already said.
-- **If the helpdesk is down**, the escalation is still recorded in SolveStar and the customer is told; ticket creation is retried on the customer's next message (durably, in the background, from item 2.4). The idempotency key prevents duplicate tickets.
+- **If the helpdesk is down**, the escalation is still recorded in SolveStar and the customer is told; ticket creation is retried in the background by the conversation's workflow (from 2.4), or on the customer's next message if Temporal is down. The idempotency key prevents duplicate tickets.
 - **Reply address:** if the customer verified an order, the ticket's requester is the email on file; otherwise the handoff message asks for an email address, and the reply reaches the ticket as a comment.
 - **How the human replies (open point 3):** in Phase 1, by email from the helpdesk. From item 2.6, a human can also take over the live chat from the console; replies are stored with role `agent` and delivered to the widget.
-- **Ticket status back to SolveStar (open point 4):** webhook where the helpdesk supports it, polling otherwise.
-- **AI-resolved conversations** also produce a ticket, logged as solved with tags such as `ai_resolved` and `intent:order_status`, so every case appears in the helpdesk (DESIGN.md §3.1). From item 2.4, which decides when a chat counts as resolved.
+- **Ticket status back to SolveStar (open point 4):** polling every 15 minutes from 2.4; webhooks where the helpdesk supports them, in 2.6.
+- **First-response deadline (2.4):** counted in the tenant's support hours; if no person has commented on the ticket by then, the customer is told it's still with the team (chat and email), and the ticket gets an internal note.
+- **AI-resolved conversations** also produce a ticket, logged as solved with tags such as `ai_resolved` and `intent:order_status`, so every case appears in the helpdesk (DESIGN.md §3.1). From item 2.4: a conversation the AI answered is resolved after 24 hours without a message (per tenant), and closed 7 days later unless the customer writes again.
 
 ### F5. Refund that needs approval
 

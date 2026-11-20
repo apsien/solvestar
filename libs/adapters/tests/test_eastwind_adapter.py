@@ -1,5 +1,6 @@
 """Eastwind adapter against the mock Eastwind API, called in-process over real HTTP semantics."""
 
+import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -136,6 +137,23 @@ async def test_unexpected_payload_raises_upstream_error() -> None:
     async with _client(httpx2.MockTransport(malformed)) as client:
         with pytest.raises(UpstreamError):
             await EastwindAdapter(client, store="outdoor").get_order("EO-100001")
+
+
+@pytest.mark.anyio
+async def test_a_tickets_status_and_comments_are_read_and_set(adapter: EastwindAdapter) -> None:
+    ticket_id = await adapter.create_ticket("Late", "Summary", [], None, f"k-{uuid.uuid4()}")
+    await adapter.add_comment(ticket_id, "Any news?", "customer")
+    await adapter.add_comment(ticket_id, "On its way.", "agent")
+    await adapter.set_status(ticket_id, "solved")
+
+    ticket = await adapter.get_ticket(ticket_id)
+
+    assert ticket is not None
+    assert (ticket.id, ticket.status) == (ticket_id, "solved")
+    assert [c.author for c in ticket.comments] == ["customer", "agent"]
+    assert await adapter.get_ticket("999999") is None
+    with pytest.raises(UpstreamError):
+        await adapter.set_status("999999", "solved")
 
 
 @pytest.mark.anyio

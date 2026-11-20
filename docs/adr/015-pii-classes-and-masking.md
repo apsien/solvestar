@@ -18,6 +18,7 @@ Classify data into three classes, each with fixed handling:
 - Detection with **Microsoft Presidio** plus custom recognizers (Luhn-validated card numbers, order-id formats).
 - Masking is applied in one shared library used by ingestion, telemetry exporters, and eval dataset builders.
 - Per-tenant retention (default: messages anonymized after 180 days) and a deletion workflow for data-subject requests.
+- **Update (item 2.7 part A):** prohibited data is detected with SolveStar's own rules (`libs/pii`), not Presidio: for cards, government ids, and passwords Presidio's detectors are patterns as well, and it would bring a large dependency (and a language model) for no gain. Presidio stays an option if names or addresses ever need detecting. DESIGN.md §15 has the rules and where they apply.
 
 ## Alternatives considered
 - **No masking (trust the LLM provider and access controls):** simplest, but logs and traces leak personal data widely; payment card data would bring the system into PCI scope.

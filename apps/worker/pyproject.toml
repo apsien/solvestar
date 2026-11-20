@@ -6,12 +6,14 @@ requires-python = ">=3.12"
 dependencies = [
     "solvestar-api",
     "solvestar-db",
+    "solvestar-pii",
     "temporalio",
 ]
 
 [tool.uv.sources]
 solvestar-api = { workspace = true }
 solvestar-db = { workspace = true }
+solvestar-pii = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

@@ -5,7 +5,8 @@ crashed turn leaves a consistent record of the steps it completed.
 The caller sets the tenant scope (solvestar_db.scope); every query sees only that tenant's
 rows. `tenant_of` and `pending_approvals` look across tenants on purpose.
 
-Messages and transcripts are stored as written until PII masking arrives (item 2.7).
+Messages reach the store with prohibited data already removed (the agent's turn, item 2.7);
+personal data in them is masked and encrypted from 2.7 part B.
 """
 
 import hashlib

@@ -300,3 +300,25 @@ test("the storefront's chat button opens and closes the widget", async ({ page }
     "false",
   );
 });
+
+test("a notice says what was removed from the message, before the reply", async ({ page }) => {
+  const notice =
+    "For your security, I removed a card number from your message. Please don't share card numbers, passwords, or ID numbers in this chat.";
+  await mockChat(page, {
+    replies: [
+      stream(
+        ["notice", { text: notice }],
+        ["delta", { text: "I can help with that." }],
+        ["done", { text: "I can help with that.", citations: [], escalated: false }],
+      ),
+    ],
+  });
+  await page.goto(WIDGET_URL);
+
+  await page.getByRole("textbox", { name: "Message" }).fill("Refund to 4111 1111 1111 1111");
+  await page.keyboard.press("Enter");
+
+  const replies = page.locator('[data-role="assistant"]');
+  await expect(replies.last()).toContainText("I can help with that.");
+  await expect(replies.nth(-2)).toContainText("For your security, I removed a card number");
+});

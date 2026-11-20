@@ -18,6 +18,7 @@ from solvestar_api.agent.store import AgentStore
 from solvestar_api.retrieval.ingest import IngestSteps
 from solvestar_api.services import build_services
 from solvestar_db.scope import sessions
+from solvestar_pii import logs
 from solvestar_worker.activities import (
     ApprovalActivities,
     IngestionActivities,
@@ -32,6 +33,7 @@ from solvestar_worker.workflows import (
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    logs.install()  # no card numbers, ID numbers, or passwords in the logs (DESIGN.md §15)
     async with build_services() as services:
         settings = services.settings
         agent = Agent(

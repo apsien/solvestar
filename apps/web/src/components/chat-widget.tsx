@@ -150,8 +150,9 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
     const replyId = `reply-${outgoing.clientMessageId}`;
     setFailure(null);
     setBusy(true);
+    const noticeId = `notice-${outgoing.clientMessageId}`;
     setMessages((current) => [
-      ...current.filter((message) => message.id !== replyId),
+      ...current.filter((message) => message.id !== replyId && message.id !== noticeId),
       ...(retry
         ? []
         : [
@@ -176,7 +177,19 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
         action: outgoing.action,
         client_message_id: outgoing.clientMessageId,
       })) {
-        if (event.type === "status") {
+        if (event.type === "notice") {
+          // Before the reply: what was removed from the customer's message, and why.
+          const notice: Message = {
+            id: noticeId,
+            role: "assistant",
+            text: event.text,
+            final: true,
+          };
+          setMessages((current) => {
+            const at = current.findIndex((message) => message.id === replyId);
+            return [...current.slice(0, at), notice, ...current.slice(at)];
+          });
+        } else if (event.type === "status") {
           update(replyId, () => ({ status: event.text }));
         } else if (event.type === "delta") {
           update(replyId, (message) => ({ text: message.text + event.text, status: undefined }));

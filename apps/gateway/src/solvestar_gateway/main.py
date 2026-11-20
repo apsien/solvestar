@@ -48,6 +48,7 @@ from solvestar_gateway.platforms import voyage
 from solvestar_gateway.platforms.anthropic import AnthropicPlatform
 from solvestar_gateway.platforms.base import InputType
 from solvestar_gateway.settings import Settings
+from solvestar_pii import logs
 
 ERROR_STATUS = {
     "unknown_route": 404,
@@ -111,6 +112,7 @@ def create_app(
     """Pass `executor` (and optionally `embedding_cache`) to use ready-made ones (tests);
     otherwise they are built at startup. Calls need `settings.gateway_api_key` when it's
     set; without one, only a ready-made executor starts (tests)."""
+    logs.install()  # no card numbers, ID numbers, or passwords in the logs (DESIGN.md §15)
     settings = settings or Settings()
     api_key = settings.gateway_api_key
 

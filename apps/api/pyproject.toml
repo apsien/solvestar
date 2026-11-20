@@ -16,6 +16,7 @@ dependencies = [
     "solvestar-adapters",
     "solvestar-db",
     "solvestar-domain",
+    "solvestar-pii",
     "solvestar-policy",
     "sqlalchemy[asyncio]",
     "temporalio",
@@ -26,6 +27,7 @@ dependencies = [
 solvestar-adapters = { workspace = true }
 solvestar-db = { workspace = true }
 solvestar-domain = { workspace = true }
+solvestar-pii = { workspace = true }
 solvestar-policy = { workspace = true }
 
 [build-system]

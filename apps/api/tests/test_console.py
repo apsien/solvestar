@@ -697,3 +697,20 @@ async def test_an_admin_sets_the_widgets_theme(client: httpx2.AsyncClient) -> No
     assert bad.status_code == script.status_code == 422
     assert saved.json() == read.json() == theme
     assert home.json() == {"color": None, "logo_url": None}
+
+
+async def test_a_card_number_in_a_reply_is_removed(
+    client: httpx2.AsyncClient, engine: AsyncEngine, helpdesk: Helpdesk
+) -> None:
+    conversation = await _escalated(AgentStore(sessions(engine)), OUTDOOR)
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+
+    await client.post(
+        _path(conversation, "messages"),
+        json={"text": "Is your card 4111 1111 1111 1111?"},
+        headers=_as(AGENT_OUTDOOR),
+    )
+    detail = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+
+    assert detail["messages"][-1]["text"] == "Is your card [REDACTED_CARD]?"
+    assert helpdesk.comments[-1][1] == "Is your card [REDACTED_CARD]?"

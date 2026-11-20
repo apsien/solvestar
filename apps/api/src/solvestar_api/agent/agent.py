@@ -5,9 +5,10 @@ yields events as the turn progresses (triage result, text deltas, tool calls, es
 done), so the chat endpoint can stream them and the terminal chat can print them.
 
 A turn:
-1. Record the message. If the conversation is already with the support team, acknowledge
-   only; if a person has taken over its chat in the console, they answer, so nothing is
-   sent.
+1. Remove prohibited data (card numbers, ID numbers, passwords; solvestar_pii) before
+   anything stores or sends the message, and tell the customer with a fixed notice. Record
+   the message. If the conversation is already with the support team, acknowledge only;
+   if a person has taken over its chat in the console, they answer, so nothing is sent.
 2. Triage it on the fast model; some messages go straight to a person.
 3. Resolution loop on the stronger model: stream its reply; run the tools it calls
    (concurrently) and send the results back, until it answers. Each step is persisted.
@@ -111,6 +112,7 @@ from solvestar_db.models import Action, Conversation
 from solvestar_db.scope import require_tenant, sessions
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.errors import UpstreamError
+from solvestar_pii.prohibited import Kind, redact
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +170,13 @@ class TextDelta:
 
 
 @dataclass(frozen=True)
+class Notice:
+    """A fixed message to the customer, before the reply: data removed from their message."""
+
+    text: str
+
+
+@dataclass(frozen=True)
 class ToolCalled:
     name: str
     input: dict[str, Any]
@@ -193,7 +202,7 @@ class TurnDone:
     escalated: bool
 
 
-AgentEvent = Triaged | TextDelta | ToolCalled | ToolFinished | Escalated | TurnDone
+AgentEvent = Triaged | Notice | TextDelta | ToolCalled | ToolFinished | Escalated | TurnDone
 
 
 @dataclass(frozen=True)
@@ -232,7 +241,9 @@ class Agent:
         self._prompts: dict[tuple[str, str, int], Prompt] = {}
 
     async def handle_message(self, message: InboundMessage) -> AsyncIterator[AgentEvent]:
-        tenant_id, text = message.tenant_id, message.text
+        tenant_id = message.tenant_id
+        redacted = redact(message.text)  # from here on, only the redacted text is used
+        text = redacted.text
         if tenant_id not in self._tenants:
             raise ValueError(f"Unknown tenant {tenant_id!r}")
         require_tenant(tenant_id)  # the caller works in the message's tenant
@@ -240,6 +251,12 @@ class Agent:
             tenant_id, message.channel, message.conversation_ref
         )
         await self._store.add_message(conversation, "customer", text)
+        if redacted.kinds:
+            notice = removed_notice(redacted.kinds)
+            await self._store.add_message(conversation, "assistant", notice)
+            kinds = sorted(redacted.kinds)
+            await self._store.audit(conversation, "system", "pii.removed", {"kinds": kinds})
+            yield Notice(notice)
         if conversation.status == "resolved":
             await self._store.reopen(conversation)  # within the reopen window: back to the AI
 
@@ -959,6 +976,17 @@ class Agent:
 
 
 _SPEAKERS = {"customer": "Customer", "assistant": "Assistant", "system": "Notice"}
+_REMOVED = {"card": "a card number", "id": "an ID number", "password": "a password"}
+
+
+def removed_notice(kinds: frozenset[Kind]) -> str:
+    """ "…I removed a card number and a password from your message…" """
+    names = [_REMOVED[kind] for kind in ("card", "id", "password") if kind in kinds]
+    removed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+    return (
+        f"For your security, I removed {removed} from your message. Please don't share card "
+        "numbers, passwords, or ID numbers in this chat."
+    )
 
 
 def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict[str, Any]:

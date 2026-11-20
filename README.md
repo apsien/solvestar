@@ -119,6 +119,7 @@ libs/
   domain/         domain models and ports (interfaces to customer systems)
   adapters/       adapters implementing the ports (Eastwind)
   db/             SolveStar database models, shared by the services
+  pii/            PII protection: card numbers, ID numbers, and passwords removed from text and logs
   policy/         policy engine: tenant rules deciding whether an agent action may run
 config/
   tenants/        per-tenant configuration and policies

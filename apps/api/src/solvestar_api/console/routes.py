@@ -64,6 +64,7 @@ from solvestar_db.models import Action, Approval, AuditEvent, Conversation, Mess
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.errors import UpstreamError
 from solvestar_domain.ports import HelpdeskService
+from solvestar_pii.prohibited import redact
 
 logger = logging.getLogger(__name__)
 
@@ -321,7 +322,7 @@ async def reply(
     access: Annotated[StoreAccess, Depends(store_needs("agent"))],
 ) -> Any:
     console = _console(request)
-    text = body.text.strip()
+    text = redact(body.text).text.strip()  # staff can paste a card number too
     if not text:
         raise HTTPException(422, "The reply is empty")
     with tenant_scope(access.tenant.id):  # every query below is this store's

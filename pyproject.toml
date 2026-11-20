@@ -11,6 +11,7 @@ dependencies = [
     "solvestar-domain",
     "solvestar-evals",
     "solvestar-gateway",
+    "solvestar-pii",
     "solvestar-policy",
     "solvestar-worker",
 ]
@@ -30,6 +31,7 @@ solvestar-db = { workspace = true }
 solvestar-domain = { workspace = true }
 solvestar-evals = { workspace = true }
 solvestar-gateway = { workspace = true }
+solvestar-pii = { workspace = true }
 solvestar-policy = { workspace = true }
 solvestar-worker = { workspace = true }
 
@@ -60,6 +62,7 @@ known-first-party = [
     "solvestar_domain",
     "solvestar_evals",
     "solvestar_gateway",
+    "solvestar_pii",
     "solvestar_policy",
     "solvestar_worker",
 ]
@@ -76,6 +79,7 @@ packages = [
     "solvestar_domain",
     "solvestar_evals",
     "solvestar_gateway",
+    "solvestar_pii",
     "solvestar_policy",
     "solvestar_worker",
 ]

@@ -16,6 +16,7 @@ export type HistoryMessage = { role: "customer" | "assistant" | "agent"; text: s
 export type History = { messages: HistoryMessage[]; escalated: boolean; taken_over: boolean };
 
 export type ChatEvent =
+  | { type: "notice"; text: string } // card numbers, IDs, or passwords removed from the message
   | { type: "delta"; text: string }
   | { type: "status"; text: string }
   | { type: "escalated" }

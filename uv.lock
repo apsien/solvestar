@@ -16,6 +16,7 @@ members = [
     "solvestar-domain",
     "solvestar-evals",
     "solvestar-gateway",
+    "solvestar-pii",
     "solvestar-policy",
     "solvestar-worker",
 ]
@@ -1437,6 +1438,7 @@ dependencies = [
     { name = "solvestar-domain" },
     { name = "solvestar-evals" },
     { name = "solvestar-gateway" },
+    { name = "solvestar-pii" },
     { name = "solvestar-policy" },
     { name = "solvestar-worker" },
 ]
@@ -1460,6 +1462,7 @@ requires-dist = [
     { name = "solvestar-domain", editable = "libs/domain" },
     { name = "solvestar-evals", editable = "evals" },
     { name = "solvestar-gateway", editable = "apps/gateway" },
+    { name = "solvestar-pii", editable = "libs/pii" },
     { name = "solvestar-policy", editable = "libs/policy" },
     { name = "solvestar-worker", editable = "apps/worker" },
 ]
@@ -1506,6 +1509,7 @@ dependencies = [
     { name = "solvestar-adapters" },
     { name = "solvestar-db" },
     { name = "solvestar-domain" },
+    { name = "solvestar-pii" },
     { name = "solvestar-policy" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "temporalio" },
@@ -1526,6 +1530,7 @@ requires-dist = [
     { name = "solvestar-adapters", editable = "libs/adapters" },
     { name = "solvestar-db", editable = "libs/db" },
     { name = "solvestar-domain", editable = "libs/domain" },
+    { name = "solvestar-pii", editable = "libs/pii" },
     { name = "solvestar-policy", editable = "libs/policy" },
     { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "temporalio" },
@@ -1602,6 +1607,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "redis" },
     { name = "solvestar-db" },
+    { name = "solvestar-pii" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -1616,9 +1622,15 @@ requires-dist = [
     { name = "pyyaml" },
     { name = "redis" },
     { name = "solvestar-db", editable = "libs/db" },
+    { name = "solvestar-pii", editable = "libs/pii" },
     { name = "sqlalchemy", extras = ["asyncio"] },
     { name = "uvicorn", extras = ["standard"] },
 ]
+
+[[package]]
+name = "solvestar-pii"
+version = "0.1.0"
+source = { editable = "libs/pii" }
 
 [[package]]
 name = "solvestar-policy"
@@ -1644,6 +1656,7 @@ source = { editable = "apps/worker" }
 dependencies = [
     { name = "solvestar-api" },
     { name = "solvestar-db" },
+    { name = "solvestar-pii" },
     { name = "temporalio" },
 ]
 
@@ -1651,6 +1664,7 @@ dependencies = [
 requires-dist = [
     { name = "solvestar-api", editable = "apps/api" },
     { name = "solvestar-db", editable = "libs/db" },
+    { name = "solvestar-pii", editable = "libs/pii" },
     { name = "temporalio" },
 ]
 

@@ -178,7 +178,7 @@ Modules with enforced boundaries (DESIGN.md §2.2). Arrows show which module cal
 flowchart TB
     subgraph api
         CH[channels<br/>chat SSE, email intake,<br/>normalized envelope<br/>✅ chat 1.6 · ⏳ email 3.1]
-        PR[privacy<br/>PII detection, masking<br/>⏳ 2.7]
+        PR[privacy<br/>PII detection, masking<br/>✅ prohibited data 2.7 · 🔜 personal data]
         CV[conversations<br/>state machine, persistence<br/>✅ 1.5, inside agent]
         RO[rollout<br/>stage, canary, flags<br/>⏳ 5.1]
         AG[agent<br/>triage, resolution loop,<br/>tools, prompts<br/>✅ 1.5]
@@ -295,7 +295,8 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Console sign-in (Keycloak realm, OIDC), role and store checks in the api, read-only conversations | ✅ | 2.6 part A |
 | Console: escalation queue, live takeover, helpdesk webhooks | ✅ | 2.6 part B |
 | Console: approvals, widget theme, policies edited by admins | ✅ | 2.6 part C |
-| PII | 🔜 | Phase 2 |
+| PII: prohibited data (cards, IDs, passwords) removed before storage, models, tickets, and logs | ✅ | 2.7 part A |
+| PII: personal data masked and encrypted | 🔜 | 2.7 part B |
 | Email channel | ⏳ | Phase 3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

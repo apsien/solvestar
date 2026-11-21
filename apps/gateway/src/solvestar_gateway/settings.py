@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     # without one. The same GATEWAY_API_KEY in .env is read by the api and the worker.
     gateway_api_key: SecretStr | None = None
 
-    @field_validator("gateway_api_key", mode="before")
+    @field_validator("gateway_api_key", "bedrock_region", mode="before")
     @classmethod
     def _empty_is_missing(cls, value: object) -> object:
         return None if value == "" else value
@@ -24,3 +24,7 @@ class Settings(BaseSettings):
     # Read from .env here because uvicorn does not export .env into the environment.
     anthropic_api_key: SecretStr | None = None
     voyage_api_key: SecretStr | None = None
+    # Bedrock is used only with a region; without one, routes skip their Bedrock targets.
+    # Credentials come from the standard AWS chain: the task's role in AWS; locally, the
+    # temporary credentials of `aws login` exported into the environment (README).
+    bedrock_region: str | None = None

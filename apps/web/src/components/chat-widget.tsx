@@ -57,7 +57,7 @@ type Message = {
 type Outgoing = { text?: string; action?: "talk_to_person"; clientMessageId: string };
 type Failure = { message: string; retry?: Outgoing };
 
-export function ChatWidget({ widgetKey }: { widgetKey: string }) {
+export function ChatWidget({ apiUrl, widgetKey }: { apiUrl: string; widgetKey: string }) {
   const [info, setInfo] = useState<WidgetInfo | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -93,7 +93,7 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
         return;
       }
       try {
-        const history = await getHistory(widgetKey, conversation.current);
+        const history = await getHistory(apiUrl, widgetKey, conversation.current);
         setMessages((current) =>
           history.messages.length > current.length
             ? [
@@ -111,22 +111,22 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
       }
     }, POLL_MS);
     return () => clearInterval(timer);
-  }, [escalated, busy, widgetKey]);
+  }, [escalated, busy, apiUrl, widgetKey]);
 
   useEffect(() => {
     conversation.current = readStorage(storageKey);
-    getWidget(widgetKey)
+    getWidget(apiUrl, widgetKey)
       .then(setInfo)
       .catch(() => setUnavailable(true));
     if (conversation.current) {
-      getHistory(widgetKey, conversation.current)
+      getHistory(apiUrl, widgetKey, conversation.current)
         .then(showHistory)
         .catch(() => {
           conversation.current = null; // ended or unknown: the next message starts anew
           writeStorage(storageKey, null);
         });
     }
-  }, [widgetKey, storageKey, showHistory]);
+  }, [apiUrl, widgetKey, storageKey, showHistory]);
 
   useEffect(() => {
     bottom.current?.scrollIntoView?.({ block: "end" });
@@ -140,7 +140,7 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
 
   async function ensureConversation(): Promise<string> {
     if (!conversation.current) {
-      conversation.current = await startConversation(widgetKey);
+      conversation.current = await startConversation(apiUrl, widgetKey);
       writeStorage(storageKey, conversation.current);
     }
     return conversation.current;
@@ -171,7 +171,7 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
     try {
       const ref = await ensureConversation();
       let finished = false;
-      for await (const event of sendMessage(widgetKey, {
+      for await (const event of sendMessage(apiUrl, widgetKey, {
         conversation: ref,
         text: outgoing.text,
         action: outgoing.action,
@@ -226,7 +226,7 @@ export function ChatWidget({ widgetKey }: { widgetKey: string }) {
       if (caught instanceof ChatError && caught.status === 409) {
         if (caught.message === "Duplicate message") {
           // Already answered (the connection dropped before the reply arrived).
-          showHistory(await getHistory(widgetKey, conversation.current!));
+          showHistory(await getHistory(apiUrl, widgetKey, conversation.current!));
         } else {
           setFailure({ message: STILL_REPLYING, retry: outgoing });
         }

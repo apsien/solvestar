@@ -6,7 +6,7 @@ import "server-only";
 import { cookies } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 
-import { API_URL } from "@/lib/chat";
+import { apiUrl } from "@/lib/chat";
 
 import { SESSION_COOKIE, type Session, unseal } from "./session";
 
@@ -91,7 +91,7 @@ export async function consoleApi<T>(path: string): Promise<T | "forbidden"> {
   if (!session) {
     redirect("/auth/login");
   }
-  const response = await fetch(`${API_URL}/console${path}`, {
+  const response = await fetch(`${apiUrl()}/console${path}`, {
     headers: { Authorization: `Bearer ${session.accessToken}` },
     cache: "no-store",
   });
@@ -120,7 +120,7 @@ export async function consoleAction(
   if (!session) {
     redirect("/auth/login");
   }
-  const response = await fetch(`${API_URL}/console${path}`, {
+  const response = await fetch(`${apiUrl()}/console${path}`, {
     method,
     headers: {
       Authorization: `Bearer ${session.accessToken}`,

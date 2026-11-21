@@ -45,7 +45,7 @@ export default defineConfig({
           reuseExistingServer: false,
           timeout: 120_000,
           env: {
-            NEXT_PUBLIC_SOLVESTAR_API_URL: MOCK_API,
+            SOLVESTAR_API_URL: MOCK_API,
             NEXT_DIST_DIR: ".next-test",
             CONSOLE_OIDC_ISSUER: `${MOCK_API}/oidc`,
             CONSOLE_SESSION_SECRET: "test-session-secret-0123456789abcdef",

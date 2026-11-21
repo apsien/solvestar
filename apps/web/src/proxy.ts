@@ -6,7 +6,7 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 
-import { getWidget } from "@/lib/chat";
+import { apiUrl, getWidget } from "@/lib/chat";
 import { needsRefresh, refreshed } from "@/lib/console/oidc";
 import { publicOrigin } from "@/lib/console/origin";
 import {
@@ -63,7 +63,7 @@ async function allowedOrigins(key: string): Promise<string[]> {
     return [];
   }
   try {
-    const value = (await getWidget(key)).allowed_origins;
+    const value = (await getWidget(apiUrl(), key)).allowed_origins;
     origins.set(key, { value, expires: Date.now() + CACHE_MS });
     return value;
   } catch {

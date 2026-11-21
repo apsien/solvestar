@@ -1,6 +1,10 @@
 // The SolveStar chat endpoints, as the widget uses them (apps/api: solvestar_api/chat/routes.py).
 
-export const API_URL = process.env.NEXT_PUBLIC_SOLVESTAR_API_URL ?? "http://localhost:8000";
+/** The api's address, read on the server when a page is served (SOLVESTAR_API_URL), so one
+ * build runs behind any address; the widget page passes it to the browser. */
+export function apiUrl(): string {
+  return process.env.SOLVESTAR_API_URL ?? "http://localhost:8000";
+}
 const WIDGET_KEY_HEADER = "X-Widget-Key";
 
 export type Theme = { color: string | null; logo_url: string | null }; // null: the defaults
@@ -40,29 +44,29 @@ export class ChatError extends Error {
   }
 }
 
-export async function getWidget(key: string): Promise<WidgetInfo> {
-  return json(await fetch(`${API_URL}/chat/widget`, { headers: headers(key) }));
+export async function getWidget(api: string, key: string): Promise<WidgetInfo> {
+  return json(await fetch(`${api}/chat/widget`, { headers: headers(key) }));
 }
 
-export async function startConversation(key: string): Promise<string> {
-  const response = await fetch(`${API_URL}/chat/sessions`, {
+export async function startConversation(api: string, key: string): Promise<string> {
+  const response = await fetch(`${api}/chat/sessions`, {
     method: "POST",
     headers: headers(key),
   });
   return (await json<{ conversation: string }>(response)).conversation;
 }
 
-export async function getHistory(key: string, conversation: string): Promise<History> {
+export async function getHistory(api: string, key: string, conversation: string): Promise<History> {
   return json(
-    await fetch(`${API_URL}/chat/conversations/${encodeURIComponent(conversation)}/messages`, {
+    await fetch(`${api}/chat/conversations/${encodeURIComponent(conversation)}/messages`, {
       headers: headers(key),
     }),
   );
 }
 
 /** Sends a message and yields the reply's events as they arrive. */
-export async function* sendMessage(key: string, message: NewMessage): AsyncGenerator<ChatEvent> {
-  const response = await fetch(`${API_URL}/chat/messages`, {
+export async function* sendMessage(api: string, key: string, message: NewMessage): AsyncGenerator<ChatEvent> {
+  const response = await fetch(`${api}/chat/messages`, {
     method: "POST",
     headers: { ...headers(key), "Content-Type": "application/json" },
     body: JSON.stringify(message),

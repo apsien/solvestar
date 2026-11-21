@@ -2186,7 +2186,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Part A, operations** (`feat/dashboards-alerts`): Prometheus, Loki, and Alertmanager locally; the Grafana dashboards, the SLOs, and the alert rules as code; a runbook per alert.
 - **Part B, business dashboards** (`feat/business-dashboards`): in the console (`web`), for supervisors.
 
-**Delivered, part A** (`feat/dashboards-alerts`):
+**Delivered, part A** (`feat/dashboards-alerts`, merged 2026-11-21, `4d8a0ae`):
 - **Containers** (the `observability` profile): Prometheus (http://localhost:9090; scrapes the collector every 15 seconds, evaluates the rules every 30), Alertmanager (http://localhost:9093; emails every alert to Mailpit, with its runbook link, and again when it resolves), and Loki (logs).
 - **Logs to Loki:** `setup` also exports each log record over OTLP (info and up), through the collector to Loki's OTLP endpoint, with the trace and span ids, the logger, and the tenant. Records are exported as the PII filter left them: the message, and the traceback as its cleaned text, never the exception itself (our own handler on the OpenTelemetry logs API; the SDK's handler is deprecated and exports the exception's raw message). Grafana opens a log line's trace in Tempo, and a trace's logs in Loki.
 - **Metrics the SLOs and alerts need:**
@@ -2236,11 +2236,37 @@ Built in two parts, each on its own branch and merged separately:
 - **Dashboards are JSON files,** Grafana's own format, provisioned read-only; changes are made in the files.
 - **Not done:** the eval regression alert (nightly evals in CI, 5.4).
 
-**Plan, part B:**
-- **An endpoint** for the console, `GET /console/stores/{tenant}/dashboard?days=30` (supervisor role and up), computed from SolveStar's database, per day and in total: conversations by intent and by channel; the automated resolution rate (resolved by the AI, never handed to a person, and not reopened within 7 days, as Project Plan §3.1 defines it); escalations by reason (the categories of the `escalations` metric); and the model cost per resolved conversation (from `metering`; infrastructure and human time aren't known to SolveStar).
-- **A page** in the console, `/console/{store}/dashboard`: the totals and the daily trends, as charts and tables. The charts are simple SVG drawn by the page, with no chart library; a library such as `recharts` can be considered later for more polished charts.
-- **Tests:** the endpoint's numbers against a database with known conversations; roles (an agent can't see it); the page against canned responses (Playwright, like the console's other pages).
-- **Not included:** CSAT (no satisfaction survey exists yet; Project Plan §6.1), and the shadow comparison, quality review, and content gaps reports (5.2 and later).
+**Delivered, part B** (`feat/business-dashboards`):
+- **The endpoint,** `GET /console/stores/{tenant}/dashboard?days=30` (1 to 90; supervisor and admin; `console/dashboard.py`), from SolveStar's database, for the store's last days in UTC, in total and per day:
+  - conversations started, by channel and by intent ("unknown" before triage);
+  - the automated resolution rate (Project Plan §3.1): of the conversations started in the period that reached an outcome (resolved, or handed to a person), the share the AI resolved without a person and that weren't reopened. A conversation still with the AI isn't counted until it has an outcome;
+  - escalations by reason, from their audit records: the customer asked, abusive, high risk (triage), the AI handed over, or a rule, a limit, or a failure;
+  - resolutions by the AI (quiet after its answer) and by the team (its ticket solved);
+  - the model cost (every metered call for the store) and the cost per resolution.
+- **The page,** `/console/{store}/dashboard` ("Dashboard" in the store's menu, for supervisors and admins): the period (7, 30, or 90 days), five figures (conversations, automated resolution, escalations, model cost, cost per resolution), three daily charts (conversations; outcomes: resolved by the AI, by the team, escalated; model cost), and the breakdowns by intent, by channel, and by escalation reason. The charts are SVG drawn on the server (`components/console/bar-chart.tsx`), with no chart library; a library such as `recharts` can be considered later for more polished charts.
+- **Tests:** the numbers against a database with known conversations (one automated, one handed over on request then solved by the team, one the AI handed over, one resolved then reopened, one still with the AI, plus another store's and one from before the period, and costs inside and outside the period), and with none yet; the endpoint in the console's role and store matrix (an agent gets 403, another store's supervisor too); the page against canned data (Playwright): a supervisor's figures, charts, and breakdowns, the period changed to 7 days, and an agent without the menu entry or the page (404).
+
+**Results, part B** (2026-11-21; $0):
+- `make check` passes (907 Python tests, 7 new; 29 web tests, 1 new).
+- Read-only over the local `solvestar` database (the last 30 days): Eastwind Outdoor 60 conversations (47 chat, 13 email), 17 with an outcome, 3 automated (17.6%), 14 escalations (7 asked for a person, 3 by the AI, 4 by a rule, limit, or failure), 7 resolutions, $0.96 of model cost ($0.14 per resolution); Eastwind Home 8 conversations, 2 escalations, no resolutions yet.
+
+**How to test, part B:**
+1. `make check` (expect 907 Python tests, 7 new, and 29 web tests, 1 new). Only these:
+   ```bash
+   uv run pytest apps/api/tests/test_dashboard.py apps/api/tests/test_console.py -k "dashboard" -v
+   cd apps/web && pnpm exec playwright test tests/mocked/console.spec.ts -g "dashboard"; cd ../..
+   ```
+2. With `make up`, `make run-api`, and `make run-web` running, open http://localhost:3000/console and sign in as `sam` (password `solvestar`), a supervisor of Eastwind Outdoor.
+3. Open Eastwind Outdoor, then "Dashboard" in its menu. It shows the last 30 days: the five figures, the three daily charts (hover a bar for its day's numbers), and the breakdowns by intent, channel, and escalation reason.
+4. Click "7 days": the figures and charts cover the last week.
+5. Sign out, sign in as `olivia` (an agent): her store's menu has no "Dashboard", and http://localhost:3000/console/eastwind-outdoor/dashboard is not found.
+6. Optional, to see a number move: chat once on http://localhost:3000/demo/outdoor (open the chat widget, type `I'd like to talk to a person`; about a cent), then reload the dashboard as `sam`: conversations and escalations ("The customer asked for a person") each go up by one.
+
+**Decisions and deviations, part B:**
+- **Escalation reasons have five categories,** not the metric's six: an action's handoff and a limit's are both recorded by the `system` actor with their own text, so the dashboard shows them together ("a rule, a limit, or a failure").
+- **Days are UTC,** not the store's time zone.
+- **The cost is the model cost only:** infrastructure and people's time aren't known to SolveStar.
+- **Not included:** CSAT (no satisfaction survey yet; Project Plan §6.1), and the shadow comparison, quality review, and content gaps reports (5.2 and later).
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

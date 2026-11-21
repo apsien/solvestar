@@ -838,6 +838,8 @@ As built in 4.2 part A: each record (info and up) is also exported over OTLP, th
 ### 16.4 Dashboards
 Grafana dashboards as code: **Service health**, **LLM & cost**, **Agent quality** (escalations, resolutions, tool errors), **Workflows & email**, **SLOs** (error budget burn). Business dashboards live in the `web` app (§Project Plan 6.3).
 
+As built in 4.2 part B, the business dashboard: a page in the console for supervisors and admins (`/console/{store}/dashboard`), from SolveStar's database over the last 7, 30, or 90 days (UTC): conversations by channel and intent, the automated resolution rate (of the conversations that reached an outcome, those the AI resolved without a person and that weren't reopened), escalations by reason, resolutions by the AI and by the team, and the model cost and cost per resolution, with daily charts (SVG, no chart library). CSAT waits for a satisfaction survey.
+
 As built in 4.2 part A: the five dashboards as Grafana JSON files (`infra/compose/grafana/dashboards/`), provisioned read-only in the folder SolveStar, on Prometheus, Loki, and Tempo. The SLOs (Project Plan §3.3) are Prometheus recording rules (`infra/compose/prometheus/rules/slos.yml`): chat time to first token (p95 < 1.5 s), a chat answer without tool calls (p95 < 6 s), the api's availability (99.9% without a 5xx), and an email answered (p95 < 5 min, to the reply written or the email handed over or held for approval); each with error ratios over 5 minutes to 6 hours and the error budget left over 30 days.
 
 ### 16.5 Alerts

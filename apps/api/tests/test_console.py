@@ -238,6 +238,7 @@ ENDPOINT_ROLES = {
     ("post", f"{CONVERSATION}/takeover"): "agent",
     ("post", f"{CONVERSATION}/messages"): "agent",
     ("post", f"{CONVERSATION}/release"): "agent",
+    ("get", "/console/stores/{tenant}/dashboard"): "supervisor",
     ("get", "/console/stores/{tenant}/approvals"): "supervisor",
     ("post", "/console/stores/{tenant}/approvals/{approval_id}/decision"): "supervisor",
     ("get", "/console/stores/{tenant}/policy"): "admin",

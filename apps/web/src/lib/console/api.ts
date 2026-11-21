@@ -50,6 +50,34 @@ export type PolicySource = {
   history: { version: number; saved_by: string; saved_at: string }[];
 };
 export type Theme = { color: string | null; logo_url: string | null };
+// The business dashboard (solvestar_api/console/dashboard.py): a store's last days, in UTC.
+export type EscalationReason = "customer_asked" | "abusive" | "high_risk" | "model" | "system";
+export type Dashboard = {
+  from: string; // a date, YYYY-MM-DD
+  to: string;
+  totals: {
+    conversations: number;
+    by_channel: Record<string, number>;
+    by_intent: Record<string, number>;
+    outcomes: number; // conversations resolved or handed to a person
+    automated: number; // of those, resolved by the AI alone, never reopened
+    automated_resolution_rate: number | null;
+    escalations: number;
+    escalations_by_reason: Record<EscalationReason, number>;
+    resolved_by_ai: number;
+    resolved_by_team: number;
+    model_cost_usd: string;
+    cost_per_resolution_usd: string | null;
+  };
+  daily: {
+    date: string;
+    conversations: number;
+    escalations: number;
+    resolved_by_ai: number;
+    resolved_by_team: number;
+    model_cost_usd: string;
+  }[];
+};
 export type Conversation = Summary & {
   resolved_at: string | null;
   closed_at: string | null;

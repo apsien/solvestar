@@ -210,7 +210,9 @@ class ActionExecutor:
                     logger.warning("Couldn't start the approval workflow", exc_info=True)
                     await self._store.approval_not_started(approval)
                 else:
-                    return _sent_for_approval(decision, tenant.approvals.sla_hours)
+                    return _sent_for_approval(
+                        decision, tenant.approvals.sla_hours, conversation.channel
+                    )
             return _handed_over(request, decision, "Approval needed", decision.reason)
         if mode == "dry_run":
             await record("handed_over")
@@ -363,11 +365,12 @@ def _done(request: _Request, data: dict[str, Any], now: datetime) -> ActionOutco
     return ActionOutcome(json.dumps(view, ensure_ascii=False), False, "done")
 
 
-def _sent_for_approval(decision: PolicyDecision, sla_hours: float) -> ActionOutcome:
+def _sent_for_approval(decision: PolicyDecision, sla_hours: float, channel: str) -> ActionOutcome:
+    where = "by email" if channel == "email" else "in this chat and by email"
     content = (
         f"Not done yet: this needs approval from the store's team ({decision.reason}). It has "
-        "been sent to them. The customer will hear back in this chat and by email, within "
-        f"{sla_hours:g} hours. Tell the customer this briefly, without saying it's done."
+        f"been sent to them. The customer will hear back {where}, within {sla_hours:g} hours. "
+        "Tell the customer this briefly, without saying it's done."
     )
     return ActionOutcome(content, False, "sent for approval")
 

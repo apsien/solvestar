@@ -35,6 +35,7 @@ from solvestar_api.agent.actions import (
     UNKNOWN_OUTCOME,
     WAITING_FOR_APPROVAL,
     WITH_THE_TEAM,
+    _sent_for_approval,
     action_key,
 )
 from solvestar_api.agent.agent import OUTCOME_NOTICE, Agent, AgentEvent, TurnDone
@@ -51,6 +52,7 @@ from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.errors import ActionRejected
 from solvestar_domain.models import Money, Order, OrderStatus, Refund, ShipmentStatus
+from solvestar_policy.rules import PolicyDecision
 
 pytestmark = pytest.mark.anyio
 
@@ -718,7 +720,7 @@ async def test_an_action_needing_approval_waits_for_a_decision(engine: AsyncEngi
     assert refund["content"].startswith(
         "Not done yet: this needs approval from the store's team (Refunds over $100"
     )
-    assert "within 24 hours" in refund["content"]
+    assert "will hear back in this chat and by email, within 24 hours" in refund["content"]
     assert cancel["content"] == WAITING_FOR_APPROVAL
     assert not done.escalated and shop.systems.helpdesk_system.tickets == {}
     assert shop.store.changes == []
@@ -833,3 +835,11 @@ async def test_a_refusal_after_approval_goes_to_the_team(engine: AsyncEngine) ->
     assert "An approved change couldn't be made" in ticket["subject"]
     messages = [m.body for m in await _rows(engine, Message, done.conversation_id)]
     assert any("was approved, but the store's system couldn't complete it" in m for m in messages)
+
+
+def test_by_email_the_customer_hears_back_by_email() -> None:
+    decision = PolicyDecision(
+        outcome="require_approval", rule_ids=["r"], reason="Refunds over $100", policy_version=1
+    )
+    outcome = _sent_for_approval(decision, 24, "email")
+    assert "The customer will hear back by email, within 24 hours." in outcome.content

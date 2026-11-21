@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from agent_fakes import NOW, TRIAGE_OK, Reply, make_order, stream_events, text, thinking, tool_use
 
+from solvestar_api.agent.agent import CODE_LOCKED, handoff_lead, removed_notice
 from solvestar_api.agent.citations import filter_links
 from solvestar_api.agent.notes import HOLD_LIMIT, StepText, without_note
 from solvestar_api.agent.orders import order_view, tracking_view
@@ -237,3 +238,15 @@ def test_a_note_is_dropped_only_before_a_tool_call() -> None:
     assert fine.add("I need to verify your account first. ") == (
         "I need to verify your account first. "
     )
+
+
+def test_what_customers_are_told_names_their_channel() -> None:
+    card = frozenset({"card"})
+    assert removed_notice(card, "chat").endswith("ID numbers in this chat.")
+    assert removed_notice(card, "email").endswith("ID numbers by email.")
+    assert handoff_lead(CODE_LOCKED, "chat") == (
+        "That code doesn't match either, and that was the last of the 5 attempts, so I can't "
+        "verify your account in this chat."
+    )
+    assert (handoff_lead(CODE_LOCKED, "email") or "").endswith("verify your account by email.")
+    assert handoff_lead("The customer asked for a person.", "email") is None

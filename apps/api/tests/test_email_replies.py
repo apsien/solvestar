@@ -215,7 +215,10 @@ async def test_removed_data_is_noticed_at_the_top_of_the_reply(setup: Setup) -> 
     await setup.steps.answer((await setup.work(conversation_id)).email_id)
 
     reply = await setup.store.email(uuid.UUID((await setup.work(conversation_id)).email_id))
-    assert (reply.body or "").startswith("For your security, I removed a card number")
+    assert (reply.body or "").startswith(
+        "For your security, I removed a card number from your message. Please don't share "
+        "card numbers, passwords, or ID numbers by email.\n\n"
+    )
     assert (reply.body or "").endswith("\n\nI can't take payments by email.")
 
 

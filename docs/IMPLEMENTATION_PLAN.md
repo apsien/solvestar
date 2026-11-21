@@ -2208,6 +2208,7 @@ Built in two parts, each on its own branch and merged separately:
   - **Alert:** the budget used up by the chat turn: BudgetUsedUp fired in Prometheus and its email reached Mailpit with the runbook link. The turn was handed to the support team, as a used-up budget does.
   - **Grafana:** the 5 dashboards in the folder SolveStar; the Prometheus and Loki data sources healthy. Grafana's health check for Tempo isn't implemented for this version ("Method not implemented"); its searches work, as in 4.1.
 - **Found in the live check, fixed:** the share panels (5xx, fallbacks, tool errors, cache hits) were empty, not 0, when nothing had failed.
+- **Found after the merge, fixed** (`fix/observability-config-reload`, while testing 4.3): a collector started before 4.2 kept its 4.1 config, without the logs pipeline, so the services' logs got 404 and never reached Loki. `make up-observability` didn't restart it: compose recreates a container when its definition changes, not when a file it mounts does. It now restarts the containers that read mounted configs (the collector, Tempo, Loki, Prometheus, Alertmanager, Grafana), which keeps their data.
 
 **How to test, part A:**
 1. `make check` (expect 6 more Python tests and, after the web tests' turn, the rule tests' `SUCCESS`). Only the rules: `make check-rules`.

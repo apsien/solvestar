@@ -68,9 +68,11 @@ jobs:
       - run: pnpm test
 
   # The images (infra/docker; DESIGN.md §18, §20, §21.4). Every run: built for x86 (this
-  # runner), checked (make check-images), and scanned with Trivy, which fails on a critical
-  # vulnerability that has a fix and lists the high ones. On main also: built for x86 and ARM
-  # and pushed to GitHub's container registry, tagged with the commit (for rollback) and main.
+  # runner), checked (make check-images), and scanned with Trivy: vulnerabilities (fails on a
+  # critical one that has a fix, lists the high ones) and secrets in SolveStar's own files
+  # (installed packages and the base system are left out: third-party code ships test keys
+  # and look-alikes). On main also: built for x86 and ARM and pushed to GitHub's container
+  # registry, tagged with the commit (for rollback) and main.
   images:
     runs-on: ubuntu-latest
     permissions:
@@ -100,18 +102,28 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
       - run: python3 infra/docker/check_images.py ${{ matrix.image }}
-      - name: Scan (high, listed)
+      - name: Vulnerabilities (high, listed)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           image-ref: solvestar-${{ matrix.image }}:local
+          scanners: vuln
           severity: HIGH
           ignore-unfixed: true
-      - name: Scan (critical, fails)
+      - name: Vulnerabilities (critical, fails)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           image-ref: solvestar-${{ matrix.image }}:local
+          scanners: vuln
           severity: CRITICAL
           ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+      - name: Secrets in SolveStar's files (fails)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: solvestar-${{ matrix.image }}:local
+          scanners: secret
+          skip-dirs: /app/.venv,/app/apps/web/node_modules,/usr,/lib,/var,/etc,/opt
           exit-code: "1"
           skip-setup-trivy: true
       - if: env.PUSH == 'true'

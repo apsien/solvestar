@@ -131,7 +131,7 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "version": telemetry.VERSION}
 
     @app.get("/stores/{store}/customers")
     def search_customers(store: str, email: str) -> Json:

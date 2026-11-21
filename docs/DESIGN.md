@@ -947,6 +947,8 @@ Stateless services scale horizontally on ECS (CPU and concurrent-stream metrics)
 ### 21.1 Local
 Docker Compose: Postgres (pgvector), Redis, Temporal + UI, Keycloak, Mailpit (SMTP capture), Grafana, Prometheus, Loki, Tempo, OTel collector, Langfuse, plus `api`, `gateway`, `worker`, `web`. One command brings up the full stack with seeded synthetic data.
 
+As built in 4.3 part A: images for `api`, `gateway`, `worker`, the simulated store, and `web` (`infra/docker/`; x86 and ARM, non-root, health checks, the commit as their version, no secrets). `make up-app` runs the migrations, then the five services from the images, on the host's network so `localhost` means the same to them as to the browser; `make run-*` stays the development loop. On SIGTERM the services finish what they're doing (requests; the worker's running activities) before exiting.
+
 ### 21.2 AWS
 
 | Concern | Service |

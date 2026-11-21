@@ -308,5 +308,6 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Metrics (DESIGN.md §16.2) and LLM traces in Langfuse, self-hosted | ✅ | 4.1 part B |
 | Dashboards, SLOs, alerts with runbooks, logs in Loki | ✅ | 4.2 part A |
 | Business dashboard in the console | ✅ | 4.2 part B |
+| Container images (x86 and ARM) and the stack from images | ✅ | 4.3 part A |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

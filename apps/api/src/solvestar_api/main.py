@@ -127,7 +127,7 @@ def create_app(
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "version": telemetry.VERSION}
 
     return app
 

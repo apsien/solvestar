@@ -2236,7 +2236,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Dashboards are JSON files,** Grafana's own format, provisioned read-only; changes are made in the files.
 - **Not done:** the eval regression alert (nightly evals in CI, 5.4).
 
-**Delivered, part B** (`feat/business-dashboards`):
+**Delivered, part B** (`feat/business-dashboards`, merged 2026-11-21, `e99668e`):
 - **The endpoint,** `GET /console/stores/{tenant}/dashboard?days=30` (1 to 90; supervisor and admin; `console/dashboard.py`), from SolveStar's database, for the store's last days in UTC, in total and per day:
   - conversations started, by channel and by intent ("unknown" before triage);
   - the automated resolution rate (Project Plan §3.1): of the conversations started in the period that reached an outcome (resolved, or handed to a person), the share the AI resolved without a person and that weren't reopened. A conversation still with the AI isn't counted until it has an outcome;
@@ -2267,6 +2267,56 @@ Built in two parts, each on its own branch and merged separately:
 - **Days are UTC,** not the store's time zone.
 - **The cost is the model cost only:** infrastructure and people's time aren't known to SolveStar.
 - **Not included:** CSAT (no satisfaction survey yet; Project Plan §6.1), and the shadow comparison, quality review, and content gaps reports (5.2 and later).
+
+### 4.3 Container images and CI/CD
+
+**Scope:** DESIGN.md §18 (CI gates, rollback by image tag), §20 (supply chain), §21.1 and §21.4, ADR-013 (multi-architecture images, graceful shutdown, the same images locally). In two parts:
+- **Part A, images** (`feat/container-images`): local only, no accounts needed.
+- **Part B, the pipeline** (`feat/ci-images`): needs the GitHub repository (Pending housekeeping).
+
+**Delivered, part A** (`feat/container-images`):
+- **Images** (`infra/docker/`): `solvestar-api`, `-gateway`, `-worker`, `-eastwind` (the simulated store), and `-web`, tagged `:local` and with the git commit.
+  - **Python** (`python.Dockerfile`, one target per service, on `python:3.12.16-slim-bookworm` with uv 0.13.7): each image has only its service's packages (`uv sync --locked --no-dev --package …`), the code they use (installed in place, as in the repository, so the store finds its help-center articles), and `config/` as defaults a deployment can replace. The api's image also runs the migrations (`alembic -c apps/api/alembic.ini upgrade head`). About 370 to 460 MB.
+  - **web** (`web.Dockerfile`, on `node:24.22.2-bookworm-slim`): Next.js's standalone server (`output: "standalone"`), laid out as in the repository (the demo storefronts read `config/tenants`). The api's address for browsers is set at build time (`NEXT_PUBLIC_SOLVESTAR_API_URL`, `http://localhost:8000` by default). About 400 MB.
+  - **All:** pinned base images; a non-root user (`solvestar`, or Node's `node`); a health check on `/healthz` (the web app's on `/`; the worker has no port); the version (the commit) as a label, in `/healthz`, and on every trace (`service.version`); nothing secret: `.dockerignore` keeps out `.env`, `.env.*`, and local state, and settings come from the environment.
+- **Multi-architecture:** `make images` builds for this machine; `make images-multiarch` builds every image for `linux/amd64` and `linux/arm64` with buildx (cache only, to check they build; part B pushes them).
+- **Graceful shutdown:** the api, gateway, and store stop accepting requests on SIGTERM and finish the ones in progress (uvicorn, up to 20 seconds); the worker stops polling and lets running activities finish (Temporal's graceful shutdown, 20 seconds), then logs "Worker stopped" and exits 0.
+- **The whole stack from images** (`make up-app`, the compose profile `app`): the migrations, then the five services, against the compose Postgres, Redis, Temporal, Mailpit, and Keycloak, on the usual ports, with telemetry to the collector when `make up-observability` is up. The containers use the host's network, so `localhost` means the same to them as to the browser (Keycloak's issuer, the api's address); stop `make run-*` first. Settings come from `.env` and, for the console, `apps/web/.env.local`. The console's cookies can be sent over plain HTTP there (`CONSOLE_COOKIE_SECURE=false`; production keeps them HTTPS-only).
+- **`make check-images`** (`infra/docker/check_images.py`, after `make images`): each image runs as a non-root user, has its health check and version, sets no secret in its environment, holds no `.env` file or key outside its installed packages, and starts its code.
+- **Found by the image checks, fixed:** the simulated store's image couldn't start: the telemetry library imported Redis's instrumentation and SQLAlchemy's asyncio module, which need packages only the other services install (`redis`, `greenlet`). Redis is now instrumented only where installed, and the asyncio import is for type checking only.
+- **Found in testing, fixed:** the console's sign-in from the web image sent Keycloak `http://0.0.0.0:3000/auth/callback` ("Invalid parameter: redirect_uri"): in Next.js's standalone server, `request.nextUrl.origin` is the address it listens on. The console's redirects (sign-in, its callback, sign-out, and the proxy's "sign in first") now use the address the browser used, from the `Host` header or a load balancer's `X-Forwarded-Host` and `X-Forwarded-Proto` (`lib/console/origin.ts`). `make run-web` (development mode) didn't show it.
+- **Tests:** a stop signal (SIGTERM or SIGINT) ends the worker's run; `/healthz` reports the version (`dev` outside an image).
+
+**Results, part A** (2026-11-21; $0.05):
+- `make check` passes (909 Python tests, 2 new); `make check-images` passes for the five images; `make images-multiarch` builds all of them for both architectures.
+- **Live check:** the five images as a throwaway compose project on other ports (18000 to 18002, 13000) against throwaway databases, Mailpit, and Temporal task queue: all healthy, each `/healthz` with the commit; a chat message about an order answered with its tracking; an email answered and its reply in Mailpit; `docker stop` on the worker (1 second, "Worker stopped", exit 0) and on the api (2 seconds, exit 0). The cost was above the estimate of $0.02: setting up the throwaway databases embeds both help centers.
+
+**How to test, part A:**
+1. `make check` (expect 909 Python tests, 2 new).
+2. `make images` (the first build takes a few minutes), then `make check-images`: each of the five images prints `ok`.
+3. Stop all five of `make run-api`, `make run-gateway`, `make run-eastwind`, `make run-worker`, and `make run-web` (Ctrl-C in each terminal; the containers need their ports, and a `make run-web` left running keeps port 3000, so the browser would reach it instead of the web image). `lsof -nP -iTCP:3000 -sTCP:LISTEN` should print nothing. Keep `make up` (and `make up-observability`, if it's up) running.
+4. `make up-app`. Then `docker compose -f infra/compose/docker-compose.yml --profile app ps api gateway eastwind worker web` shows them running, all but the worker "(healthy)" after about 20 seconds; `curl -s localhost:8000/healthz` answers `{"status":"ok","version":"<commit>"}`.
+5. Chat (about a cent): find a shipped order and its email:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'shipped' limit 1"
+   ```
+   Open http://localhost:3000/demo/outdoor, open the chat widget, and type: `Where is my order <order>? My email is <email>.` The answer appears in the chat.
+6. Email (about a cent): `make email FROM=pat.lee@example.com SUBJECT="Returns" BODY="How long do I have to return something?"`; the reply "Re: Returns" arrives in Mailpit (http://localhost:8025).
+7. Console: http://localhost:3000/console, sign in as `sam` (password `solvestar`), open Eastwind Outdoor, then the "All conversations" tab: your chat and email are at the top (the Escalations tab lists only conversations handed to the team).
+8. Graceful shutdown: `docker stop solvestar-worker-1`, then `docker logs solvestar-worker-1 2>&1 | grep "Worker stopped"` prints the line (the telemetry exporters log a line or two after it), and `docker inspect solvestar-worker-1 --format '{{.State.ExitCode}}'` is `0`.
+9. Both architectures: `make images-multiarch` (several minutes: the other architecture is emulated); it ends without errors.
+10. Back to `make run-*`: `docker compose -f infra/compose/docker-compose.yml --profile app rm -sf migrate api gateway eastwind worker web`, then start `make run-api`, `make run-gateway`, `make run-eastwind`, `make run-worker`, and `make run-web` again.
+
+**Decisions and deviations, part A:**
+- **Host networking for the local image stack:** with a bridge network, `localhost` in a container is the container, so Keycloak's issuer and the api's address would differ between the browser and the servers. In AWS (4.4), each service gets its addresses from its settings. On Docker Desktop, host networking must be turned on in its settings (OrbStack and Linux have it).
+- **Packages installed in place** (editable) rather than copied into the environment, so code that finds files next to it (the store's help center) works as in the repository; each image still has only its service's packages.
+- **`config/` is in the images** as defaults; a customer deployment mounts or bakes its own.
+- **`make check-images` isn't part of `make check`:** it needs the images built (minutes), so `make check` stays quick; part B runs it in CI.
+
+**Plan, part B:**
+- **CI on every pull request:** the checks as now, plus `make check-rules` (missing from CI since 4.2) and the images built (not pushed) for both architectures, with an image scan (Trivy) failing on known critical vulnerabilities that have a fix.
+- **On `main`:** the images pushed to a registry, tagged with the commit (and `main`), for rollback by tag (DESIGN.md §18).
+- **Deploying from CI** waits for AWS (4.4): the pipeline's deploy step to staging, its smoke test, and the manual promotion to production are added there, with ECR as the registry.
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

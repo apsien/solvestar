@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from agent_fakes import CUSTOMER, FakeSystems, ScriptedGateway, answer
@@ -32,6 +33,8 @@ pytestmark = pytest.mark.anyio
 REPO_ROOT = Path(__file__).parents[3]
 ALEMBIC_INI = Path(__file__).parents[1] / "alembic.ini"
 TENANT = "eastwind-outdoor"
+# Metrics (DESIGN.md §16.2): (attributes, value) pairs.
+Points = Callable[[str], list[tuple[dict[str, Any], float]]]
 TENANTS = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
 
 
@@ -148,7 +151,9 @@ async def _bodies(engine: AsyncEngine, conversation_id: uuid.UUID) -> list[tuple
         return [(role, body) for role, body in rows]
 
 
-async def test_a_quiet_answered_conversation_is_resolved_and_filed(engine: AsyncEngine) -> None:
+async def test_a_quiet_answered_conversation_is_resolved_and_filed(
+    engine: AsyncEngine, metrics: Points
+) -> None:
     setup = _setup(engine)
     done = await _turn(setup, _ref(), "How long do returns take?")
     cid = str(done.conversation_id)
@@ -162,6 +167,7 @@ async def test_a_quiet_answered_conversation_is_resolved_and_filed(engine: Async
     await _age(engine, done.conversation_id, 25)
     assert await setup.steps.resolve_idle(cid)
     assert not await setup.steps.resolve_idle(cid)  # already resolved
+    assert metrics("resolutions") == [({"tenant": TENANT, "channel": "chat", "by": "ai"}, 1)]
     await setup.steps.file_resolved(cid)
 
     conversation = await setup.store.get(done.conversation_id)
@@ -205,7 +211,7 @@ async def test_a_resolved_conversation_reopens_then_closes(engine: AsyncEngine) 
 
 
 async def test_an_escalation_retries_its_ticket_and_follows_the_deadline(
-    engine: AsyncEngine,
+    engine: AsyncEngine, metrics: Points
 ) -> None:
     setup = _setup(engine)
     helpdesk = setup.systems.helpdesk_system
@@ -268,6 +274,7 @@ async def test_an_escalation_retries_its_ticket_and_follows_the_deadline(
     assert (await setup.steps.ticket(cid)).status == "solved"
     assert await setup.steps.ticket_solved(cid)
     assert (await setup.store.get(conversation.id)).status == "resolved"
+    assert metrics("resolutions") == [({"tenant": TENANT, "channel": "chat", "by": "team"}, 1)]
 
 
 async def test_a_handoff_after_the_ai_resolved_reuses_its_ticket(engine: AsyncEngine) -> None:

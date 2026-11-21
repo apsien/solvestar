@@ -2103,7 +2103,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ A single trace follows a conversation turn end to end (part A): a chat message, from the api's request through the agent's steps, the gateway's model calls, the store's API, and the database; an email, from the inbound endpoint through the workflow to the reply sent.
 
-**Delivered, part A** (`feat/tracing`):
+**Delivered, part A** (`feat/tracing`, merged 2026-11-21, `3132ebd`):
 - **`libs/telemetry`:** `setup(service)` once per process; traces are exported over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and logs are JSON when `SOLVESTAR_LOG_FORMAT=json`. `make run-*` set both when the local collector is up, so `.env` is unchanged and tests and evals run without the stack.
 - **Spans from libraries:** each service's FastAPI requests (one span per request, not per streamed chunk), SQLAlchemy queries (statements, never their parameters), Redis commands (`COMMAND ? ?`), and Temporal: the tracing interceptor on the api's and the worker's clients puts workflow starts, signals, workflows, and activities in the caller's trace. The `httpx2` clients the api uses for the gateway and the store's API carry the trace context (W3C `traceparent`), since OpenTelemetry doesn't instrument `httpx2`.
 - **SolveStar's spans** (DESIGN.md §16.1): `conversation.turn` (tenant, channel, stage, intent, conversation, outcome), `agent.step` (step number, tool names), `llm.call` in the gateway (route, model, platform, outcome, attempts, fallback used, tokens in, out, and cached, cost, time to first token), `retrieval.search` (top_k, hits, degraded), `policy.evaluate` (outcome, rule ids), `action.execute` (tool, mode, status, idempotent hit), and `email.answer` and `email.send`. Attributes are ids, names, counts, and outcomes, never message text or contact details. The Anthropic SDK's own spans sit under `llm.call`; its client is given an OpenTelemetry option, so they stay metadata only whatever the environment says.
@@ -2137,6 +2137,43 @@ Built in two parts, each on its own branch and merged separately:
 - **Temporal's tracing interceptor,** not its newer plugin: the plugin is experimental and shows a workflow's spans only when it completes, and a conversation's workflow runs for days.
 - **The email's trace context is stored with the email** (migration `0015`) rather than passed through the workflow, which would need a new workflow version.
 - **`retrieval.search` has no `rerank_ms`:** the rerank call is its own `llm.call` in the gateway, with its latency.
+
+**Delivered, part B** (`feat/metrics-llm-traces`):
+- **Metrics** (DESIGN.md §16.2): a `MeterProvider` in `setup`, exporting over OTLP with the traces (every 15 seconds); the collector serves them in Prometheus format on http://localhost:8889/metrics (Prometheus itself, the dashboards, and the alerts are 4.2). Labels are tenants, channels, routes, models, tools, and outcomes, never conversation ids or text.
+  - **Requests** per endpoint: the FastAPI instrumentation's `http.server.duration`, by route template (`/stores/{store}/orders/{order_id}`), in the api, the gateway, and the store.
+  - **The gateway:** `llm.calls` (tenant, route, model, platform, outcome, fallback used), `llm.tokens` (input, output, cache read, cache write), `llm.cost_usd`, `llm.duration` and `llm.ttft` (histograms), and `llm.circuit_state` per platform and model (0 closed, 1 half open, 2 open).
+  - **The agent:** `conversation.turns` (tenant, channel, intent, outcome: answered, escalated, error, or incomplete when the caller stopped reading), `conversation.turn.duration`, `conversation.turn.ttft` (to the first text the customer sees), `agent.tool_calls` (tool, error or not), `policy.decisions` (tool, outcome), `escalations` (reason: customer_asked, abusive, high_risk from triage; model, the model's handoff; action, an action's; system, a limit or failure), `resolutions` (by the AI after the idle time, or by the team solving the ticket), and `verifications` (verify_order or check_verification_code, and the result).
+  - **Email:** `email.queue.depth` and `email.queue.oldest_age` (seconds) per tenant, for inbound emails not answered yet (`to_answer`) and replies not sent yet (`to_send`), read from `email_messages` by the api every 30 seconds (`email/queue.py`).
+  - **Workflows:** the Temporal SDK's own metrics from the worker (workflow and activity failures, task and activity latency), sent to the collector by its runtime's OpenTelemetry option.
+- **LLM traces in Langfuse** (version 4, self-hosted, http://localhost:3002):
+  - The gateway puts each generate call's request (system prompt, messages, tools) and completion (text and tool calls, also when streamed) on its `llm.call` span, masked: prohibited data redacted again, emails and phone numbers masked. Also Langfuse's attributes: the observation type, the model, token usage, the cost (the gateway's), the time to first token, the conversation as the session, and the tenant and route as metadata. Only when the span is exported.
+  - **The collector routes them:** only `llm.call` spans to Langfuse (its OTLP endpoint), with the payloads; everything to Tempo, with the payloads deleted. A call's trace id is the same in both.
+  - No Langfuse SDK. Embedding and rerank calls go without their texts.
+  - **Containers** (the `observability` profile): Langfuse's web app and worker, ClickHouse, MinIO, and its own Postgres and Redis; its data is kept in volumes across `make down`. The project, its API keys, and the sign-in are created on first start from fixed local values in the compose file; nothing in `.env`.
+- **Tests** (14 new, no model calls): each metric where it's recorded, read with an in-memory reader (a `metrics` fixture): a gateway call with a fallback (calls, tokens, cost, duration), a stream's time to first token, an open circuit, a turn (turns, latency, time to first text, tool calls), escalations for each reason, verification results, a policy denial, resolutions by the AI and by the team, and the email queue per tenant against a database; the `llm.call` span's prompt and completion with an email, a phone number, and a card number masked (fails without the masking), a streamed completion put together, and embeddings without texts. The chat trace test now also checks the prompt on `llm.call` is masked.
+
+**Results, part B** (2026-11-21; $0.05):
+- `make check` passes (894 Python tests, 14 new).
+- **Live check:** the api, the gateway, the simulated store, and the worker as real processes, on their own ports and databases, with the repo's observability stack as a throwaway compose project on other ports. A chat message asking about an order and an email:
+  - **Langfuse:** the chat trace's 4 model calls (triage, then 3 resolution steps) as generations, with the conversation as their session, model, tokens, and cost; prompts and completions masked (`[EMAIL]`, never the customer's address). The email trace's 4 calls, without the sender's address.
+  - **Tempo:** the same trace id, with no prompts or completions and no customer email.
+  - **Metrics** on the collector's endpoint: every metric above, including the Temporal SDK's, and the request durations by route template; no conversation ids.
+
+**How to test, part B:**
+1. `make check` (expect 14 more Python tests). The new ones (and one older one the filter also picks): `uv run pytest apps/gateway/tests/test_telemetry.py apps/api/tests/test_email_queue.py apps/api/tests/test_agent.py -k "telemetry or queue or counted" -v`.
+2. `make up-observability`: it recreates the collector (its new config and port 8889) and also starts Langfuse and its stores (the first start takes a minute or two). `docker compose -f infra/compose/docker-compose.yml ps` lists `langfuse-web` and `langfuse-worker` running.
+3. Restart `make run-gateway`, `make run-eastwind`, `make run-api`, and `make run-worker` (the libraries changed, which `--reload` doesn't watch).
+4. Chat (about a cent), as in part A's step 4: on http://localhost:3000/demo/outdoor, `Where is my order <order>? My email is <email>.`
+5. Langfuse: http://localhost:3002, sign in as `admin@solvestar.local` / `solvestar-local`, and open the project SolveStar (local). Its traces list the newest calls as `llm.call` generations (triage, then resolution) with the model, tokens, and cost; open one: its input and output show `[EMAIL]` where your email was. Its sessions list has the conversation, with its calls together.
+6. Tempo: in Grafana (http://localhost:3001), open the chat trace as in part A's step 5, then an `llm.call` span: its attributes have no `langfuse.observation.input` or `output`.
+7. Metrics: `curl -s localhost:8889/metrics | grep -E "^(llm_calls|conversation_turns|agent_tool_calls|verifications|email_queue_depth)"` shows the turn's counts (they appear within 15 seconds); `curl -s localhost:8889/metrics | grep -c ^temporal_` is above 0 once the worker has run an activity.
+
+**Decisions and deviations, part B:**
+- **Langfuse 4, not 3:** current when this was built; its own compose file needs ClickHouse 26.3. MinIO no longer publishes versioned images, so the free build used is pinned by digest.
+- **Langfuse gets `llm.call` spans only:** it shows them as generations in their trace without the spans around them (checked against a local Langfuse before building).
+- **The email queue is read by the api**, not the worker: one reader, and the api is always up while email arrives. With more than one api replica, each reports the same values.
+- **Escalation reasons are categories**, not the model's own text: the model's reason is free text, unbounded as a label.
+- **Not done:** Langfuse scores (eval results), and masking of names and street addresses (as in logs; §15).
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

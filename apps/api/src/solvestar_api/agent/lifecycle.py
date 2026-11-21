@@ -26,8 +26,12 @@ from solvestar_api.agent.support_hours import first_response_due
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_db.models import Conversation
 from solvestar_domain.errors import UpstreamError
+from solvestar_telemetry import METER
 
 logger = logging.getLogger(__name__)
+_RESOLUTIONS = METER.create_counter(
+    "resolutions", description="Conversations resolved: by the AI (idle) or by the team"
+)
 
 # Comments by these authors aren't a person on the support team replying.
 NOT_A_PERSON = ("customer", "solvestar")
@@ -95,7 +99,10 @@ class LifecycleSteps:
         conversation = await self._store.get(uuid.UUID(conversation_id))
         hours = self._tenants[conversation.tenant_id].conversations.idle_hours
         reason = f"no message for {hours:g} hours after the AI's answer."
-        return await self._store.resolve(conversation.id, "active", "system", reason) is not None
+        if await self._store.resolve(conversation.id, "active", "system", reason) is None:
+            return False
+        _RESOLUTIONS.add(1, _labels(conversation, "ai"))
+        return True
 
     async def file_resolved(self, conversation_id: str) -> None:
         """The helpdesk's record of a conversation the AI resolved. Raises UpstreamError."""
@@ -144,7 +151,10 @@ class LifecycleSteps:
         resolved = await self._store.resolve(
             uuid.UUID(conversation_id), "escalated", "system", reason
         )
-        return resolved is not None
+        if resolved is None:
+            return False
+        _RESOLUTIONS.add(1, _labels(resolved, "team"))
+        return True
 
     async def close(self, conversation_id: str) -> bool:
         conversation = await self._store.get(uuid.UUID(conversation_id))
@@ -175,3 +185,7 @@ class LifecycleSteps:
             )
         except UpstreamError:
             logger.warning("Couldn't email the customer of %s", conversation.id)
+
+
+def _labels(conversation: Conversation, by: str) -> dict[str, str]:
+    return {"tenant": conversation.tenant_id, "channel": conversation.channel, "by": by}

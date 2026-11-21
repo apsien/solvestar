@@ -1030,3 +1030,81 @@ async def test_helpdesk_down_retries_on_the_next_message(engine: AsyncEngine) ->
         "ticket.failed",
         "ticket.created",
     ]
+
+
+# Metrics (DESIGN.md §16.2): (attributes, value) pairs, a histogram's value being its count.
+Points = Callable[[str], list[tuple[dict[str, Any], float]]]
+CHAT = {"tenant": TENANT, "channel": "chat"}
+
+
+async def test_a_turn_is_counted_with_its_latency(engine: AsyncEngine, metrics: Points) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(tool_use("search_knowledge_base", {"query": "return used tent"})),
+            answer("Unused tents can be returned within 30 days."),
+        ]
+    )
+
+    await _turn(_agent(engine, gateway), _ref(), "Can I return a tent I used once?")
+
+    labels = {**CHAT, "intent": "returns_refunds", "outcome": "answered"}
+    assert metrics("conversation.turns") == [(labels, 1)]
+    assert metrics("conversation.turn.duration") == [(labels, 1)]
+    assert metrics("conversation.turn.ttft") == [(CHAT, 1)]
+    assert metrics("agent.tool_calls") == [
+        ({**CHAT, "tool": "search_knowledge_base", "error": False}, 1)
+    ]
+    assert metrics("escalations") == []
+
+
+@pytest.mark.parametrize(
+    ("triage", "replies", "reason"),
+    [
+        ({**TRIAGE_OK, "needs_human": True}, [], "customer_asked"),
+        ({**TRIAGE_OK, "abusive": True}, [], "abusive"),
+        ({**TRIAGE_OK, "risk": "high", "sentiment": "negative"}, [], "high_risk"),
+        (
+            TRIAGE_OK,
+            [
+                calls(tool_use("escalate_to_human", {"reason": "Wants a refund", "summary": "S"})),
+                answer("The team will follow up."),
+            ],
+            "model",
+        ),
+        (TRIAGE_OK, [calls(tool_use("search_knowledge_base", {"query": "q"}))] * 3, "system"),
+    ],
+)
+async def test_escalations_are_counted_by_reason(
+    engine: AsyncEngine,
+    metrics: Points,
+    triage: dict[str, Any],
+    replies: list[Reply],
+    reason: str,
+) -> None:
+    gateway = ScriptedGateway(triage=triage, replies=list(replies))
+    agent = _agent(engine, gateway, agent_max_tool_calls_per_turn=2)
+
+    await _turn(agent, _ref(), "Hello")
+
+    assert metrics("escalations") == [({**CHAT, "reason": reason}, 1)]
+    ((labels, _),) = metrics("conversation.turns")
+    assert labels["outcome"] == "escalated"
+
+
+async def test_verifications_are_counted_by_result(engine: AsyncEngine, metrics: Points) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_verify(email="guess@example.com", tool_id="t1")),
+            calls(_verify(tool_id="t2")),
+            answer("Thanks, you're verified."),
+        ]
+    )
+
+    events = await _turn(_agent(engine, gateway), _ref(), "Where is EO-101734?")
+
+    # As the tool reported them (other tests may have locked the order by now).
+    results = [e.summary for e in events if isinstance(e, ToolFinished)]
+    assert len(results) == 2
+    assert sorted((a["tool"], a["result"]) for a, _ in metrics("verifications")) == sorted(
+        ("verify_order", result) for result in results
+    )

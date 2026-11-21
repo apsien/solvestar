@@ -71,8 +71,9 @@ services:
       - "1025:1025"
       - "8025:8025"
 
-  # Observability (DESIGN.md §16; `make up-observability`): the services send traces over
-  # OTLP to the collector, which passes them to Tempo; Grafana shows them.
+  # Observability (DESIGN.md §16; `make up-observability`): the services send traces and
+  # metrics over OTLP to the collector, which passes traces to Tempo (shown in Grafana) and the
+  # model calls to Langfuse, and serves the metrics for Prometheus.
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.120.0
     profiles: [observability]
@@ -82,6 +83,7 @@ services:
     ports:
       - "4317:4317"  # OTLP gRPC
       - "4318:4318"  # OTLP HTTP
+      - "8889:8889"  # metrics, Prometheus format
     depends_on:
       - tempo
 
@@ -107,5 +109,128 @@ services:
     depends_on:
       - tempo
 
+  # Langfuse (ADR-010): the model calls, with their masked prompts and completions, by
+  # conversation. Its own Postgres, Redis, ClickHouse, and object storage (MinIO), not
+  # SolveStar's. Local only: the project, its API keys, and the sign-in are fixed values.
+  langfuse-web:
+    image: langfuse/langfuse:4.74.0
+    profiles: [observability]
+    depends_on: &langfuse-depends-on
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+      langfuse-minio:
+        condition: service_healthy
+    environment:
+      <<: &langfuse-env
+        DATABASE_URL: postgresql://langfuse:langfuse@langfuse-postgres:5432/langfuse
+        SALT: solvestar-local
+        ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+        TELEMETRY_ENABLED: "false"
+        CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+        CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+        CLICKHOUSE_USER: langfuse
+        CLICKHOUSE_PASSWORD: langfuse
+        CLICKHOUSE_CLUSTER_ENABLED: "false"
+        REDIS_HOST: langfuse-redis
+        REDIS_PORT: "6379"
+        REDIS_AUTH: langfuse
+        LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+        LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+        LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: langfuse
+        LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: langfuse-secret
+        LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+        LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+        LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+        LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+        LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: langfuse
+        LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: langfuse-secret
+        LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+        LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+      NEXTAUTH_URL: http://localhost:3002
+      NEXTAUTH_SECRET: solvestar-local
+      LANGFUSE_INIT_ORG_ID: solvestar
+      LANGFUSE_INIT_ORG_NAME: SolveStar
+      LANGFUSE_INIT_PROJECT_ID: solvestar-local
+      LANGFUSE_INIT_PROJECT_NAME: SolveStar (local)
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-local
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-local
+      LANGFUSE_INIT_USER_EMAIL: admin@solvestar.local
+      LANGFUSE_INIT_USER_NAME: Admin
+      LANGFUSE_INIT_USER_PASSWORD: solvestar-local
+    ports:
+      - "3002:3000"
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:4.74.0
+    profiles: [observability]
+    depends_on: *langfuse-depends-on
+    environment: *langfuse-env
+
+  langfuse-postgres:
+    image: postgres:17
+    profiles: [observability]
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: langfuse
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  langfuse-redis:
+    image: redis:7.4-alpine
+    profiles: [observability]
+    command: --requirepass langfuse --maxmemory-policy noeviction
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "langfuse", "ping"]
+      interval: 3s
+      timeout: 10s
+      retries: 10
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:26.3.62.3
+    profiles: [observability]
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: langfuse
+    volumes:
+      - langfuse-clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  langfuse-minio:
+    # MinIO no longer publishes versioned images; this free build is pinned by digest.
+    image: cgr.dev/chainguard/minio@sha256:e9cf6b99c226e9539ed0f14b6f00e37b07da153c7ba1f4f8709c807574b471ec
+    profiles: [observability]
+    entrypoint: sh
+    # The bucket, before the server starts.
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" /data'
+    environment:
+      MINIO_ROOT_USER: langfuse
+      MINIO_ROOT_PASSWORD: langfuse-secret
+    volumes:
+      - langfuse-minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 1s
+      timeout: 5s
+      retries: 10
+
 volumes:
   postgres-data:
+  langfuse-postgres-data:
+  langfuse-clickhouse-data:
+  langfuse-minio-data:

@@ -20,6 +20,8 @@ ROUTE = "triage"
 HISTORY_MESSAGES = 10  # earlier messages given as context
 MAX_MESSAGE_CHARS = 2000
 PERSON_REQUESTED = "The customer asked for a person."
+ABUSIVE = "The customer's messages are abusive."
+HIGH_RISK = "High-risk request from an unhappy customer."
 
 Intent = Literal[
     "order_status",
@@ -85,9 +87,9 @@ def escalation_reason(triage: Triage) -> str | None:
     if triage.needs_human:
         return PERSON_REQUESTED
     if triage.abusive:
-        return "The customer's messages are abusive."
+        return ABUSIVE
     if triage.risk == "high" and triage.sentiment == "negative":
-        return "High-risk request from an unhappy customer."
+        return HIGH_RISK
     return None
 
 

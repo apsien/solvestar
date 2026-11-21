@@ -2,11 +2,17 @@
 
 import random
 import time
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal
 
+from opentelemetry.metrics import CallbackOptions, Observation
+
+from solvestar_telemetry import METER
+
 CircuitState = Literal["closed", "open", "half_open"]
+_STATE_VALUES: dict[CircuitState, int] = {"closed": 0, "half_open": 1, "open": 2}
 
 
 @dataclass(frozen=True)
@@ -89,9 +95,27 @@ class CircuitBreakers:
     def __init__(self, factory: Callable[[], CircuitBreaker] = CircuitBreaker):
         self._factory = factory
         self._breakers: dict[tuple[str, str], CircuitBreaker] = {}
+        _all.add(self)
 
     def get(self, platform: str, model: str) -> CircuitBreaker:
         key = (platform, model)
         if key not in self._breakers:
             self._breakers[key] = self._factory()
         return self._breakers[key]
+
+
+_all: "weakref.WeakSet[CircuitBreakers]" = weakref.WeakSet()
+
+
+def _states(options: CallbackOptions) -> Iterable[Observation]:
+    for breakers in list(_all):
+        for (platform, model), breaker in list(breakers._breakers.items()):
+            attributes = {"platform": platform, "model": model}
+            yield Observation(_STATE_VALUES[breaker.state], attributes)
+
+
+METER.create_observable_gauge(
+    "llm.circuit_state",
+    [_states],
+    description="Each platform and model's circuit: 0 closed, 1 half open, 2 open",
+)

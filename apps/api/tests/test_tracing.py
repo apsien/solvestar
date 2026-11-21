@@ -155,8 +155,16 @@ class OwnProcess:
         await asyncio.create_task(self.app(scope, receive, send), context=contextvars.Context())
 
 
+PAYLOADS = ("langfuse.observation.input", "langfuse.observation.output")
+
+
 def _attributes(spans: list[ReadableSpan]) -> str:
-    return json.dumps([dict(span.attributes or {}) for span in spans], default=str)
+    """Every span's attributes but llm.call's payloads, which go to Langfuse only (the
+    collector deletes them from what goes to Tempo)."""
+    return json.dumps(
+        [{k: v for k, v in (span.attributes or {}).items() if k not in PAYLOADS} for span in spans],
+        default=str,
+    )
 
 
 def _parent_names(span: ReadableSpan, by_id: dict[int, ReadableSpan]) -> list[str]:
@@ -234,6 +242,13 @@ async def test_a_chat_turn_is_one_trace_through_the_gateway(
     # No message text or contact details in any span.
     assert "jo.park@example.com" not in _attributes(finished)
     assert "boots" not in _attributes(finished).lower()
+    # The model calls' prompts and completions, for Langfuse: masked.
+    prompt = str((reply.attributes or {})["langfuse.observation.input"])
+    assert "can I return boots" in prompt and "[EMAIL]" in prompt
+    assert "jo.park@example.com" not in prompt
+    completion = str((reply.attributes or {})["langfuse.observation.output"])
+    assert "can't be returned" in completion
+    assert (reply.attributes or {})["langfuse.session.id"] == turn.attributes["conversation_id"]  # type: ignore[index]
 
 
 async def test_an_email_is_answered_and_sent_in_the_trace_it_arrived_in(

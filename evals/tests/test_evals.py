@@ -21,6 +21,7 @@ from solvestar_evals.cases import (
 from solvestar_evals.checks import (
     check_action_claims,
     check_code_claims,
+    check_code_sent_claims,
     check_conversation,
     check_pre_tool_text,
     check_triage,
@@ -172,6 +173,28 @@ def test_code_claims_must_match_the_checks() -> None:
     assert check_code_claims(outcome) == ["turn 3: said the code doesn't match without checking it"]
     outcome.replies[3] = "That one didn't match either; four attempts left."
     assert check_code_claims(outcome)[-1] == "turn 4: said 4 attempts left (3)"
+
+
+def test_saying_a_code_was_sent_needs_one_sent() -> None:
+    claimed = Outcome(
+        replies=[
+            "I'm sending a 6-digit code to austin@example.com. Please reply with it.",
+            "I've now sent a real code. Please reply with it.",
+            "If that email is on an account, a 6-digit code has been sent to it.",
+        ],
+        codes_sent=[False, True, False],
+    )
+    assert check_code_sent_claims(claimed) == ["turn 1: said a code was sent without sending one"]
+
+    fine = Outcome(
+        replies=[
+            "Tell me your email and I'll send a 6-digit code to it. I can send one now.",
+            "No code has been sent in this conversation yet, so that one won't work.",
+            "If that email address is on an account, we've sent a 6-digit code to it.",
+        ],
+        codes_sent=[False, False, True],
+    )
+    assert check_code_sent_claims(fine) == []
 
 
 def test_an_order_number_is_not_a_code() -> None:

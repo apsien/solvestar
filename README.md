@@ -157,6 +157,6 @@ docs/             plan, design, ADRs
 | `make run-worker` | The worker: workflows on Temporal for approvals and conversations, including answering email and sending the replies to Mailpit (needs `make up`) |
 | `make approvals` | Approvals waiting for a decision |
 | `make approve ID=… BY=… [NOTE=…]`, `make reject ID=… BY=… NOTE=…` | Decide an approval from the terminal (or in the console); the worker makes an approved change and tells the customer |
-| `make eval [SUITE=…] [ONLY=…] [PROMPT=…] [MODEL=…]` | Run the evals (golden conversations, adversarial cases, triage) against the real models in throwaway databases, with a report and a regression gate (about $1.20; needs `make up`) |
+| `make eval [SUITE=…] [ONLY=…] [PROMPT=…] [MODEL=…]` | Run the evals (golden conversations, adversarial cases, triage) against the real models in throwaway databases, with a report and a regression gate (about $1.30; needs `make up`) |
 | `make eval-ci` | The CI subset of the evals, capped at $0.75 |
 | `make eval-baseline` | A full eval run that also updates the committed baselines |

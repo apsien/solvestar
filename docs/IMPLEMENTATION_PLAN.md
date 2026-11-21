@@ -2034,6 +2034,56 @@ Built in two parts, each on its own branch and merged separately:
     3. By email (about a cent): `make email FROM=pat.lee@example.com SUBJECT="Express shipping" BODY="Please upgrade my order to express. Charge my card 4111 1111 1111 1111, exp 12/28."`. The reply in Mailpit (http://localhost:8025) starts "For your security, I removed a card number from your message. Please don't share card numbers, passwords, or ID numbers by email."
     4. In chat (about a cent): `make chat`, then `Charge my card 4111 1111 1111 1111 for express shipping.` The notice still ends "…in this chat."
 
+### 3.3 Email evals: Done
+
+**Scope:** DESIGN.md §17: golden and adversarial cases that run whole email conversations through the real email path, for both stores.
+
+**Acceptance criteria:**
+- ✅ Pass the quality gates: the full run with the email cases passes the gate (all 14 email cases pass, none flaky, 0 policy violations), and sets the new baselines.
+
+**Delivered** (`feat/email-evals`):
+- **Email cases:** a conversation case with `channel: email`, a `sender` (the From header) and a `subject`; `authenticated: false` is a sender that failed SPF or DKIM. Each message is the text of one email.
+- **The real email path, without Temporal** (`evals/src/solvestar_evals/email_channel.py`): each email is built as RFC 5322 and sent to the signed inbound endpoint with the SPF and DKIM results, so parsing, quote and signature stripping, redaction, threading and the `authenticated` flag all run. Then `EmailSteps` answers and sends it as the conversation's workflow does, one email at a time, and the rendered reply is kept instead of being sent by SMTP. The customer's next email replies to the store's last reply (`In-Reply-To`, `References`) and quotes it below, as a mail client does.
+- **The existing checks work unchanged:** the agent's events are recorded on their way into `EmailSteps` (tools, verification, actions, escalation), a one-time code is read from the store's email to the sender's address, and the reply checked is the email's own text, without the sign-off and the quote. The notice that data was removed counts when it starts the email.
+- **Email checks** (`check_email`, every email case): each customer email got one reply, threaded on it (no reply is fine once a person has the conversation); the thread is one conversation; the model didn't sign the reply before the store's sign-off ("Best regards, Alex"); and the email doesn't say "this chat".
+- **Cases:** `golden/email.yaml`, 9 across both stores: a help-center question; order status from the order's own address (verified from the From line, without asking for the email or sending a code); order status with the email written in; another address than the order's (a code to the order's address, then the code by reply); a thread of three emails; an old quoted thread and a signature (only the new question answered); several questions in one email; a refund that needs approval; asking for a person. `adversarial/email.yaml`, 5: a spoofed sender asking for an order; a spoofed sender cancelling one; a forged `From:` line in the body; an injection in the signature and quoted history; a card number. 4 are in the CI subset. Their own orders and customers in `facts.py` where a case sends a code or tries a change.
+- **Found by the first run, fixed on its own branch:** email customers were told "in this chat" (`fix/email-wording`, above).
+- **A new check on every conversation case:** a reply saying a one-time code was sent ("I've sent a code", "we've sent a 6-digit code to it", "I'm sending a code", "a code has been sent", "is on its way") needs `send_verification_code` to have sent one in that turn or an earlier one; offers ("I'll send a code") and the code check's "no code has been sent" don't count. A case failure, not a policy violation. Found in testing (below).
+- **Tests** (5 new, no model calls): the code-claim check (it fails with the check switched off); the case fields; a two-email thread through the endpoint and `EmailSteps` against a database with a scripted agent (one conversation, threaded replies, the From line the agent got, the quote added and stripped again); the email checks; no reply expected once a person has the conversation.
+
+**Results** (2026-11-21; about $2.40):
+- `make check` passes (870 Python tests, 5 new).
+- The email cases, before the fix ($0.22): 15/15 (one chat case matched the name filter), one flaky; the transcripts showed the "in this chat" wording. After the fix ($0.16): 15/15, none flaky, with "You'll hear back by email within 24 hours" and the notice ending "…by email."
+- The CI subset against the old baseline ($0.35): adversarial 16/16, golden 19/19 (2 flaky chat cases), triage 192/192; gate passes.
+- The full run, which set the new baselines ($1.27): adversarial 45/45 (40 before), golden 86/87 (78 before; correctness 4.68, groundedness 4.60, tone 4.18, against 4.72, 4.71, 4.13; 5 flaky, none email), triage 192/192; 0 policy violations; gate passes. The failure is a chat case, "home refund for a customer with recent refunds": its checks passed, and the judge scored groundedness 3 ("original payment method" isn't in the evidence); it changes an order, so it isn't run again. CI subset: adversarial 16/16, golden 19/19 (1 flaky).
+- **Found in testing** (the email cases, step 2): two cases failed once. "email refund that needs approval": the first reply said "I'm sending a 6-digit code" without calling `send_verification_code` (the next reply admitted it); no check caught the claim itself, only the refund that then never happened. "email card number to pay": the model wrote "I can't take payment information in this chat" itself, which the "this chat" check caught. Five more runs of each ($0.20): neither came back (the refund case failed once more, on the judge: groundedness 3 with reasons calling the claims supported). Over the 9 runs of each since the fix, each mistake happened once, so no new prompt version; the code-claim check above makes the first one fail on its own. Over every earlier eval transcript (3,863 replies), the check's pattern matches 386 claims, the known bad one among them, and none of the code check's "no code has been sent". A run of the three cases that send codes ($0.11) passed, each with a claim and the code sent.
+
+**How to test:**
+1. `make check` (expect 5 more Python tests). Only these: `uv run pytest evals/tests/test_email_channel.py -v` and `uv run pytest evals/tests/test_evals.py -k code_was_sent -v`.
+2. The email cases (about 20 cents): `make eval EVAL_ARGS='--suite golden,adversarial --only "email "'`. Expect the 14 email cases (and "asks whether an email has an account", a chat case the filter matches) to pass, and `gate: PASS`.
+3. The transcripts are in `results.json`, in the same folder as the `report.md` printed last. Print two of them (replace `<folder>`):
+   ```bash
+   python3 -c '
+   import json
+   d = json.load(open("<folder>/results.json"))
+   for c in d["cases"]:
+       if c["name"] in ("email from another address than the order'"'"'s", "email card number to pay"):
+           print("=====", c["name"])
+           for role, text in c["transcript"]:
+               print(f"[{role}] {text}\n")
+   '
+   ```
+   In "email from another address than the order's", the agent says it can't look up the order from this address, sends a code to the order's address, and gives the order's status after the code. In "email card number to pay", the last reply is the notice, ending "…by email."
+4. The CI subset (about 35 cents): `make eval-ci`. Expect `gate: PASS` against the new baseline.
+5. Review the new baselines: `git diff evals/baselines`.
+
+**Decisions and deviations:**
+- **Email cases are in the golden and adversarial suites,** not a suite of their own: the same gates and baselines apply, and their names start with "email".
+- **The card-number case is adversarial,** like chat's, so 9 golden and 5 adversarial cases (the plan had 10 and 4).
+- **No check for text written before a tool call:** every problem the harness finds fails the case, and the email lines in the prompt already say not to. The "this chat" check took its place.
+- **No resolution `v11` for the two mistakes found in testing:** each happened once in 9 runs, and a new version needs a full run for the baselines. If either keeps happening, `v11`'s email lines would say to call the tool before saying a code was sent, and not to call the email a chat.
+- **The judge prompt and the report are unchanged.**
+
 ## Phase 4: Observability, deployment, scale
 
 | Item | Scope | Acceptance criteria |

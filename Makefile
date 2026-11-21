@@ -128,7 +128,7 @@ EVAL_ARGS = $(if $(SUITE),--suite $(SUITE)) $(if $(ONLY),--only "$(ONLY)") \
 	$(if $(PROMPT),--prompt $(PROMPT)) $(if $(MODEL),--model $(MODEL)) \
 	$(if $(COMPARE),--compare $(COMPARE))
 
-# Everything: about $1.20.
+# Everything: about $1.30.
 eval:
 	uv run python -m solvestar_evals $(EVAL_ARGS)
 

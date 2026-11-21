@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # Inbound email (DESIGN.md §4.3): the secret its calls are signed with
     # (EMAIL_WEBHOOK_SECRET). Without it, no email is accepted.
     email_webhook_secret: SecretStr | None = None
+    # Where the stores' replies by email are sent (item 3.2): Mailpit locally; SES in AWS.
+    smtp_host: str = "localhost"
+    smtp_port: int = 1025
 
     @field_validator("gateway_api_key", "pii_encryption_key", "email_webhook_secret", mode="before")
     @classmethod

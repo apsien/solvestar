@@ -102,7 +102,7 @@ flowchart LR
         ANT[Anthropic API]
         BR[Bedrock<br/>⏳ 4.4]
         EMB[Voyage AI<br/>embeddings, rerank<br/>✅ 1.4]
-        SES[SES / Mailpit<br/>✅ inbound 3.1 · ⏳ outbound 3.2]
+        SES[SES / Mailpit<br/>✅ inbound 3.1 · ✅ outbound 3.2]
     end
 
     WID -->|HTTPS, SSE| API
@@ -260,7 +260,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 11 | api, gateway → Redis | RESP | Sync | Password / TLS in AWS | Short timeouts | Caches bypassed (cache errors are logged and treated as misses); chat rate limits and locks let requests through | ✅ gateway embedding cache (1.4); chat rate limits, turn locks, client message ids (1.6) |
 | 12 | api → Temporal | gRPC (Temporal SDK) | Async (start, signal) | mTLS in AWS | SDK retries; 3 s timeout to start a workflow | Chat unaffected; an approval goes to the support team instead, and the conversation isn't followed after the turn | ✅ approvals and conversation signals (2.4); `ticket_changed` from helpdesk webhooks (2.6); approval decisions from the console (2.6) and `make approve` |
 | 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ✅ 2.4 |
-| 14 | worker → SES | HTTPS (AWS SDK) / SMTP to Mailpit locally | Async | IAM role | Workflow retries delivery | Alert after threshold | ⏳ 3.2 |
+| 14 | worker → SES | HTTPS (AWS SDK) / SMTP to Mailpit locally | Async | IAM role | Workflow retries delivery | Alert after threshold | ✅ 3.2 part A: SMTP to Mailpit (the `EmailSender` port), retried with backoff for a day, then the conversation goes to the support team; SES in 4.4 |
 | 15 | web → IdP | OIDC | Sync | OIDC client | Standard | Staff cannot sign in; customer chat unaffected | ✅ authorization code with PKCE, refresh, sign-out (2.6 part A); the api fetches the IdP's signing keys |
 | 16 | All services → telemetry (OTel collector, Langfuse) | OTLP, HTTPS | Async | Internal | Buffered, dropped under pressure | Never blocks a request | ⏳ 4.1 |
 
@@ -298,6 +298,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | PII: prohibited data (cards, IDs, passwords) removed before storage, models, tickets, and logs | ✅ | 2.7 part A |
 | PII: personal data masked and encrypted | ✅ | 2.7 part B |
 | Email channel: inbound, deduplicated and threaded | ✅ | 3.1 |
-| Email channel: replies and the workflow | ⏳ | 3.2 |
+| Email channel: replies and the workflow | ✅ | 3.2 part A |
+| Email channel: verifying senders (SPF, DKIM) | ⏳ | 3.2 part B |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

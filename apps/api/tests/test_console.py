@@ -140,11 +140,15 @@ class Decisions:
     def __init__(self) -> None:
         self.sent: list[tuple[str, Decision]] = []
         self.down = False
+        self.woken: list[uuid.UUID] = []  # conversations woken to send an email reply
 
     async def decide(self, workflow_id: str, decision: Decision) -> None:
         if self.down:
             raise ConnectionError("Temporal is down")
         self.sent.append((workflow_id, decision))
+
+    async def email_arrived(self, conversation_id: uuid.UUID) -> None:
+        self.woken.append(conversation_id)
 
 
 @pytest.fixture
@@ -162,6 +166,7 @@ async def client(
         TokenVerifier(TestKeys(), ISSUER, AUDIENCE),
         lambda tenant_id: helpdesk,  # type: ignore[arg-type,return-value]
         Policies(sessions(engine), TENANTS, TENANTS_DIR),
+        decisions,
         decisions,
     )
     app = create_app(Settings(_env_file=None), console=console)  # type: ignore[call-arg]
@@ -735,3 +740,47 @@ async def test_messages_show_emails_and_phone_numbers_as_written(
         c["last_message"] for c in listed["conversations"] if c["id"] == str(conversation.id)
     ]
     assert preview["text"] == "Call 415-555-0132 or jane@example.com"
+
+
+async def test_a_reply_in_an_email_conversation_is_emailed_to_the_customer(
+    client: httpx2.AsyncClient, engine: AsyncEngine, decisions: Decisions
+) -> None:
+    store = AgentStore(sessions(engine))
+    thread = f"<{uuid.uuid4().hex}@example.com>"
+    with tenant_scope(OUTDOOR):
+        conversation = await store.conversation(OUTDOOR, "email", thread)
+        await store.add_email(
+            conversation,
+            {
+                "message_id": thread,
+                "thread_id": thread,
+                "in_reply_to": None,
+                "references": [],
+                "subject": "My order",
+                "sender": {"address": "pat.lee@example.com", "name": "Pat Lee"},
+                "body": "I need a person",
+            },
+            "I need a person",
+            [],
+        )
+        await store.escalate(conversation, "system", "asked for a person", "summary")
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+
+    await client.post(
+        _path(conversation, "messages"),
+        json={"text": "Hi Pat, I'm on it."},
+        headers=_as(AGENT_OUTDOOR),
+    )
+
+    with tenant_scope(OUTDOOR):
+        work = await store.email_work(conversation.id)
+        assert work is not None and work[0] == "send"
+        reply = await store.email(work[1])
+    assert (reply.direction, reply.status, reply.body) == (
+        "outbound",
+        "pending",
+        "Hi Pat, I'm on it.",
+    )
+    assert (reply.in_reply_to, reply.subject) == (thread, "Re: My order")
+    assert reply.recipient == {"address": "pat.lee@example.com", "name": "Pat Lee"}
+    assert decisions.woken == [conversation.id]

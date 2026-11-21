@@ -27,8 +27,9 @@ logger = logging.getLogger(__name__)
 CONVERSATION_WORKFLOW = "ConversationWorkflow"
 # message: the AI answered a turn (the idle timer starts again); escalated: handed to the
 # support team (its ticket and first-response deadline are followed); ticket_changed: the
-# helpdesk says its ticket changed (read it now rather than at the next poll).
-Event = Literal["message", "escalated", "ticket_changed"]
+# helpdesk says its ticket changed (read it now rather than at the next poll); email: an
+# email to answer, or a reply to send (item 3.2).
+Event = Literal["message", "escalated", "ticket_changed", "email"]
 
 
 @dataclass
@@ -81,6 +82,21 @@ class TemporalWorkflows:
         client = await self.client()
         await asyncio.wait_for(
             client.get_workflow_handle(workflow_id).signal(DECIDE_SIGNAL, decision),
+            self.TIMEOUT.total_seconds(),
+        )
+
+    async def email_arrived(self, conversation_id: uuid.UUID) -> None:
+        """An email for the conversation to answer (email/routes.py). Raises if Temporal
+        can't be reached, so the delivery is tried again."""
+        client = await self.client()
+        await asyncio.wait_for(
+            client.start_workflow(
+                CONVERSATION_WORKFLOW,
+                ConversationInput(str(conversation_id)),
+                id=conversation_workflow_id(conversation_id),
+                task_queue=self._task_queue,
+                start_signal="email",
+            ),
             self.TIMEOUT.total_seconds(),
         )
 

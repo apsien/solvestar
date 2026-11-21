@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1), `0013_email_replies` (item 3.2). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -102,15 +102,21 @@ erDiagram
         uuid id PK
         uuid conversation_id FK
         string tenant_id FK
-        string direction "inbound"
+        string direction "inbound, outbound"
         string message_id "UK with tenant_id"
         string thread_id
         string in_reply_to "nullable"
         jsonb references
         string subject
         bytea sender "encrypted"
+        bytea recipient "encrypted, outbound"
+        bytea body "encrypted"
+        jsonb removed
         jsonb attachments "file names"
         timestamptz received_at
+        timestamptz answered_at "nullable, inbound"
+        string status "nullable, outbound"
+        timestamptz sent_at "nullable"
     }
     messages {
         uuid id PK
@@ -315,22 +321,28 @@ Every message in a conversation, from any party.
 | `trace_id` | text, nullable | Links to the distributed trace for the turn (Phase 4) |
 
 #### `email_messages`
-An email in a conversation's thread (item 3.1, DESIGN.md §4.3): what deduplication, threading, and (from 3.2) replies need. The email's text is the conversation's message in `messages`; the raw email isn't kept (in AWS it stays in S3).
+An email in a conversation's thread (item 3.1, DESIGN.md §4.3): the customer's (inbound) and the store's replies (outbound, item 3.2), with what deduplication, threading, answering, and sending need. The email's text is also the conversation's message in `messages`; the raw email isn't kept (in AWS it stays in S3).
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | uuid, PK | |
 | `tenant_id` | text, FK, indexed | |
 | `conversation_id` | uuid, FK, indexed | |
-| `direction` | text | `inbound` (3.2 adds the replies sent) |
+| `direction` | text | `inbound` or `outbound` (a reply the store sends, item 3.2) |
 | `message_id` | text | Its `Message-ID`, or one made from a hash of the email when it has none. Unique per tenant (`uq_email_messages_tenant_id_message_id`), so a repeated delivery is stored once, even at the same moment |
 | `thread_id` | text | The `Message-ID` of the thread's first email; the conversation's `external_ref` |
 | `in_reply_to` | text, nullable | |
 | `references` | jsonb | The `References` header's ids, oldest first |
 | `subject` | text | |
-| `sender` | bytea | `{"address": …, "name": …}`, encrypted with `PII_ENCRYPTION_KEY` |
+| `sender` | bytea | `{"address": …, "name": …}`, encrypted with `PII_ENCRYPTION_KEY`; for a reply, the store's support address |
+| `recipient` | bytea, nullable | A reply's recipient (the customer), encrypted |
+| `body` | bytea, nullable | The text, encrypted: inbound, what the customer wrote (quoted in the reply); outbound, what's sent. Empty for emails stored before item 3.2 |
+| `removed` | jsonb | Inbound: the kinds of prohibited data removed from it, for the reply's notice |
 | `attachments` | jsonb | File names; the attachments themselves aren't stored |
-| `received_at` | timestamptz | |
+| `received_at` | timestamptz | When it arrived, or a reply was written |
+| `answered_at` | timestamptz, nullable | Inbound: when its reply was written (or when it was answered without one, as when a person has the conversation). Emails stored before item 3.2 were marked answered by the migration |
+| `status` | text, nullable | Outbound: `pending` until sent, then `sent`; `failed` when sending gave up after a day |
+| `sent_at` | timestamptz, nullable | |
 
 #### `order_verifications`
 Proof, within one conversation, that the customer placed an order: the order number and the order's email matched (item 1.5, DESIGN.md §14.2). The order tools check it in code before returning anything.

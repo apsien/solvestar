@@ -1,6 +1,6 @@
-"""Runs the worker: the workflows (approvals, conversations, knowledge-base ingestion) and
-their activities on the task queue (DESIGN.md §11). Needs Temporal (`make up`), the
-database, the store's API, and the gateway.
+"""Runs the worker: the workflows (approvals, conversations and their email replies,
+knowledge-base ingestion) and their activities on the task queue (DESIGN.md §11). Needs
+Temporal (`make up`), the database, the store's API, the gateway, and SMTP (Mailpit).
 
 uv run python -m solvestar_worker
 """
@@ -15,12 +15,14 @@ from solvestar_api.agent.agent import Agent
 from solvestar_api.agent.approvals import ApprovalSteps
 from solvestar_api.agent.lifecycle import LifecycleSteps
 from solvestar_api.agent.store import AgentStore
+from solvestar_api.email.replies import EmailSteps
 from solvestar_api.retrieval.ingest import IngestSteps
 from solvestar_api.services import build_services
 from solvestar_db.scope import sessions
 from solvestar_pii import logs
 from solvestar_worker.activities import (
     ApprovalActivities,
+    EmailActivities,
     IngestionActivities,
     LifecycleActivities,
 )
@@ -55,6 +57,16 @@ async def main() -> None:
             ),
             store,
         )
+        email = EmailActivities(
+            EmailSteps(
+                store,
+                services.tenants,
+                services.email_sender,
+                agent.handle_message,
+                agent.hand_over,
+            ),
+            store,
+        )
         ingestion = IngestionActivities(
             IngestSteps(services.engine, services.gateway, services.help_center)
         )
@@ -68,6 +80,7 @@ async def main() -> None:
             activities=[
                 *approvals.all(),
                 *lifecycle.all(),
+                *email.all(),
                 *ingestion.all(),
             ],
         )

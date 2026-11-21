@@ -4,6 +4,7 @@ conversation of the email it replies to."""
 
 import asyncio
 import time
+import uuid
 from collections.abc import AsyncIterator, Callable
 from email.message import EmailMessage
 from pathlib import Path
@@ -63,14 +64,34 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
     await engine.dispose()
 
 
-def _service(engine: AsyncEngine, secret: str | None = SECRET) -> EmailService:
-    tenants = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
-    return EmailService(sessions(engine), tenants, secret)
+class Workflows:
+    """Records the conversations woken; `down`: as if Temporal couldn't be reached."""
+
+    def __init__(self) -> None:
+        self.woken: list[str] = []
+        self.down = False
+
+    async def email_arrived(self, conversation_id: uuid.UUID) -> None:
+        if self.down:
+            raise ConnectionError("Temporal is down")
+        self.woken.append(str(conversation_id))
 
 
 @pytest.fixture
-async def client(engine: AsyncEngine) -> AsyncIterator[httpx2.AsyncClient]:
-    app = create_app(Settings(_env_file=None), email=_service(engine))  # type: ignore[call-arg]
+def workflows() -> Workflows:
+    return Workflows()
+
+
+def _service(
+    engine: AsyncEngine, workflows: Workflows, secret: str | None = SECRET
+) -> EmailService:
+    tenants = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants")}
+    return EmailService(sessions(engine), tenants, secret, workflows)
+
+
+@pytest.fixture
+async def client(engine: AsyncEngine, workflows: Workflows) -> AsyncIterator[httpx2.AsyncClient]:
+    app = create_app(Settings(_env_file=None), email=_service(engine, workflows))  # type: ignore[call-arg]
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="http://api.test") as client:
         yield client
@@ -307,8 +328,11 @@ async def test_only_signed_recent_deliveries_are_accepted(
         )
 
 
-async def test_without_a_secret_there_is_no_inbound_email(engine: AsyncEngine) -> None:
-    app = create_app(Settings(_env_file=None), email=_service(engine, secret=None))  # type: ignore[call-arg]
+async def test_without_a_secret_there_is_no_inbound_email(
+    engine: AsyncEngine, workflows: Workflows
+) -> None:
+    service = _service(engine, workflows, secret=None)
+    app = create_app(Settings(_env_file=None), email=service)  # type: ignore[call-arg]
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="http://api.test") as client:
         response = await _deliver(client, _email())
@@ -326,3 +350,37 @@ async def test_an_email_without_a_sender_or_too_large_is_refused(
 
     assert refused.status_code == 422
     assert too_large.status_code == 413
+
+
+async def test_each_delivery_wakes_the_conversations_workflow(
+    client: httpx2.AsyncClient, workflows: Workflows
+) -> None:
+    raw = _email()
+
+    stored = await _deliver(client, raw)
+    again = await _deliver(client, raw)
+
+    conversation_id = stored.json()["conversation_id"]
+    assert again.json() == {"status": "duplicate"}
+    assert workflows.woken == [conversation_id, conversation_id]  # the repeat wakes it too
+
+
+async def test_temporal_down_asks_for_the_email_again_and_the_repeat_queues_it(
+    client: httpx2.AsyncClient, engine: AsyncEngine, workflows: Workflows
+) -> None:
+    raw = _email()
+    workflows.down = True
+
+    refused = await _deliver(client, raw)
+    workflows.down = False
+    again = await _deliver(client, raw)
+
+    assert refused.status_code == 503  # stored, but not queued: the mail service retries
+    assert again.status_code == 202 and again.json() == {"status": "duplicate"}
+    async with engine.connect() as conn:
+        conversation_id = await conn.scalar(
+            text("SELECT conversation_id FROM email_messages WHERE message_id = :m"),
+            {"m": _id(raw)},
+        )
+    assert workflows.woken == [str(conversation_id)]
+    assert len(await _history(engine, OUTDOOR, str(conversation_id))) == 1  # stored once

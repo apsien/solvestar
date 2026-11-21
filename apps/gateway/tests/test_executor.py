@@ -4,8 +4,17 @@ circuit breaking, refusals, and streaming failures."""
 from typing import Any
 
 import pytest
-from gateway_fakes import HANG, Harness, make_harness, message, overloaded, stream_events
+from gateway_fakes import (
+    HANG,
+    FakePlatform,
+    Harness,
+    make_harness,
+    message,
+    overloaded,
+    stream_events,
+)
 
+from solvestar_gateway.config import Target
 from solvestar_gateway.executor import (
     CallContext,
     GatewayError,
@@ -142,6 +151,35 @@ async def test_bad_key_skips_retries_and_tries_the_fallback() -> None:
 
     assert result.record.model == "model-b"
     assert harness.sleeps == []
+
+
+BEDROCK_FALLBACK = [
+    Target(platform="bedrock", model="model-a"),
+    Target(platform="anthropic", model="model-b"),
+]
+
+
+async def test_falls_back_to_the_same_model_on_bedrock() -> None:
+    bad_key = PlatformError("Invalid or expired key", kind="authentication", status=401)
+    bedrock = FakePlatform(script={"model-a": [message()]}, name="bedrock")
+    harness = make_harness({"model-a": [bad_key]}, bedrock=bedrock, fallbacks=BEDROCK_FALLBACK)
+
+    result = await harness.executor.generate("test", REQUEST, CONTEXT)
+
+    assert (result.record.platform, result.record.model) == ("bedrock", "model-a")
+    assert result.record.fallback_used
+    assert [model for model, _ in bedrock.calls] == ["model-a"]
+
+
+async def test_bedrock_targets_are_skipped_without_bedrock() -> None:
+    harness = make_harness(
+        {"model-a": [overloaded()] * 2, "model-b": [message()]}, fallbacks=BEDROCK_FALLBACK
+    )
+
+    result = await harness.executor.generate("test", REQUEST, CONTEXT)
+
+    assert (result.record.platform, result.record.model) == ("anthropic", "model-b")
+    assert [step["platform"] for step in result.record.fallback_path] == ["anthropic", "anthropic"]
 
 
 async def test_open_circuit_skips_the_primary() -> None:

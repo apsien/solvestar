@@ -218,10 +218,12 @@ def make_harness(
     tenants: dict[str, TenantSettings] = TENANTS,
     budgets: BudgetGuard | None = None,
     rate_limiter: RateLimiter | None = None,
+    bedrock: FakePlatform | None = None,
     **route_overrides: Any,
 ) -> Harness:
     """`script` covers both platforms, keyed by model. Calls can be for the tenants in
-    `tenants`; budgets and rate limits are checked only when given."""
+    `tenants`; budgets and rate limits are checked only when given; `bedrock`, when given,
+    serves the routes' Bedrock targets."""
     platform = FakePlatform(script=script)
     retrieval = FakeRetrievalPlatform(script=script)
     metered: list[CallRecord] = []
@@ -233,9 +235,12 @@ def make_harness(
     async def sleep(seconds: float) -> None:
         sleeps.append(seconds)
 
+    platforms: dict[str, FakePlatform] = {"anthropic": platform}
+    if bedrock is not None:
+        platforms["bedrock"] = bedrock
     executor = Executor(
         make_config(**route_overrides),
-        {"anthropic": platform},
+        platforms,
         meter,
         tenants=tenants,
         budgets=budgets,

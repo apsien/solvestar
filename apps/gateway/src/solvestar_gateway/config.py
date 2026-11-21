@@ -9,12 +9,14 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
-PlatformName = Literal["anthropic", "voyage"]  # "bedrock" arrives in item 4.4
+PlatformName = Literal["anthropic", "bedrock", "voyage"]
 RouteKind = Literal["generate", "embed", "rerank"]
 
-# What each platform serves: Claude via the Messages API, or Voyage embeddings and reranking.
+# What each platform serves: Claude via the Messages API (the Anthropic API or Bedrock), or
+# Voyage embeddings and reranking.
 PLATFORM_KINDS: dict[PlatformName, frozenset[RouteKind]] = {
     "anthropic": frozenset({"generate"}),
+    "bedrock": frozenset({"generate"}),
     "voyage": frozenset({"embed", "rerank"}),
 }
 

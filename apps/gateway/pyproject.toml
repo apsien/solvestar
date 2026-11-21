@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "SolveStar LLM gateway: routing, fallbacks, caching, budgets, metering"
 requires-python = ">=3.12"
 dependencies = [
-    "anthropic",
+    "anthropic[bedrock]",
     "fastapi",
     "httpx2",
     "psycopg[binary]",

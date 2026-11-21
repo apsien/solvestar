@@ -418,6 +418,10 @@ class Executor:
         """Try each target in order; return the first success or raise GatewayError."""
         last_error: PlatformError | None = None
         for index, target in enumerate(call.route.targets):
+            if target.platform not in self._platforms and (
+                target.platform not in self._retrieval_platforms
+            ):
+                continue  # not set up here, e.g. Bedrock without an AWS region
             breaker = self._breakers.get(target.platform, target.model)
             for try_number in range(1, call.route.max_attempts + 1):
                 if not breaker.allow():

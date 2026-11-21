@@ -1,4 +1,5 @@
 import { ChatWidget } from "@/components/chat-widget";
+import { apiUrl } from "@/lib/chat";
 
 export const metadata = { title: "Chat" };
 
@@ -13,5 +14,5 @@ export default async function WidgetPage({
   if (!key) {
     return <p className="p-6 text-sm">Missing widget key.</p>;
   }
-  return <ChatWidget widgetKey={key} />;
+  return <ChatWidget apiUrl={apiUrl()} widgetKey={key} />;
 }

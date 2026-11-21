@@ -100,7 +100,7 @@ flowchart LR
 
     subgraph External
         ANT[Anthropic API]
-        BR[Bedrock<br/>⏳ 4.4]
+        BR[Bedrock<br/>✅ fallback 4.4]
         EMB[Voyage AI<br/>embeddings, rerank<br/>✅ 1.4]
         SES[SES / Mailpit<br/>✅ inbound 3.1 · ✅ outbound 3.2]
     end
@@ -254,7 +254,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 3 | web (console) → api | HTTPS JSON | Sync | OIDC token, role checks | Standard | Error shown to staff | ✅ 2.6: the Next.js server calls with the user's access token; role and store checked per endpoint (part A); takeover, replies, release (part B); approvals, policy, theme (part C) |
 | 4 | api, worker → gateway | HTTPS JSON; SSE for streaming | Sync | Service key (`GATEWAY_API_KEY`, 2.5); per-service credentials in 4.4 | Per-attempt and time-to-first-token timeouts, set per route | `unavailable` (503), `budget_exceeded` and `rate_limited` (429) → escalate; `refused` and `max_tokens` outcomes handled by the caller | ✅ 1.3; tenancy 2.5 |
 | 5 | gateway → Anthropic API | HTTPS (Anthropic SDK), streaming | Sync | API key (`.env` locally; Secrets Manager or identity federation in AWS) | Backoff with jitter on 429/5xx, honour `retry-after`; circuit breaker | Fall back per route (another model now, Bedrock from 4.4), then `unavailable` | ✅ 1.3 |
-| 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ⏳ 4.4 |
+| 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ✅ 4.4 part A |
 | 7 | gateway → Voyage AI (embeddings, rerank) | HTTPS REST | Sync | API key (`.env` locally) | Per-attempt timeout; backoff on 429/5xx honouring `retry-after`; circuit breaker; embedding cache in front | Search degrades: keyword-only without embeddings, fused order without the reranker | ✅ 1.4 |
 | 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4), writes with `Idempotency-Key` and contract tests (2.3 part A); called by the executor (2.3 part B) |
 | 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ✅ 1.5 (simulated); durable retry and ticket status (polling) 2.4; console replies added to the ticket (2.6) |

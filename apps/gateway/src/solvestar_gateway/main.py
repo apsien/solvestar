@@ -47,7 +47,8 @@ from solvestar_gateway.limits import BudgetGuard, MeteredSpend, RedisRateLimiter
 from solvestar_gateway.metering import MeteringWriter
 from solvestar_gateway.platforms import voyage
 from solvestar_gateway.platforms.anthropic import AnthropicPlatform
-from solvestar_gateway.platforms.base import InputType
+from solvestar_gateway.platforms.base import InputType, Platform
+from solvestar_gateway.platforms.bedrock import BedrockPlatform
 from solvestar_gateway.settings import Settings
 from solvestar_pii import logs
 
@@ -140,6 +141,15 @@ def create_app(
             # can make them record prompts and completions unmasked.
             open_telemetry={},
         )
+        platforms: dict[str, Platform] = {"anthropic": AnthropicPlatform(anthropic_client)}
+        bedrock_client = None
+        if settings.bedrock_region is not None:
+            bedrock_client = anthropic.AsyncAnthropicBedrock(
+                aws_region=settings.bedrock_region,
+                max_retries=0,
+                open_telemetry={},
+            )
+            platforms["bedrock"] = BedrockPlatform(bedrock_client)
         voyage_key = settings.voyage_api_key
         voyage_client = httpx2.AsyncClient(
             base_url=voyage.BASE_URL,
@@ -151,7 +161,7 @@ def create_app(
         redis_client = redis.Redis.from_url(settings.redis_url)
         app.state.executor = Executor(
             config,
-            {"anthropic": AnthropicPlatform(anthropic_client)},
+            platforms,
             MeteringWriter(engine),
             tenants=tenants,
             budgets=BudgetGuard(MeteredSpend(engine)),
@@ -163,6 +173,8 @@ def create_app(
             yield
         finally:
             await anthropic_client.close()
+            if bedrock_client is not None:
+                await bedrock_client.close()
             await voyage_client.aclose()
             await redis_client.aclose()
             await engine.dispose()

@@ -3,9 +3,9 @@
 # repository root for linux/amd64 and linux/arm64 (make images, make images-multiarch):
 #   docker build -f infra/docker/web.Dockerfile .
 # Next.js's standalone server on Node, as a non-root user, laid out as in the repository: the
-# demo storefronts read the stores' widget keys from config/tenants. The api's address for
-# browsers is fixed at build time (NEXT_PUBLIC_SOLVESTAR_API_URL); the console's settings (CONSOLE_*)
-# come from the environment at run time. No secrets in the image.
+# demo storefronts read the stores' widget keys from config/tenants. The api's address
+# (SOLVESTAR_API_URL) and the console's settings (CONSOLE_*) come from the environment at run
+# time, so one image runs behind any address. No secrets in the image.
 
 ARG NODE_IMAGE=node:24.22.2-bookworm-slim
 
@@ -16,7 +16,6 @@ COPY apps/web/package.json apps/web/pnpm-lock.yaml ./
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
 COPY apps/web ./
 COPY config/tenants /app/config/tenants
-ARG NEXT_PUBLIC_SOLVESTAR_API_URL=http://localhost:8000
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN pnpm build
 

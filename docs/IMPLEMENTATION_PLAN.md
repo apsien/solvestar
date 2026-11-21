@@ -2275,7 +2275,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Part A, images** (`feat/container-images`): local only, no accounts needed.
 - **Part B, the pipeline** (`feat/ci-images`): needs the GitHub repository (Pending housekeeping).
 
-**Delivered, part A** (`feat/container-images`):
+**Delivered, part A** (`feat/container-images`, merged 2026-11-21, `25002d5`):
 - **Images** (`infra/docker/`): `solvestar-api`, `-gateway`, `-worker`, `-eastwind` (the simulated store), and `-web`, tagged `:local` and with the git commit.
   - **Python** (`python.Dockerfile`, one target per service, on `python:3.12.16-slim-bookworm` with uv 0.13.7): each image has only its service's packages (`uv sync --locked --no-dev --package …`), the code they use (installed in place, as in the repository, so the store finds its help-center articles), and `config/` as defaults a deployment can replace. The api's image also runs the migrations (`alembic -c apps/api/alembic.ini upgrade head`). About 370 to 460 MB.
   - **web** (`web.Dockerfile`, on `node:24.22.2-bookworm-slim`): Next.js's standalone server (`output: "standalone"`), laid out as in the repository (the demo storefronts read `config/tenants`). The api's address for browsers is set at build time (`NEXT_PUBLIC_SOLVESTAR_API_URL`, `http://localhost:8000` by default). About 400 MB.
@@ -2314,10 +2314,31 @@ Built in two parts, each on its own branch and merged separately:
 - **`config/` is in the images** as defaults; a customer deployment mounts or bakes its own.
 - **`make check-images` isn't part of `make check`:** it needs the images built (minutes), so `make check` stays quick; part B runs it in CI.
 
-**Plan, part B:**
-- **CI on every pull request:** the checks as now, plus `make check-rules` (missing from CI since 4.2) and the images built (not pushed) for both architectures, with an image scan (Trivy) failing on known critical vulnerabilities that have a fix.
-- **On `main`:** the images pushed to a registry, tagged with the commit (and `main`), for rollback by tag (DESIGN.md §18).
-- **Deploying from CI** waits for AWS (4.4): the pipeline's deploy step to staging, its smoke test, and the manual promotion to production are added there, with ECR as the registry.
+**Delivered, part B** (`feat/ci-images`; the repository: https://github.com/apsien/solvestar, private):
+- **The repository** (Pending housekeeping, done): created private, `main` pushed (history by apsien only), the first CI run passed. `gh auth setup-git` lets git push with the `gh` sign-in.
+- **CI on every run** (`.github/workflows/ci.yml`):
+  - the Python job also runs `make check-rules` (missing from CI since 4.2);
+  - a new `images` job, one per image (api, gateway, worker, eastwind, web): built for x86 on the runner (with GitHub's build cache), checked (`check_images.py`), and scanned with Trivy (the `aquasecurity/trivy-action` pinned to v0.36.0's commit): vulnerabilities, failing on a critical one that has a fix and listing the high ones; and secrets in SolveStar's own files, failing on any.
+- **On `main`:** the images are also built for x86 and ARM (QEMU) and pushed to GitHub's container registry, `ghcr.io/apsien/solvestar-<image>`, tagged with the commit (for rollback, DESIGN.md §18) and `main`. They're private packages of the account. ECR replaces the registry in 4.4.
+- **Deploying from CI** (to staging, its smoke test, the manual promotion to production) is added with AWS in 4.4.
+
+**Results, part B** (2026-11-21; $0):
+- **The pull request's runs** (pull request #1): the first failed on the gateway image: Trivy's secret scanner took a masked placeholder in a docstring of the Anthropic SDK (`anthropic/types/beta/…`) for a Google service-account key. Fixed by scanning secrets only in SolveStar's files (installed packages and the base system left out; `check_images.py` still looks for `.env` files, keys, and secret settings across the image) and vulnerabilities on their own. The second passed: Python (with the rules), web, the five images (built, checked, scanned), and the evals job (skipped: no API keys as secrets). About 3 minutes.
+- **Checked locally before pushing:** the five images pass both vulnerability gates and the secret scan; an image with a fake GitHub token planted in `/app/config` fails the secret scan.
+- **High vulnerabilities listed, not failing:** the web image's Node.js runtime (base `node:24.22.2-bookworm-slim`): `brace-expansion` and `undici`, fixed in newer Node releases; the base image is moved on once one is two weeks old. The Python images have none.
+
+**How to test, part B:**
+1. The pull request: https://github.com/apsien/solvestar/pull/1 → **Checks** tab: every job has passed.
+   - **The 6 high findings:** under **CI** in the left sidebar, click **images (web)**, expand the step **Vulnerabilities (high, listed)**, then expand **▶ Run Trivy** inside it; the table "Total: 6 (HIGH: 6)" is at the end of its output. Or type `Total:` in the job's **Search logs** box, which jumps to it.
+   - **The gateway's clean secret scan:** click **images (gateway)**, expand **Secrets in SolveStar's files (fails)**, then **▶ Run Trivy**; it says "No issues detected with scanner(s)", and the step passed.
+2. After the merge into `main` and its push: `gh run list -R apsien/solvestar --branch main --limit 1` shows the run for the merge; when it passes (the ARM builds take longer), give `gh` the scope to read packages (`gh auth refresh -h github.com -s read:packages`, once), then `gh api '/user/packages?package_type=container' --jq '.[].name'` (the quotes keep zsh from reading `?` as a wildcard) lists `solvestar-api`, `solvestar-gateway`, `solvestar-worker`, `solvestar-eastwind`, and `solvestar-web`.
+3. An image from the registry, for this machine: `gh auth token | docker login ghcr.io -u apsien --password-stdin` (with the `read:packages` scope from step 2), then `docker pull ghcr.io/apsien/solvestar-api:<commit>` and `docker run --rm --entrypoint python ghcr.io/apsien/solvestar-api:<commit> -c "import os; print(os.environ['SOLVESTAR_VERSION'])"` prints the commit.
+
+**Decisions and deviations, part B:**
+- **GitHub's container registry for now,** ECR with AWS (4.4); deploying from CI also waits for 4.4, so the acceptance criterion's "deployed from CI" is met there.
+- **Pull requests build x86 only;** ARM is built (emulated, slower) only on `main`, before pushing.
+- **Secrets are scanned in SolveStar's own files,** not in installed packages, whose code and tests contain look-alikes; `check_images.py` covers keys and env files across the image.
+- **High vulnerabilities don't fail CI,** critical ones with a fix do: high findings in base images are frequent and are fixed by moving the base image on.
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 
@@ -2338,7 +2359,7 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 
 ## Pending housekeeping
 
-- **GitHub:** create the private repository, authenticate (`gh auth login`), push `main`, and confirm the first CI run passes.
+- ~~**GitHub:** create the private repository, authenticate (`gh auth login`), push `main`, and confirm the first CI run passes.~~ Done in 4.3 part B: https://github.com/apsien/solvestar (private).
 
 ---
 
@@ -2348,5 +2369,5 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 |---|---|---|
 | Signing in from the brand's site | Each customer deployment | A shopper signed in on the store's site arriving already verified. Chosen per customer once their sign-in system is known: a token their server signs with a secret shared with SolveStar (HMAC), tokens from their identity provider checked against its published keys, or a hosted storefront platform's own mechanism. One-time codes work without it (DESIGN.md §14.2) |
 | Bedrock access | 4.4 | AWS account with Bedrock model access for the fallback platform |
-| GitHub repository | Before first push | Private repository, CI on GitHub Actions |
+| GitHub repository | Decided | Private repository `apsien/solvestar`, CI on GitHub Actions (4.3) |
 | Identity federation for model access | GitHub setup (CI evals), 4.4 (AWS) | Short-lived tokens from GitHub Actions or AWS IAM instead of static API keys; local development keeps a key in `.env` |

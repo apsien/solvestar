@@ -977,6 +977,8 @@ Profile variables (from day one): `multi_az`, `use_nat_gateway`, `fargate_spot`,
 ### 21.4 CI/CD (GitHub Actions)
 PR: checks + eval subset. Main: build multi-arch images → push to ECR → deploy to staging → smoke tests → manual promotion to production (customer-controlled in customer deployments).
 
+As built in 4.3 part B: every run checks (lint, types, tests, the alert rules, the web app), runs the eval subset when the API keys are secrets, and builds each image for x86, checks it, and scans it (Trivy: fails on a critical vulnerability with a fix, and on a secret in SolveStar's own files). On `main` the images are built for x86 and ARM and pushed to GitHub's container registry, tagged with the commit and `main`. ECR and the deploy steps come with AWS (4.4).
+
 ---
 
 ## 22. Repository Layout

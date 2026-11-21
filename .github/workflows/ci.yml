@@ -43,6 +43,8 @@ jobs:
       - run: uv run pytest
         env:
           POLICY_BASE_REF: origin/main
+      # The SLO and alert rules: Prometheus's checks and rule tests, in its container.
+      - run: make check-rules
 
   web:
     runs-on: ubuntu-latest
@@ -64,6 +66,89 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm test
+
+  # The images (infra/docker; DESIGN.md §18, §20, §21.4). Every run: built for x86 (this
+  # runner), checked (make check-images), and scanned with Trivy: vulnerabilities (fails on a
+  # critical one that has a fix, lists the high ones) and secrets in SolveStar's own files
+  # (installed packages and the base system are left out: third-party code ships test keys
+  # and look-alikes). On main also: built for x86 and ARM and pushed to GitHub's container
+  # registry, tagged with the commit (for rollback) and main.
+  images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [api, gateway, worker, eastwind, web]
+    env:
+      DOCKERFILE: ${{ matrix.image == 'web' && 'infra/docker/web.Dockerfile' || 'infra/docker/python.Dockerfile' }}
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - name: Build for x86
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ env.DOCKERFILE }}
+          target: ${{ matrix.image }}
+          build-args: VERSION=${{ steps.version.outputs.short }}
+          load: true
+          tags: solvestar-${{ matrix.image }}:local
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+      - run: python3 infra/docker/check_images.py ${{ matrix.image }}
+      - name: Vulnerabilities (high, listed)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: solvestar-${{ matrix.image }}:local
+          scanners: vuln
+          severity: HIGH
+          ignore-unfixed: true
+      - name: Vulnerabilities (critical, fails)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: solvestar-${{ matrix.image }}:local
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-setup-trivy: true
+      - name: Secrets in SolveStar's files (fails)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
+        with:
+          image-ref: solvestar-${{ matrix.image }}:local
+          scanners: secret
+          skip-dirs: /app/.venv,/app/apps/web/node_modules,/usr,/lib,/var,/etc,/opt
+          exit-code: "1"
+          skip-setup-trivy: true
+      - if: env.PUSH == 'true'
+        uses: docker/setup-qemu-action@v4
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build for x86 and ARM, and push
+        if: env.PUSH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ${{ env.DOCKERFILE }}
+          target: ${{ matrix.image }}
+          build-args: VERSION=${{ steps.version.outputs.short }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/solvestar-${{ matrix.image }}:${{ steps.version.outputs.short }}
+            ghcr.io/${{ github.repository_owner }}/solvestar-${{ matrix.image }}:main
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
   # The CI subset of the evals (make eval-ci), against the real models, capped at $0.75. Runs
   # only when the API keys are configured as repository secrets.

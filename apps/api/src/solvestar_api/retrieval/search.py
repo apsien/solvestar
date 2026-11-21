@@ -19,6 +19,7 @@ from solvestar_api.retrieval.ingest import EMBED_ROUTE, embedding_text
 from solvestar_db.models import ContentGap, KBChunk, KBDocument, KBVersion
 from solvestar_db.scope import require_tenant, sessions
 from solvestar_pii.personal import mask
+from solvestar_telemetry import TRACER
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,24 @@ class Retriever:
         conversation_id: uuid.UUID | None = None,
     ) -> SearchResult:
         """Up to `top_k` relevant chunks. An empty result means nothing relevant was found;
-        it is logged as a content gap unless `log_gap` is false (evals)."""
+        it is logged as a content gap unless `log_gap` is false (evals). In a
+        retrieval.search span (DESIGN.md §16.1)."""
+        with TRACER.start_as_current_span(
+            "retrieval.search", attributes={"tenant": tenant_id, "top_k": top_k}
+        ) as span:
+            result = await self._search(tenant_id, query, top_k, rerank, log_gap, conversation_id)
+            span.set_attributes({"hit_count": len(result.hits), "degraded": result.degraded})
+            return result
+
+    async def _search(
+        self,
+        tenant_id: str,
+        query: str,
+        top_k: int,
+        rerank: bool,
+        log_gap: bool,
+        conversation_id: uuid.UUID | None,
+    ) -> SearchResult:
         require_tenant(tenant_id)
         async with self._sessions() as session:
             version = await session.scalar(

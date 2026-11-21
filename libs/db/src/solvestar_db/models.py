@@ -205,6 +205,8 @@ class Email(Base):
     # Inbound: the kinds of prohibited data removed from it, for the reply's notice.
     removed: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
     attachments: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")  # file names
+    # Inbound: the trace it arrived in (W3C traceparent), which answering it continues.
+    trace_context: Mapped[dict[str, str] | None] = mapped_column(JSONB)
     received_at: Mapped[datetime] = _created_at()  # outbound: when it was written
     answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # inbound
     # Outbound: pending until sent, then sent; failed when sending gave up.

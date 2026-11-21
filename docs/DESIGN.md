@@ -819,11 +819,15 @@ OpenTelemetry across `web → api → gateway → adapters → Postgres/Redis �
 
 LLM calls are also sent to **Langfuse** (prompts, completions, scores; masked) and linked by trace id.
 
+As built in 4.1 part A (`libs/telemetry`): the spans above, plus each service's requests, SQLAlchemy queries (statements without parameters), Redis commands, and Temporal's workflows and activities (its tracing interceptor). The api's calls to the gateway and the store's API carry the W3C `traceparent`. `llm.call` is the gateway's, with the platform client's own spans under it (metadata only). An inbound email stores the trace it arrived in (`email_messages.trace_context`), and `email.answer` and `email.send` continue it, so one trace follows an email from the endpoint to the reply sent, although the workflow's activities belong to the trace that started the workflow. Span attributes are ids, names, counts, and outcomes, never message text or contact details. Each metering row gets its call's trace id. Locally, traces go over OTLP to the OpenTelemetry Collector and on to Tempo, shown in Grafana (`make up-observability`); the services export only while the collector is up.
+
 ### 16.2 Metrics (Prometheus)
 Request rate, errors, and latency per endpoint; TTFT and full-turn latency; LLM tokens, cost, cache hit rate, fallback rate, circuit state; tool error rate; policy outcomes; escalation rate by reason; resolution rate; email queue depth and age; workflow failures; verification success/failure.
 
 ### 16.3 Logs
 Structured JSON with trace and span ids, tenant id, and no raw PII; shipped to Loki (or CloudWatch).
+
+As built in 4.1 part A: JSON lines (time, level, service, logger, message, tenant id, trace and span ids, exception) when `SOLVESTAR_LOG_FORMAT=json`, including uvicorn's; the PII filter (§15) has already cleaned each record. Shipping to Loki is 4.2.
 
 ### 16.4 Dashboards
 Grafana dashboards as code: **Service health**, **LLM & cost**, **Agent quality** (escalations, resolutions, tool errors), **Workflows & email**, **SLOs** (error budget burn). Business dashboards live in the `web` app (§Project Plan 6.3).

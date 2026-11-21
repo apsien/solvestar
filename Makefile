@@ -1,6 +1,9 @@
 COMPOSE := docker compose -f infra/compose/docker-compose.yml
+# The services' telemetry (DESIGN.md §16): traces to the local collector and JSON logs, when
+# the collector is up (`make up-observability`); otherwise off.
+TELEMETRY = $(if $(shell nc -z localhost 4318 2>/dev/null && echo up),OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 SOLVESTAR_LOG_FORMAT=json)
 
-.PHONY: install up down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
+.PHONY: install up up-observability down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
 	approvals approve reject \
 	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live
 
@@ -14,8 +17,12 @@ web-install:
 up:
 	$(COMPOSE) up -d
 
+# Also the OpenTelemetry Collector, Tempo, and Grafana (http://localhost:3001).
+up-observability:
+	$(COMPOSE) --profile observability up -d
+
 down:
-	$(COMPOSE) down
+	$(COMPOSE) --profile observability down
 
 logs:
 	$(COMPOSE) logs -f
@@ -36,17 +43,17 @@ seed: migrate
 	uv run python -m eastwind_mock.seed
 
 run-api:
-	uv run uvicorn solvestar_api.main:app --reload --port 8000
+	$(TELEMETRY) uv run uvicorn solvestar_api.main:app --reload --port 8000
 
 run-gateway:
-	uv run uvicorn solvestar_gateway.main:app --reload --port 8001
+	$(TELEMETRY) uv run uvicorn solvestar_gateway.main:app --reload --port 8001
 
 run-eastwind:
-	uv run uvicorn eastwind_mock.main:app --reload --port 8002
+	$(TELEMETRY) uv run uvicorn eastwind_mock.main:app --reload --port 8002
 
 # The worker: workflows on Temporal (`make up`): approvals and conversations (DESIGN.md §11).
 run-worker:
-	uv run python -m solvestar_worker
+	$(TELEMETRY) uv run python -m solvestar_worker
 
 # Approvals waiting for a decision, and deciding one (also in the console, item 2.6):
 # make approve ID=<approval id> BY=<name> [NOTE="..."]; make reject ID=<id> BY=<name> NOTE="..."

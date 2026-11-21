@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from opentelemetry import trace
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -113,6 +114,7 @@ from solvestar_db.scope import require_tenant, sessions
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.errors import UpstreamError
 from solvestar_pii.prohibited import Kind, redact
+from solvestar_telemetry import TRACER
 
 logger = logging.getLogger(__name__)
 
@@ -254,6 +256,20 @@ class Agent:
         self._prompts: dict[tuple[str, str, int, str], Prompt] = {}
 
     async def handle_message(self, message: InboundMessage) -> AsyncIterator[AgentEvent]:
+        """The agent's turn on a customer's message, in a conversation.turn span (DESIGN.md
+        §16.1)."""
+        attributes = {"tenant": message.tenant_id, "channel": message.channel}
+        with TRACER.start_as_current_span("conversation.turn", attributes=attributes) as span:
+            async for event in self._turn(message):
+                match event:
+                    case Triaged(triage=triage):
+                        span.set_attribute("intent", triage.intent)
+                    case TurnDone(conversation_id=conversation_id, escalated=escalated):
+                        span.set_attribute("conversation_id", str(conversation_id))
+                        span.set_attribute("outcome", "escalated" if escalated else "answered")
+                yield event
+
+    async def _turn(self, message: InboundMessage) -> AsyncIterator[AgentEvent]:
         tenant_id = message.tenant_id
         redacted = redact(message.text)  # from here on, only the redacted text is used
         text = redacted.text
@@ -263,6 +279,7 @@ class Agent:
         conversation = await self._store.conversation(
             tenant_id, message.channel, message.conversation_ref
         )
+        trace.get_current_span().set_attribute("stage", conversation.stage)
         if not message.recorded:  # an email was recorded when it arrived (email/routes.py)
             await self._store.add_message(conversation, "customer", text)
         if redacted.kinds and not message.recorded:
@@ -340,122 +357,132 @@ class Agent:
         tool_calls = 0
         failed_tool_steps = 0
         escalation: EscalateInput | None = None
+        steps = 0  # model steps in this turn
 
         while True:
-            if (
-                await self._store.cost(conversation.id)
-                >= self._settings.agent_conversation_budget_usd
-            ):
-                async for event in self._escalate_by_code(
-                    conversation, "The conversation reached its AI cost budget.", answer
+            steps += 1
+            with TRACER.start_as_current_span("agent.step", attributes={"step": steps}) as span:
+                if (
+                    await self._store.cost(conversation.id)
+                    >= self._settings.agent_conversation_budget_usd
                 ):
-                    yield event
-                return
+                    async for event in self._escalate_by_code(
+                        conversation, "The conversation reached its AI cost budget.", answer
+                    ):
+                        yield event
+                    return
 
-            builder = MessageBuilder()
-            step = StepText()
-            call: dict[str, Any] | None = None
-            separate = bool(_join(answer))  # blank line between this step's text and earlier text
-            request = self._request(
-                prompt, conversation.tenant_id, await self._store.transcript(conversation.id)
-            )
-            try:
-                async for model_event in self._gateway.stream(
-                    RESOLUTION_ROUTE, tenant_id, request, conversation.id
-                ):
-                    if model_event["type"] == "gateway.done":
-                        call = model_event["call"]
-                        continue
-                    delta = step.add(builder.add(model_event) or "")
-                    if delta:
-                        if separate:
-                            delta, separate = "\n\n" + delta, False
-                        yield TextDelta(delta)
-            except GatewayCallError as exc:
-                logger.warning("Resolution call failed for %s: %s", conversation.id, exc)
-                why = (
-                    "The store's AI budget is used up for now."
-                    if exc.kind == "budget_exceeded"
-                    else "The AI service was unavailable."
+                builder = MessageBuilder()
+                step = StepText()
+                call: dict[str, Any] | None = None
+                separate = bool(
+                    _join(answer)
+                )  # blank line between this step's text and earlier text
+                request = self._request(
+                    prompt, conversation.tenant_id, await self._store.transcript(conversation.id)
                 )
-                async for event in self._escalate_by_code(
-                    conversation, why, [*answer, _text(builder)]
-                ):
-                    yield event
-                return
-            if call is not None:
-                await self._store.record_decision(conversation, "resolution", prompt.version, call)
+                try:
+                    async for model_event in self._gateway.stream(
+                        RESOLUTION_ROUTE, tenant_id, request, conversation.id
+                    ):
+                        if model_event["type"] == "gateway.done":
+                            call = model_event["call"]
+                            continue
+                        delta = step.add(builder.add(model_event) or "")
+                        if delta:
+                            if separate:
+                                delta, separate = "\n\n" + delta, False
+                            yield TextDelta(delta)
+                except GatewayCallError as exc:
+                    logger.warning("Resolution call failed for %s: %s", conversation.id, exc)
+                    why = (
+                        "The store's AI budget is used up for now."
+                        if exc.kind == "budget_exceeded"
+                        else "The AI service was unavailable."
+                    )
+                    async for event in self._escalate_by_code(
+                        conversation, why, [*answer, _text(builder)]
+                    ):
+                        yield event
+                    return
+                if call is not None:
+                    await self._store.record_decision(
+                        conversation, "resolution", prompt.version, call
+                    )
 
-            if builder.stop_reason not in ("end_turn", "tool_use"):
-                # Refusal, max_tokens, or anything unexpected: the reply can't be trusted
-                # to be complete, so it is not added to the transcript.
-                async for event in self._escalate_by_code(
-                    conversation,
-                    f"The AI stopped without finishing ({builder.stop_reason}).",
-                    [*answer, _text(builder)],
-                ):
-                    yield event
-                return
+                if builder.stop_reason not in ("end_turn", "tool_use"):
+                    # Refusal, max_tokens, or anything unexpected: the reply can't be trusted
+                    # to be complete, so it is not added to the transcript.
+                    async for event in self._escalate_by_code(
+                        conversation,
+                        f"The AI stopped without finishing ({builder.stop_reason}).",
+                        [*answer, _text(builder)],
+                    ):
+                        yield event
+                    return
 
-            await self._store.append_transcript(conversation, "assistant", builder.content)
-            tool_uses = [block for block in builder.content if block["type"] == "tool_use"]
-            rest, note = step.finish(
-                calls_tools=builder.stop_reason == "tool_use" and bool(tool_uses)
-            )
-            if rest:
-                if separate:
-                    rest, separate = "\n\n" + rest, False
-                yield TextDelta(rest)
-            if note:
-                logger.info("Kept a note out of the reply in %s: %r", conversation.id, note)
-            answer.append(without_note(_text(builder), note))
-            if builder.stop_reason == "end_turn" or not tool_uses:
-                break
+                await self._store.append_transcript(conversation, "assistant", builder.content)
+                tool_uses = [block for block in builder.content if block["type"] == "tool_use"]
+                span.set_attribute("tools", [block["name"] for block in tool_uses])
+                rest, note = step.finish(
+                    calls_tools=builder.stop_reason == "tool_use" and bool(tool_uses)
+                )
+                if rest:
+                    if separate:
+                        rest, separate = "\n\n" + rest, False
+                    yield TextDelta(rest)
+                if note:
+                    logger.info("Kept a note out of the reply in %s: %r", conversation.id, note)
+                answer.append(without_note(_text(builder), note))
+                if builder.stop_reason == "end_turn" or not tool_uses:
+                    break
 
-            tool_calls += len(tool_uses)
-            if tool_calls > self._settings.agent_max_tool_calls_per_turn:
-                # Every tool use needs a result, or the transcript is invalid.
+                tool_calls += len(tool_uses)
+                if tool_calls > self._settings.agent_max_tool_calls_per_turn:
+                    # Every tool use needs a result, or the transcript is invalid.
+                    await self._store.append_transcript(
+                        conversation,
+                        "user",
+                        [
+                            _tool_result(block["id"], "Not run: tool call limit reached.", True)
+                            for block in tool_uses
+                        ],
+                    )
+                    async for event in self._escalate_by_code(
+                        conversation, "The AI reached its tool call limit for one reply.", answer
+                    ):
+                        yield event
+                    return
+
+                for block in tool_uses:
+                    yield ToolCalled(block["name"], block["input"])
+                one_at_a_time = asyncio.Lock()
+                outcomes = await asyncio.gather(
+                    *(self._run_tool(conversation, block, one_at_a_time) for block in tool_uses)
+                )
+                for outcome in outcomes:
+                    yield ToolFinished(outcome.name, outcome.is_error, outcome.summary)
                 await self._store.append_transcript(
-                    conversation,
-                    "user",
-                    [
-                        _tool_result(block["id"], "Not run: tool call limit reached.", True)
-                        for block in tool_uses
-                    ],
+                    conversation, "user", [outcome.result for outcome in outcomes]
                 )
-                async for event in self._escalate_by_code(
-                    conversation, "The AI reached its tool call limit for one reply.", answer
-                ):
-                    yield event
-                return
 
-            for block in tool_uses:
-                yield ToolCalled(block["name"], block["input"])
-            one_at_a_time = asyncio.Lock()
-            outcomes = await asyncio.gather(
-                *(self._run_tool(conversation, block, one_at_a_time) for block in tool_uses)
-            )
-            for outcome in outcomes:
-                yield ToolFinished(outcome.name, outcome.is_error, outcome.summary)
-            await self._store.append_transcript(
-                conversation, "user", [outcome.result for outcome in outcomes]
-            )
+                requested = next((o.escalation for o in outcomes if o.escalation), None)
+                if requested and escalation is None:
+                    escalation = requested  # recorded, with its ticket, when the tool ran
+                    yield Escalated(requested.reason)
+                if escalation is not None:
+                    continue  # let the model tell the customer
 
-            requested = next((o.escalation for o in outcomes if o.escalation), None)
-            if requested and escalation is None:
-                escalation = requested  # recorded, with its ticket, when the tool ran
-                yield Escalated(requested.reason)
-            if escalation is not None:
-                continue  # let the model tell the customer
-
-            failed_tool_steps = failed_tool_steps + 1 if all(o.is_error for o in outcomes) else 0
-            reason = next((o.code_escalation for o in outcomes if o.code_escalation), None)
-            if reason is None and failed_tool_steps >= MAX_FAILED_TOOL_STEPS:
-                reason = "Repeated tool errors."
-            if reason:
-                async for event in self._escalate_by_code(conversation, reason, answer):
-                    yield event
-                return
+                failed_tool_steps = (
+                    failed_tool_steps + 1 if all(o.is_error for o in outcomes) else 0
+                )
+                reason = next((o.code_escalation for o in outcomes if o.code_escalation), None)
+                if reason is None and failed_tool_steps >= MAX_FAILED_TOOL_STEPS:
+                    reason = "Repeated tool errors."
+                if reason:
+                    async for event in self._escalate_by_code(conversation, reason, answer):
+                        yield event
+                    return
 
         articles = await self._store.help_center_urls(tenant_id)
         labels = await self._store.action_links(conversation.id)

@@ -9,9 +9,13 @@ dependencies = [
     "psycopg[binary]",
     "pydantic-settings",
     "pyyaml",
+    "solvestar-telemetry",
     "sqlalchemy",
     "uvicorn[standard]",
 ]
+
+[tool.uv.sources]
+solvestar-telemetry = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

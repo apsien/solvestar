@@ -13,6 +13,7 @@ dependencies = [
     "solvestar-gateway",
     "solvestar-pii",
     "solvestar-policy",
+    "solvestar-telemetry",
     "solvestar-worker",
 ]
 
@@ -33,6 +34,7 @@ solvestar-evals = { workspace = true }
 solvestar-gateway = { workspace = true }
 solvestar-pii = { workspace = true }
 solvestar-policy = { workspace = true }
+solvestar-telemetry = { workspace = true }
 solvestar-worker = { workspace = true }
 
 [dependency-groups]
@@ -64,6 +66,7 @@ known-first-party = [
     "solvestar_gateway",
     "solvestar_pii",
     "solvestar_policy",
+    "solvestar_telemetry",
     "solvestar_worker",
 ]
 
@@ -81,6 +84,7 @@ packages = [
     "solvestar_gateway",
     "solvestar_pii",
     "solvestar_policy",
+    "solvestar_telemetry",
     "solvestar_worker",
 ]
 

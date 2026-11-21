@@ -18,6 +18,7 @@ dependencies = [
     "solvestar-domain",
     "solvestar-pii",
     "solvestar-policy",
+    "solvestar-telemetry",
     "sqlalchemy[asyncio]",
     "temporalio",
     "uvicorn[standard]",
@@ -29,6 +30,7 @@ solvestar-db = { workspace = true }
 solvestar-domain = { workspace = true }
 solvestar-pii = { workspace = true }
 solvestar-policy = { workspace = true }
+solvestar-telemetry = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

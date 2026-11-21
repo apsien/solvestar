@@ -139,6 +139,7 @@ docs/             plan, design, ADRs
 | Command | Does |
 |---|---|
 | `make up` / `make down` | Start / stop local infrastructure |
+| `make up-observability` | Also start the OpenTelemetry Collector, Tempo, and Grafana (http://localhost:3001; Explore → Tempo for traces). While the collector is up, `make run-*` export traces and log JSON lines with trace ids |
 | `make logs` | Follow infrastructure logs |
 | `make migrate` | Apply SolveStar database migrations |
 | `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |

@@ -33,6 +33,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Protocol
 
+from opentelemetry import trace
+
 from solvestar_api.agent.orders import NOT_VERIFIED, ORDER_SYSTEM_DOWN, Systems, order_view
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.tools import (
@@ -50,6 +52,7 @@ from solvestar_domain.models import Address, Money, Order, Refund, Return
 from solvestar_domain.ports import OrderActions
 from solvestar_policy.facts import ProposedAction, compute_facts
 from solvestar_policy.rules import PolicyDecision, evaluate
+from solvestar_telemetry import TRACER
 
 logger = logging.getLogger(__name__)
 
@@ -130,10 +133,20 @@ class ActionExecutor:
         self._approvals = approvals
 
     async def run(self, conversation: Conversation, tool: str, args: ActionInput) -> ActionOutcome:
+        """In an action.execute span (DESIGN.md §16.1)."""
+        mode = self._tenants[conversation.tenant_id].actions.mode
+        attributes = {"tool": tool, "mode": mode}
+        with TRACER.start_as_current_span("action.execute", attributes=attributes) as span:
+            outcome = await self._run(conversation, tool, args)
+            span.set_attribute("status", outcome.summary)
+            return outcome
+
+    async def _run(self, conversation: Conversation, tool: str, args: ActionInput) -> ActionOutcome:
         request = _request(tool, args)
         key = action_key(conversation.id, tool, request.args)
         previous = await self._store.action(key)
         if previous is not None and previous.status == "succeeded" and previous.result:
+            trace.get_current_span().set_attribute("idempotent_hit", True)
             return _done(request, previous.result, datetime.now(UTC))
         status = (await self._store.get(conversation.id)).status
         if status == "escalated":
@@ -173,7 +186,10 @@ class ActionExecutor:
             )
         except ValueError as exc:  # items not in the order
             return ActionOutcome(f"Invalid input: {exc}.", True, "invalid input")
-        decision = evaluate(await self._policies.current(tenant.id), tool, facts)
+        policy = await self._policies.current(tenant.id)
+        with TRACER.start_as_current_span("policy.evaluate", attributes={"tool": tool}) as span:
+            decision = evaluate(policy, tool, facts)
+            span.set_attributes({"outcome": decision.outcome, "rule_ids": decision.rule_ids})
         mode = tenant.actions.mode
 
         async def record(status: str, **fields: Any) -> None:

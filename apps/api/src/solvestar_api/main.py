@@ -10,6 +10,7 @@ import redis.asyncio as redis
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import solvestar_telemetry as telemetry
 from solvestar_api.agent.agent import Agent
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.chat.guard import ChatGuard
@@ -25,7 +26,7 @@ from solvestar_api.services import build_services
 from solvestar_api.settings import Settings
 from solvestar_api.webhooks import WebhookService
 from solvestar_api.webhooks import router as webhooks_router
-from solvestar_db.scope import sessions
+from solvestar_db.scope import current_tenant, sessions
 from solvestar_pii import logs
 
 
@@ -112,6 +113,7 @@ def create_app(
         allow_methods=["GET", "POST"],
         allow_headers=["Content-Type", WIDGET_KEY_HEADER],
     )
+    telemetry.instrument_app(app)
     app.include_router(chat_router)
     app.include_router(console_router)
     app.include_router(webhooks_router)
@@ -124,4 +126,5 @@ def create_app(
     return app
 
 
+telemetry.setup("solvestar-api", current_tenant)
 app = create_app()

@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy.ext.asyncio import create_async_engine
 
+import solvestar_telemetry as telemetry
 from solvestar_gateway.config import load_config, load_tenants
 from solvestar_gateway.embeddings import (
     CachedEmbedder,
@@ -130,9 +131,14 @@ def create_app(
         config = load_config(settings.routes_file, settings.pricing_file)
         tenants = load_tenants(settings.tenants_dir, config)
         engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+        telemetry.instrument_engine(engine)
         anthropic_key = settings.anthropic_api_key
         anthropic_client = anthropic.AsyncAnthropic(
-            api_key=anthropic_key.get_secret_value() if anthropic_key else None, max_retries=0
+            api_key=anthropic_key.get_secret_value() if anthropic_key else None,
+            max_retries=0,
+            # Its own spans, metadata only: an option, even empty, means no environment variable
+            # can make them record prompts and completions unmasked.
+            open_telemetry={},
         )
         voyage_key = settings.voyage_api_key
         voyage_client = httpx2.AsyncClient(
@@ -162,6 +168,7 @@ def create_app(
             await engine.dispose()
 
     app = FastAPI(title="SolveStar LLM Gateway", lifespan=lifespan)
+    telemetry.instrument_app(app)
 
     @app.middleware("http")
     async def authenticate(
@@ -289,4 +296,5 @@ def _error_response(error: GatewayError) -> JSONResponse:
     )
 
 
+telemetry.setup("solvestar-gateway")
 app = create_app()

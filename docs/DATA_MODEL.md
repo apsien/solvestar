@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1), `0013_email_replies` and `0014_email_authentication` (item 3.2). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1), `0013_email_replies` and `0014_email_authentication` (item 3.2), `0015_email_trace_context` (item 4.1). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -114,6 +114,7 @@ erDiagram
         bool authenticated "nullable, inbound"
         jsonb removed
         jsonb attachments "file names"
+        jsonb trace_context "nullable, inbound"
         timestamptz received_at
         timestamptz answered_at "nullable, inbound"
         string status "nullable, outbound"
@@ -341,6 +342,7 @@ An email in a conversation's thread (item 3.1, DESIGN.md §4.3): the customer's 
 | `authenticated` | boolean, nullable | Inbound: the sender passed SPF and DKIM, as the delivery reported (item 3.2 part B); order verification by email needs it. Null for emails stored before |
 | `removed` | jsonb | Inbound: the kinds of prohibited data removed from it, for the reply's notice |
 | `attachments` | jsonb | File names; the attachments themselves aren't stored |
+| `trace_context` | jsonb, nullable | Inbound: the trace it arrived in (W3C `traceparent`), which answering and sending its reply continue (item 4.1) |
 | `received_at` | timestamptz | When it arrived, or a reply was written |
 | `answered_at` | timestamptz, nullable | Inbound: when its reply was written (or when it was answered without one, as when a person has the conversation). Emails stored before item 3.2 were marked answered by the migration |
 | `status` | text, nullable | Outbound: `pending` until sent, then `sent`; `failed` when sending gave up after a day |

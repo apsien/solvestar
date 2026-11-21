@@ -32,6 +32,7 @@ from typing import Annotated, Any, Protocol
 from fastapi import APIRouter, Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import solvestar_telemetry as telemetry
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.email.parsing import parse
 from solvestar_api.tenants.config import TenantConfig
@@ -111,6 +112,7 @@ async def inbound(
                 "authenticated": spf.lower() == "pass" and dkim.lower() == "pass",
                 "removed": sorted(redacted.kinds),
                 "attachments": email.attachments,
+                "trace_context": telemetry.carrier() or None,
             },
             redacted.text,
             sorted(redacted.kinds),

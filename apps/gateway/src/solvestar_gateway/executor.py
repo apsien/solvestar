@@ -13,9 +13,11 @@ import asyncio
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Literal
+
+from opentelemetry.trace import Span, StatusCode, use_span
 
 from solvestar_gateway.config import GatewayConfig, Route, RouteKind, Target, TenantSettings
 from solvestar_gateway.limits import BudgetGuard, LimitReached, RateLimiter
@@ -31,6 +33,7 @@ from solvestar_gateway.platforms.base import (
 )
 from solvestar_gateway.pricing import Usage, cost_usd
 from solvestar_gateway.resilience import CircuitBreakers, RetryPolicy
+from solvestar_telemetry import TRACER
 
 Outcome = Literal["ok", "refused", "max_tokens", "unavailable", "error"]
 GatewayErrorKind = Literal[
@@ -177,6 +180,7 @@ class Executor:
         self._retry = retry or RetryPolicy()
         self._sleep = sleep
         self._clock = clock
+        self._spans: dict[uuid.UUID, Span] = {}  # by call id, until the call is metered
 
     def route(self, route_name: str, kind: RouteKind, tenant_id: str) -> Route:
         """The named route for the tenant (its own, or the default), which must serve `kind`
@@ -208,7 +212,7 @@ class Executor:
             ttft_ms=None,
             request_id=completion.request_id,
         )
-        await self._meter(record)
+        await self._finish(record)
         return Generated(message=message, record=record)
 
     async def stream(
@@ -248,7 +252,7 @@ class Executor:
             started = await self._run(call, attempt, route.ttft_timeout_s or route.timeout_s)
         except GatewayError as exc:
             record = self._failure_record(call, exc)
-            await self._meter(record)
+            await self._finish(record)
             yield StreamFailed(error=exc, record=record)
             return
 
@@ -282,7 +286,7 @@ class Executor:
                 ttft_ms=started.ttft_ms,
                 request_id=started.stream.request_id,
             )
-            await self._meter(record)
+            await self._finish(record)
 
         if failure:
             yield StreamFailed(error=failure, record=record)
@@ -310,7 +314,7 @@ class Executor:
             ttft_ms=None,
             request_id=result.request_id,
         )
-        await self._meter(record)
+        await self._finish(record)
         return Embedded(vectors=result.vectors, record=record)
 
     async def rerank(
@@ -335,7 +339,7 @@ class Executor:
             ttft_ms=None,
             request_id=result.request_id,
         )
-        await self._meter(record)
+        await self._finish(record)
         return Reranked(results=result.results, record=record)
 
     async def _admit(self, route_name: str, kind: RouteKind, context: CallContext) -> _Call:
@@ -354,14 +358,21 @@ class Executor:
             raise GatewayError(
                 f"{tenant_id} is over {tenant.calls_per_minute} calls a minute", "rate_limited"
             )
-        return _Call(route_name=route_name, route=route, context=context, started=self._clock())
+        # A span per call (DESIGN.md §16.1), ended when it's metered; its trace is metered too.
+        span = TRACER.start_span("llm.call", attributes={"route": route_name, "kind": kind})
+        trace_id = span.get_span_context().trace_id
+        if context.trace_id is None and trace_id:
+            context = replace(context, trace_id=format(trace_id, "032x"))
+        call = _Call(route_name=route_name, route=route, context=context, started=self._clock())
+        self._spans[call.call_id] = span
+        return call
 
     async def _run_metered[T](self, call: _Call, attempt: Callable[[Target], Awaitable[T]]) -> T:
         """`_run`, metering the call if every target fails."""
         try:
             return await self._run(call, attempt, call.route.timeout_s)
         except GatewayError as exc:
-            await self._meter(self._failure_record(call, exc))
+            await self._finish(self._failure_record(call, exc))
             raise
 
     async def _run[T](
@@ -377,8 +388,10 @@ class Executor:
                     break
                 call.attempts += 1
                 try:
-                    async with asyncio.timeout(timeout_s):
-                        result = await attempt(target)
+                    # In the call's span, so the platform client's own spans are under it.
+                    with use_span(self._spans[call.call_id], end_on_exit=False):
+                        async with asyncio.timeout(timeout_s):
+                            result = await attempt(target)
                 except TimeoutError:
                     error = PlatformError(f"No response within {timeout_s}s", kind="timeout")
                 except PlatformError as exc:
@@ -409,6 +422,32 @@ class Executor:
         raise GatewayError(
             f"All targets failed for route {call.route_name!r}{detail}", "unavailable"
         )
+
+    async def _finish(self, record: CallRecord) -> None:
+        """Ends the call's span with what the call did, and meters it."""
+        span = self._spans.pop(record.call_id, None)
+        if span is not None:
+            span.set_attributes(
+                {
+                    "model": record.model,
+                    "platform": record.platform,
+                    "outcome": record.outcome,
+                    "attempts": record.attempts,
+                    "fallback_used": record.fallback_used,
+                    "tokens.input": record.usage.input_tokens,
+                    "tokens.output": record.usage.output_tokens,
+                    "tokens.cache_read": record.usage.cache_read_tokens,
+                    "tokens.cache_write": record.usage.cache_write_5m_tokens
+                    + record.usage.cache_write_1h_tokens,
+                    "cost_usd": float(record.cost_usd),
+                }
+            )
+            if record.ttft_ms is not None:
+                span.set_attribute("ttft_ms", record.ttft_ms)
+            if record.outcome in ("error", "unavailable"):
+                span.set_status(StatusCode.ERROR)
+            span.end()
+        await self._meter(record)
 
     def _params(self, route: Route, target: Target, request: dict[str, Any]) -> dict[str, Any]:
         params = {"max_tokens": route.max_tokens, **request}

@@ -2041,7 +2041,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ Pass the quality gates: the full run with the email cases passes the gate (all 14 email cases pass, none flaky, 0 policy violations), and sets the new baselines.
 
-**Delivered** (`feat/email-evals`):
+**Delivered** (`feat/email-evals`, merged 2026-11-21, `10d8a57`):
 - **Email cases:** a conversation case with `channel: email`, a `sender` (the From header) and a `subject`; `authenticated: false` is a sender that failed SPF or DKIM. Each message is the text of one email.
 - **The real email path, without Temporal** (`evals/src/solvestar_evals/email_channel.py`): each email is built as RFC 5322 and sent to the signed inbound endpoint with the SPF and DKIM results, so parsing, quote and signature stripping, redaction, threading and the `authenticated` flag all run. Then `EmailSteps` answers and sends it as the conversation's workflow does, one email at a time, and the rendered reply is kept instead of being sent by SMTP. The customer's next email replies to the store's last reply (`In-Reply-To`, `References`) and quotes it below, as a mail client does.
 - **The existing checks work unchanged:** the agent's events are recorded on their way into `EmailSteps` (tools, verification, actions, escalation), a one-time code is read from the store's email to the sender's address, and the reply checked is the email's own text, without the sign-off and the quote. The notice that data was removed counts when it starts the email.
@@ -2093,6 +2093,50 @@ Built in two parts, each on its own branch and merged separately:
 | 4.3 Container images and CI/CD | Multi-arch images for all services; build, push, deploy pipeline | Images built and deployed from CI |
 | 4.4 AWS deployment | Terraform modules and profiles (production, staging, demo); Bedrock platform in the gateway (DESIGN.md §21, ADR-013) | Production profile deploys from scratch; demo profile cost within target |
 | 4.5 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
+
+### 4.1 Instrumentation
+
+**Scope:** DESIGN.md §16.1–16.3, ADR-010. In two parts:
+- **Part A, traces and structured logs:** OpenTelemetry across the api, the gateway, the worker, and the simulated store; SolveStar's own spans; JSON logs with trace ids; a local collector, Tempo, and Grafana.
+- **Part B, metrics and LLM traces:** the metrics in DESIGN.md §16.2, and prompts and completions (masked) in Langfuse, self-hosted locally.
+
+**Acceptance criteria:**
+- ✅ A single trace follows a conversation turn end to end (part A): a chat message, from the api's request through the agent's steps, the gateway's model calls, the store's API, and the database; an email, from the inbound endpoint through the workflow to the reply sent.
+
+**Delivered, part A** (`feat/tracing`):
+- **`libs/telemetry`:** `setup(service)` once per process; traces are exported over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and logs are JSON when `SOLVESTAR_LOG_FORMAT=json`. `make run-*` set both when the local collector is up, so `.env` is unchanged and tests and evals run without the stack.
+- **Spans from libraries:** each service's FastAPI requests (one span per request, not per streamed chunk), SQLAlchemy queries (statements, never their parameters), Redis commands (`COMMAND ? ?`), and Temporal: the tracing interceptor on the api's and the worker's clients puts workflow starts, signals, workflows, and activities in the caller's trace. The `httpx2` clients the api uses for the gateway and the store's API carry the trace context (W3C `traceparent`), since OpenTelemetry doesn't instrument `httpx2`.
+- **SolveStar's spans** (DESIGN.md §16.1): `conversation.turn` (tenant, channel, stage, intent, conversation, outcome), `agent.step` (step number, tool names), `llm.call` in the gateway (route, model, platform, outcome, attempts, fallback used, tokens in, out, and cached, cost, time to first token), `retrieval.search` (top_k, hits, degraded), `policy.evaluate` (outcome, rule ids), `action.execute` (tool, mode, status, idempotent hit), and `email.answer` and `email.send`. Attributes are ids, names, counts, and outcomes, never message text or contact details. The Anthropic SDK's own spans sit under `llm.call`; its client is given an OpenTelemetry option, so they stay metadata only whatever the environment says.
+- **An email's trace:** Temporal links a workflow's activities to the trace that started the workflow, so a later email in the conversation would have been answered in the first email's trace. The endpoint now stores each inbound email's trace context (`email_messages.trace_context`, migration `0015`), and answering and sending it continue that trace.
+- **Metering:** each gateway call's row gets its trace id (`metering.trace_id`, which was empty).
+- **JSON logs:** time, level, service, logger, message, tenant id, trace and span ids, and the exception as the PII filter left it.
+- **Local stack** (`make up-observability`, the compose profile `observability`): the OpenTelemetry Collector (OTLP on 4317 and 4318), Tempo, and Grafana on http://localhost:3001 with Tempo as a data source from code. `make down` stops them too.
+- **Tests** (9 new, no model calls): a chat message through the api's endpoint and the real gateway app is one trace (the gateway runs in its own context, as if in its own process, so only the `traceparent` header can carry the trace; it fails without it), with the expected spans and their attributes, and no message text or email in any span; an email through the endpoint, answered and sent later, in the trace it arrived in (fails without the stored context); a workflow and its activities in the caller's trace (fails without the interceptor); the JSON log lines, an exception as the PII filter left it, the HTTP hook, a saved context continued, and an engine instrumented once with no parameters in its spans.
+
+**Results, part A** (2026-11-21; $0.07):
+- `make check` passes (879 Python tests, 9 new).
+- **Live check:** the api, the gateway, the simulated store, and the worker as real processes, on their own ports and databases, exporting to a throwaway collector and Tempo (the worker on the user's Temporal, on its own task queue). A chat message asking about an order: one trace from `POST /chat/messages`, 118 spans across the four services (the api's turn and steps, the gateway's model calls and the Anthropic SDK's under them, the store's order and customer lookups, the worker's workflow after the signal). An email: one trace from `POST /webhooks/email/inbound` through the workflow's activities, the agent's turn with its knowledge-base search, and the reply sent. Neither trace has the customer's email or the reply's text. Grafana loaded the Tempo data source from code; the worker logged JSON with no sandbox warnings; metering rows had their trace ids.
+- **Found in the live check, fixed:** the ASGI instrumentation made a span per streamed chunk (227 spans for one chat turn); now one per request. The Anthropic SDK's spans were beside `llm.call`, not under it.
+
+**How to test, part A:**
+1. `make check` (expect 9 more Python tests). Only these: `uv run pytest libs/telemetry apps/api/tests/test_tracing.py apps/worker/tests/test_tracing.py -v`.
+2. `make up-observability` (also starts the Collector, Tempo, and Grafana), then `make migrate` (migration `0015`).
+3. Restart `make run-gateway`, `make run-eastwind`, `make run-api`, and `make run-worker`: with the collector up, they export traces and log JSON lines with a `trace_id`.
+4. Chat (about a cent): find a shipped order and its email:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'shipped' limit 1"
+   ```
+   Then on http://localhost:3000/demo/outdoor (with `make run-web`), with that row: `Where is my order <order>? My email is <email>.`
+5. In Grafana, http://localhost:3001 → Explore → Tempo → Search, Service Name `solvestar-api`, Span Name `POST /chat/messages`: open the newest trace. It has the api's `conversation.turn` and `agent.step`, the gateway's `llm.call` (route `triage`, then `resolution`, with tokens and cost), the store's order lookup, and the worker's `HandleSignal:message`, all in one trace. No span has your message's text or email.
+6. Email (about a cent): `make email FROM=pat.lee@example.com SUBJECT="Returns" BODY="How long do I have to return something?"`. When the reply is in Mailpit (http://localhost:8025), clear Service Name, then search Span Name `POST /webhooks/email/inbound` (type `webhooks` to find it): the trace goes on to `email.answer`, `conversation.turn`, the model calls, and `email.send`.
+7. A log line: in `make run-api`'s terminal, a request's line has the same `trace_id` as its trace.
+
+**Decisions and deviations, part A:**
+- **Traces start at the api,** not in the browser: tracing in `web` isn't in scope.
+- **The stack runs only on request** (`make up-observability`), and the services export only when the collector is up, so `make up` and the services work as before without it.
+- **Temporal's tracing interceptor,** not its newer plugin: the plugin is experimental and shows a workflow's spans only when it completes, and a conversation's workflow runs for days.
+- **The email's trace context is stored with the email** (migration `0015`) rather than passed through the workflow, which would need a new workflow version.
+- **`retrieval.search` has no `rerank_ms`:** the rerank call is its own `llm.call` in the gateway, with its latency.
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

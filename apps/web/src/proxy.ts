@@ -8,6 +8,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { getWidget } from "@/lib/chat";
 import { needsRefresh, refreshed } from "@/lib/console/oidc";
+import { publicOrigin } from "@/lib/console/origin";
 import {
   COOKIE_OPTIONS,
   SESSION_COOKIE,
@@ -25,7 +26,7 @@ export async function proxy(request: NextRequest) {
 }
 
 async function consolePage(request: NextRequest) {
-  const login = new URL("/auth/login", request.nextUrl.origin);
+  const login = new URL("/auth/login", publicOrigin(request));
   login.searchParams.set("returnTo", request.nextUrl.pathname + request.nextUrl.search);
   let session = unseal<Session>(request.cookies.get(SESSION_COOKIE)?.value);
   if (session && needsRefresh(session)) {

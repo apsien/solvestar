@@ -139,6 +139,9 @@ docs/             plan, design, ADRs
 | Command | Does |
 |---|---|
 | `make up` / `make down` | Start / stop local infrastructure |
+| `make images` / `make check-images` | Build SolveStar's container images (api, gateway, worker, simulated store, web) / check them: non-root, health checks, no secrets |
+| `make up-app` | Run the five services from their images in place of `make run-*` (stop those first; needs `make up`) |
+| `make images-multiarch` | Build every image for x86 and ARM (several minutes) |
 | `make up-observability` | Also start the OpenTelemetry Collector, Tempo, Loki, Prometheus (http://localhost:9090), Alertmanager (http://localhost:9093; alerts are emailed to Mailpit), Grafana (http://localhost:3001; dashboards in the folder SolveStar, Explore for traces and logs), and Langfuse (http://localhost:3002, sign in as `admin@solvestar.local` / `solvestar-local`; the model calls, masked). It restarts those that read config files from `infra/compose/`, so a changed file takes effect. While the collector is up, `make run-*` export traces, metrics, and logs, and log JSON lines with trace ids. Runbooks for the alerts: `docs/runbooks/` |
 | `make logs` | Follow infrastructure logs |
 | `make migrate` | Apply SolveStar database migrations |

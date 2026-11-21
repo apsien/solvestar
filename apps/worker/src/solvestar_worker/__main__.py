@@ -8,6 +8,7 @@ uv run python -m solvestar_worker
 import asyncio
 import logging
 import os
+import signal
 from datetime import timedelta
 
 from temporalio.client import Client
@@ -36,6 +37,15 @@ from solvestar_worker.workflows import (
     ConversationWorkflow,
     KbIngestionWorkflow,
 )
+
+
+def stop_on_signals() -> asyncio.Event:
+    """Set on SIGTERM (a container being stopped) or SIGINT (Ctrl-C)."""
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(signum, stop.set)
+    return stop
 
 
 def _runtime() -> Runtime | None:
@@ -104,9 +114,15 @@ async def main() -> None:
                 *email.all(),
                 *ingestion.all(),
             ],
+            # Stopped (SIGTERM, as when a container is stopped): running activities get this
+            # long to finish before they're cancelled; Temporal retries them elsewhere.
+            graceful_shutdown_timeout=timedelta(seconds=20),
         )
+        stop = stop_on_signals()
         logging.info("Worker running on task queue %s", settings.temporal_task_queue)
-        await worker.run()
+        async with worker:  # on leaving: stops polling, lets running activities finish
+            await stop.wait()
+        logging.info("Worker stopped")
 
 
 if __name__ == "__main__":

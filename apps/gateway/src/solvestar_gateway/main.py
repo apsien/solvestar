@@ -187,7 +187,7 @@ def create_app(
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "version": telemetry.VERSION}
 
     @app.post("/v1/generate", response_model=None)
     async def generate(body: GenerateRequest, request: Request) -> dict[str, Any] | JSONResponse:

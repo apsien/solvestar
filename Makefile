@@ -3,7 +3,7 @@ COMPOSE := docker compose -f infra/compose/docker-compose.yml
 # the collector is up (`make up-observability`); otherwise off.
 TELEMETRY = $(if $(shell nc -z localhost 4318 2>/dev/null && echo up),OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 SOLVESTAR_LOG_FORMAT=json)
 
-.PHONY: install up up-observability down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
+.PHONY: install up up-observability up-app images images-multiarch check-images down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
 	check-rules approvals approve reject \
 	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live
 
@@ -26,8 +26,40 @@ up-observability:
 	$(COMPOSE) --profile observability up -d
 	$(COMPOSE) restart otel-collector tempo loki prometheus alertmanager grafana
 
+# SolveStar's images (infra/docker; ADR-013), tagged :local and with the commit, for this
+# machine's architecture; images-multiarch builds them for linux/amd64 and linux/arm64 too.
+VERSION := $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+PYTHON_IMAGES := api gateway worker eastwind
+images:
+	for target in $(PYTHON_IMAGES); do \
+		docker build -f infra/docker/python.Dockerfile --target $$target --build-arg VERSION=$(VERSION) \
+			-t solvestar-$$target:local -t solvestar-$$target:$(VERSION) . || exit 1; \
+	done
+	docker build -f infra/docker/web.Dockerfile --build-arg VERSION=$(VERSION) \
+		-t solvestar-web:local -t solvestar-web:$(VERSION) .
+
+images-multiarch:
+	for target in $(PYTHON_IMAGES); do \
+		docker buildx build --platform linux/amd64,linux/arm64 --output type=cacheonly \
+			-f infra/docker/python.Dockerfile \
+			--target $$target --build-arg VERSION=$(VERSION) . || exit 1; \
+	done
+	docker buildx build --platform linux/amd64,linux/arm64 --output type=cacheonly \
+		-f infra/docker/web.Dockerfile \
+		--build-arg VERSION=$(VERSION) .
+
+# Each image runs as a non-root user, has its health check and version, holds no .env or
+# secrets, and starts its code (needs `make images`).
+check-images:
+	uv run python infra/docker/check_images.py $(PYTHON_IMAGES) web
+
+# The whole stack from the images (needs `make up`; stop `make run-*` first): the
+# migrations, then the api, gateway, simulated store, worker, and web app, on the usual ports.
+up-app: images
+	$(TELEMETRY) $(COMPOSE) --profile app up -d
+
 down:
-	$(COMPOSE) --profile observability down
+	$(COMPOSE) --profile observability --profile app down
 
 logs:
 	$(COMPOSE) logs -f

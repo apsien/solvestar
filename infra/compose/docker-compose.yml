@@ -265,6 +265,66 @@ services:
       timeout: 5s
       retries: 10
 
+  # SolveStar's services from their images (make up-app; DESIGN.md §21.1, ADR-013), in place
+  # of `make run-*`: the migrations first, then the services. They use the host's network,
+  # as `make run-*` do, so localhost means the same to them as to the browser (Keycloak's
+  # issuer, the api's address); stop `make run-*` first. Settings come from .env (and
+  # apps/web/.env.local for the console), never from the images; telemetry goes to the
+  # collector when `make up-observability` is up.
+  migrate:
+    <<: &app
+      profiles: [app]
+      network_mode: host
+      env_file:
+        - path: ../../.env
+          required: false
+      environment:
+        OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+        SOLVESTAR_LOG_FORMAT: ${SOLVESTAR_LOG_FORMAT:-}
+    image: solvestar-api:local
+    command: ["alembic", "-c", "apps/api/alembic.ini", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    image: solvestar-api:local
+    depends_on: &migrated
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  gateway:
+    <<: *app
+    image: solvestar-gateway:local
+    depends_on: *migrated
+
+  eastwind:
+    <<: *app
+    image: solvestar-eastwind:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    image: solvestar-worker:local
+    depends_on:
+      <<: *migrated
+      temporal:
+        condition: service_started
+
+  web:
+    <<: *app
+    image: solvestar-web:local
+    env_file:
+      - path: ../../apps/web/.env.local
+        required: false
+    environment:
+      CONSOLE_COOKIE_SECURE: "false"  # plain HTTP locally
+
 volumes:
   postgres-data:
   langfuse-postgres-data:

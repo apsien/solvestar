@@ -20,7 +20,9 @@ export type Login = { state: string; verifier: string; returnTo: string };
 export const COOKIE_OPTIONS = {
   httpOnly: true,
   sameSite: "lax",
-  secure: process.env.NODE_ENV === "production",
+  // Only over HTTPS in production; CONSOLE_COOKIE_SECURE=false for the local image stack
+  // (make up-app), which is production code over plain HTTP.
+  secure: process.env.NODE_ENV === "production" && process.env.CONSOLE_COOKIE_SECURE !== "false",
   path: "/",
 } as const;
 

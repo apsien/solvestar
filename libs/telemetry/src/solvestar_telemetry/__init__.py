@@ -18,6 +18,7 @@
 Without setup, every span and metric is a no-op.
 """
 
+import importlib.util
 import json
 import logging
 import os
@@ -25,7 +26,7 @@ import traceback
 import weakref
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx2
 from fastapi import FastAPI
@@ -37,7 +38,6 @@ from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.instrumentation.redis import RedisInstrumentor
 from opentelemetry.instrumentation.sqlalchemy.engine import EngineTracer
 from opentelemetry.sdk._logs import LoggerProvider
 from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
@@ -47,9 +47,13 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from sqlalchemy import Engine
-from sqlalchemy.ext.asyncio import AsyncEngine
+
+if TYPE_CHECKING:  # not at run time: it needs greenlet, which the simulated store doesn't have
+    from sqlalchemy.ext.asyncio import AsyncEngine
 
 ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
+# The release: the git commit an image was built from (infra/docker), "dev" otherwise.
+VERSION = os.environ.get("SOLVESTAR_VERSION", "dev")
 LOG_FORMAT = "SOLVESTAR_LOG_FORMAT"
 TRACER = trace.get_tracer("solvestar")
 METER = metrics.get_meter("solvestar")
@@ -63,7 +67,7 @@ _OWN_LOGGERS = ("uvicorn", "uvicorn.access")
 def setup(service: str, tenant: Callable[[], str | None] = lambda: None) -> None:
     """`tenant` gives the tenant the current code works for, for the logs."""
     if os.environ.get(ENDPOINT) and not isinstance(trace.get_tracer_provider(), TracerProvider):
-        resource = Resource.create({"service.name": service})
+        resource = Resource.create({"service.name": service, "service.version": VERSION})
         provider = TracerProvider(resource=resource)
         provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
         trace.set_tracer_provider(provider)
@@ -75,9 +79,12 @@ def setup(service: str, tenant: Callable[[], str | None] = lambda: None) -> None
         exported = CleanLogHandler(tenant, logger_provider, logging.INFO)
         for name in ("", *_OWN_LOGGERS):
             logging.getLogger(name).addHandler(exported)
-    instrumentor = RedisInstrumentor()
-    if not instrumentor.is_instrumented_by_opentelemetry:
-        instrumentor.instrument()
+    if importlib.util.find_spec("redis"):  # not every service has Redis (the simulated store)
+        from opentelemetry.instrumentation.redis import RedisInstrumentor
+
+        instrumentor = RedisInstrumentor()
+        if not instrumentor.is_instrumented_by_opentelemetry:
+            instrumentor.instrument()
     if os.environ.get(LOG_FORMAT) == "json":
         formatter = JsonFormatter(service, tenant)
         for name in ("", *_OWN_HANDLERS):
@@ -92,9 +99,9 @@ def instrument_app(app: FastAPI) -> None:
     )
 
 
-def instrument_engine(engine: Engine | AsyncEngine) -> None:
+def instrument_engine(engine: "Engine | AsyncEngine") -> None:
     connections = METER.create_up_down_counter("db.client.connections.usage", unit="connections")
-    sync = engine.sync_engine if isinstance(engine, AsyncEngine) else engine
+    sync = engine if isinstance(engine, Engine) else engine.sync_engine
     sync.hide_parameters = True  # or a failed query's error, in its span and logs, has them
     if sync not in _instrumented:  # once, or each query would have a span per call
         _instrumented.add(sync)

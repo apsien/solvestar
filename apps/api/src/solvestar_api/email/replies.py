@@ -68,11 +68,16 @@ class EmailSteps:
         conversation = await self._store.get(email.conversation_id)
         kinds = frozenset(cast(list[Kind], email.removed))
         notice = removed_notice(kinds) if kinds else None
+        # The model sees who wrote: it verifies with that address (DESIGN.md §14.2).
+        sender = email.sender
+        named = (
+            f"{sender['name']} <{sender['address']}>" if sender.get("name") else sender["address"]
+        )
         message = InboundMessage(
             tenant_id=conversation.tenant_id,
             channel="email",
             conversation_ref=conversation.external_ref,
-            text=email.body or "",
+            text=f"From: {named}\n\n{email.body or ''}",
             recorded=True,
         )
         events = [event async for event in self._handle_message(message)]

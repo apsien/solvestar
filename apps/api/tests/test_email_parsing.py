@@ -1,11 +1,13 @@
 """Parsing inbound email (DESIGN.md §4.3): ids for deduplication and threading, who sent it
 to which store, and only the new text the customer wrote."""
 
+import argparse
 from email.message import EmailMessage
 
 import pytest
 
 from solvestar_api.email.parsing import new_text, parse
+from solvestar_api.email.send import build
 
 
 def _email(body: str = "Where is my order EO-101734?", **headers: str) -> EmailMessage:
@@ -110,3 +112,19 @@ def test_an_email_without_a_sender_is_refused() -> None:
 
     with pytest.raises(ValueError, match="no sender"):
         parse(email.as_bytes())
+
+
+@pytest.mark.parametrize("reply_to", ["<m0@example.com>", "m0@example.com"])
+def test_make_emails_reply_to_works_with_or_without_angle_brackets(reply_to: str) -> None:
+    args = argparse.Namespace(
+        sender="pat.lee@example.com",
+        to="support@eastwind-outdoor.example",
+        subject="Re: My order",
+        body="Any news?",
+        reply_to=reply_to,
+    )
+
+    parsed = parse(build(args).as_bytes())
+
+    assert parsed.in_reply_to == "<m0@example.com>"
+    assert parsed.references == ["<m0@example.com>"]

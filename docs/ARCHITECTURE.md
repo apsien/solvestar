@@ -299,6 +299,6 @@ Every connection between components, with its contract and failure behaviour. Ti
 | PII: personal data masked and encrypted | ✅ | 2.7 part B |
 | Email channel: inbound, deduplicated and threaded | ✅ | 3.1 |
 | Email channel: replies and the workflow | ✅ | 3.2 part A |
-| Email channel: verifying senders (SPF, DKIM) | ⏳ | 3.2 part B |
+| Email channel: verifying senders (SPF, DKIM) | ✅ | 3.2 part B |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

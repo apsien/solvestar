@@ -18,7 +18,7 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_api.agent.store import AgentStore
-from solvestar_api.email.routes import MAX_BYTES, EmailService
+from solvestar_api.email.routes import MAX_BYTES, EmailService, signed_content
 from solvestar_api.main import create_app
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import load_tenant_configs
@@ -124,13 +124,20 @@ def _id(raw: bytes) -> str:
 
 
 async def _deliver(
-    client: httpx2.AsyncClient, raw: bytes, secret: str = SECRET, age: int = 0
+    client: httpx2.AsyncClient,
+    raw: bytes,
+    secret: str = SECRET,
+    age: int = 0,
+    spf: str = "pass",
+    dkim: str = "pass",
 ) -> httpx2.Response:
     timestamp = str(int(time.time()) - age)
     headers = {
         "Content-Type": "message/rfc822",
         "X-Webhook-Timestamp": timestamp,
-        "X-Webhook-Signature": sign(secret, timestamp, raw),
+        "X-Webhook-Signature": sign(secret, timestamp, signed_content(spf, dkim, raw)),
+        "X-Email-SPF": spf,
+        "X-Email-DKIM": dkim,
     }
     return await client.post("/webhooks/email/inbound", content=raw, headers=headers)
 
@@ -384,3 +391,43 @@ async def test_temporal_down_asks_for_the_email_again_and_the_repeat_queues_it(
         )
     assert workflows.woken == [str(conversation_id)]
     assert len(await _history(engine, OUTDOOR, str(conversation_id))) == 1  # stored once
+
+
+async def test_whether_the_sender_passed_spf_and_dkim_is_stored(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    passed, spoofed, half = _email(), _email(), _email()
+
+    await _deliver(client, passed)
+    await _deliver(client, spoofed, spf="fail", dkim="fail")
+    await _deliver(client, half, spf="pass", dkim="fail")
+
+    async with engine.connect() as conn:
+        rows = dict(
+            (
+                await conn.execute(
+                    text(
+                        "SELECT message_id, authenticated FROM email_messages "
+                        "WHERE message_id IN (:a, :b, :c)"
+                    ),
+                    {"a": _id(passed), "b": _id(spoofed), "c": _id(half)},
+                )
+            ).all()
+        )
+    assert rows == {_id(passed): True, _id(spoofed): False, _id(half): False}
+
+
+async def test_the_signature_covers_the_spf_and_dkim_results(client: httpx2.AsyncClient) -> None:
+    raw = _email()
+    timestamp = str(int(time.time()))
+    # Signed as failing, then sent as passing: someone changed the results on the way.
+    headers = {
+        "X-Webhook-Timestamp": timestamp,
+        "X-Webhook-Signature": sign(SECRET, timestamp, signed_content("fail", "fail", raw)),
+        "X-Email-SPF": "pass",
+        "X-Email-DKIM": "pass",
+    }
+
+    response = await client.post("/webhooks/email/inbound", content=raw, headers=headers)
+
+    assert response.status_code == 401

@@ -128,7 +128,10 @@ class ConversationWorkflow:
 
     def __init__(self) -> None:
         self._events = 0
-        self._emails = 0
+        self._emails = 0  # email signals received
+        # Email signals received before the last time no email was waiting: any after that
+        # may be an email still to answer, however soon after it came.
+        self._emails_seen = 0
 
     @workflow.signal(name="email")
     def email(self) -> None:
@@ -176,8 +179,10 @@ class ConversationWorkflow:
 
     async def _answer_emails(self, conversation_id: str) -> None:
         while True:
+            signalled = self._emails
             work: EmailWork = await _call("next_email", conversation_id, result_type=EmailWork)
             if work.kind == "none":
+                self._emails_seen = signalled
                 return
             try:
                 if work.kind == "answer":
@@ -200,11 +205,14 @@ class ConversationWorkflow:
                 await _call(failed, work.email_id)
 
     async def _quiet_for(self, seconds: float) -> bool:
-        """Waits up to `seconds` for a signal; True if none came."""
+        """Waits up to `seconds` for a signal; True if none came. An email signalled since
+        the emails were last answered ends the wait at once, even if it came before it
+        started (while the status was read)."""
         seen = self._events
         try:
             await workflow.wait_condition(
-                lambda: self._events != seen, timeout=timedelta(seconds=max(seconds, 1))
+                lambda: self._events != seen or self._emails != self._emails_seen,
+                timeout=timedelta(seconds=max(seconds, 1)),
             )
         except TimeoutError:
             return True
@@ -225,9 +233,8 @@ class ConversationWorkflow:
             return "no_ticket"  # recorded as ticket.failed; the team can still find it
         if ticket_id is None:
             return "no_helpdesk"
-        emails = self._emails
         while not workflow.info().is_continue_as_new_suggested():
-            if self._emails != emails and workflow.patched(EMAIL_PATCH):
+            if self._emails != self._emails_seen and workflow.patched(EMAIL_PATCH):
                 return None  # answer it first
             ticket: TicketState = await _call(
                 "ticket", conversation_id, retry=HELPDESK_RETRY, result_type=TicketState

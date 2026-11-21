@@ -199,6 +199,9 @@ class Email(Base):
     # The text: inbound, what the customer wrote (quoted in the reply); outbound, what's
     # sent. Encrypted, as JSON text. Empty for inbound emails stored before item 3.2.
     body: Mapped[str | None] = mapped_column(EncryptedJSON)
+    # Inbound: the sender passed SPF and DKIM, as the delivery reported (item 3.2 part B);
+    # None for emails stored before.
+    authenticated: Mapped[bool | None]
     # Inbound: the kinds of prohibited data removed from it, for the reply's notice.
     removed: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
     attachments: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")  # file names

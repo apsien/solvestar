@@ -153,7 +153,7 @@ docs/             plan, design, ADRs
 | `make eval-retrieval` | Measure retrieval quality on the test questions (calls Voyage; about a cent per run) |
 | `make clear-embedding-cache` | Delete cached embeddings; the next ingest embeds every chunk again |
 | `make chat [TENANT=…] [CONVERSATION=…]` | Chat with the agent in the terminal (calls Claude and Voyage; about a cent per message) |
-| `make email FROM=… SUBJECT=… BODY=… [TO=…] [REPLY_TO=…] [REPEAT=…]` | Email a store's support address as a customer: a copy in Mailpit, and delivered to the api as SES would (needs `make run-api` and `EMAIL_WEBHOOK_SECRET` in `.env`); prints the email's Message-ID, for `REPLY_TO` |
+| `make email FROM=… SUBJECT=… BODY=… [TO=…] [REPLY_TO=…] [REPEAT=…] [SPOOFED=1]` | Email a store's support address as a customer: a copy in Mailpit, and delivered to the api as SES would, with the sender's SPF and DKIM passed (`SPOOFED=1`: failed); needs `make run-api` and `EMAIL_WEBHOOK_SECRET` in `.env`. Prints the email's Message-ID, for `REPLY_TO` |
 | `make run-worker` | The worker: workflows on Temporal for approvals and conversations, including answering email and sending the replies to Mailpit (needs `make up`) |
 | `make approvals` | Approvals waiting for a decision |
 | `make approve ID=… BY=… [NOTE=…]`, `make reject ID=… BY=… NOTE=…` | Decide an approval from the terminal (or in the console); the worker makes an approved change and tells the customer |

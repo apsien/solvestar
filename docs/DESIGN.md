@@ -238,6 +238,12 @@ sequenceDiagram
 - **Sending** goes through the `EmailSender` port (SMTP to Mailpit locally; SES in 4.4), retried with backoff for a day with the same `Message-ID`; then it's marked failed, audited (`email.failed`), and the conversation goes to the support team.
 - **People reply** from the console in an email conversation, and it's emailed the same way; handoffs create the ticket with the sender as requester, so the team's replies from the helpdesk reach them.
 
+**As built (3.2 part B): verifying email senders** (§14.2).
+- **SPF and DKIM** come from the delivery, not the email (which a sender could forge): the relay sends the results as request headers (`X-Email-SPF`, `X-Email-DKIM`), covered by the request's signature; SES's verdicts in AWS, `make email` locally (`SPOOFED=1` fails them). An email whose sender passed both is stored as `authenticated`.
+- **The model sees who wrote:** each email reaches it with a "From:" line, and the email prompt (resolution `v10`) says to use that address for `verify_order` and `send_verification_code` unless the customer gives another, without asking for it.
+- **`verify_order` by email** needs the email to be the authenticated sender's. If the sender isn't authenticated, or the email isn't theirs, it says so before the order is looked at, so the answer reveals nothing about the order and isn't a failed attempt; the agent offers a one-time code instead, which goes to the address on the account, and the customer replies with it.
+- **A prompt's channel lines** are versioned with it, in `<version>.channels.yaml` beside the prompt file.
+
 ### 4.4 Shadow mode
 
 Identical to live processing up to the action executor, which records the intended action (`would refund $42 on order 1234`) to `shadow_actions` and returns a simulated success. Customer-facing replies are written to `shadow_messages` and not delivered. The shadow comparison job joins AI decisions with what the human agent actually did (from the helpdesk adapter, or simulator labels in the demo).
@@ -755,7 +761,7 @@ Account-level proof (`verifications`, item 2.1) is per conversation too. The cus
 
 **Signing in from the brand's site** (a shopper already signed in arriving verified) is a per-customer integration, chosen once the customer's sign-in system is known: a short-lived token their server signs with a secret shared with SolveStar (HMAC), tokens from their identity provider checked against its published keys, or a hosted storefront platform's own mechanism. One-time codes work for every store without it.
 
-Email channel: sender must match the account email and pass SPF/DKIM checks for `order` level; OTP still required for account actions. All attempts are rate-limited and audited.
+Email channel: sender must match the account email and pass SPF/DKIM checks for `order` level; OTP still required for account actions. All attempts are rate-limited and audited. As built in 3.2 part B (§4.3): the order's email must be the sender's, authenticated by the delivery's SPF and DKIM results; a sender that isn't is told so before the order is looked at (not a failed attempt), and offered a one-time code by reply.
 
 ---
 

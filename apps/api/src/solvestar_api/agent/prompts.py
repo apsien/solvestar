@@ -7,8 +7,10 @@ PROMPT_VERSIONS at it; every ai_decisions row records the version its call used.
 
 $policy is the tenant's policy for the agent's actions, the version in use (policies.py),
 written out by policy_text, so the prompt can't describe a different policy from the one
-the action executor enforces. $channel_intro, $code_ask, and $channel_notes are what
-differs between chat and email (CHANNELS).
+the action executor enforces. A prompt's channel lines ($channel_intro, $code_ask, and
+$channel_notes, from resolution v9) are in <version>.channels.yaml beside it, one set per
+channel, so they're versioned with the prompt; an override file without its own uses the
+current version's.
 
 An override file replaces a prompt's version for one run (settings `prompt_overrides`), so
 the evals can try a candidate prompt before it becomes a version; its version is recorded
@@ -19,29 +21,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from string import Template
 
+import yaml
+
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_policy.facts import ACTIONS
 from solvestar_policy.rules import Policy
 
-PROMPT_VERSIONS = {"triage": "v2", "resolution": "v9", "handoff_summary": "v1"}
-# What differs between the channels in the resolution prompt (from v9).
-CHANNELS = {
-    "chat": {
-        "channel_intro": "You chat with the store's customers on its website.",
-        "code_ask": "Ask them to type the code here",
-        "channel_notes": "",
-    },
-    "email": {
-        "channel_intro": "You answer the store's customers by email.",
-        "code_ask": "Ask them to reply with the code",
-        "channel_notes": (
-            "\n- This conversation is by email: everything you write in a turn is sent as one "
-            "email. So write nothing before calling tools; write the reply once you have what "
-            "you need. Greet the customer by name if they gave one. The store's sign-off is "
-            "added for you, so don't sign it."
-        ),
-    },
-}
+PROMPT_VERSIONS = {"triage": "v2", "resolution": "v10", "handoff_summary": "v1"}
 ACTION_TITLES = {
     "cancel_order": "Cancelling an order (`cancel_order`)",
     "update_shipping_address": "Changing the shipping address (`update_shipping_address`)",
@@ -69,12 +55,18 @@ def load_prompt(
     else:
         version = PROMPT_VERSIONS[name]
         path = prompts_dir / name / f"{version}.md"
+    channels = path.with_name(f"{path.stem}.channels.yaml")
+    if not channels.exists() and name in PROMPT_VERSIONS:
+        channels = prompts_dir / name / f"{PROMPT_VERSIONS[name]}.channels.yaml"
+    lines: dict[str, str] = (
+        yaml.safe_load(channels.read_text())[channel] if channels.exists() else {}
+    )
     template = Template(path.read_text())
     text = template.substitute(
         brand_name=tenant.name,
         brand_description=tenant.brand.description if tenant.brand else "a range of products",
         policy=policy_text(policy),
-        **CHANNELS[channel],
+        **lines,
     )
     return Prompt(version=f"{name}/{version}", text=text.strip())
 

@@ -13,6 +13,7 @@ dependencies = [
     "redis",
     "solvestar-db",
     "solvestar-pii",
+    "solvestar-telemetry",
     "sqlalchemy[asyncio]",
     "uvicorn[standard]",
 ]
@@ -20,6 +21,7 @@ dependencies = [
 [tool.uv.sources]
 solvestar-db = { workspace = true }
 solvestar-pii = { workspace = true }
+solvestar-telemetry = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

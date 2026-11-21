@@ -16,6 +16,7 @@ from datetime import timedelta
 from typing import Literal, Protocol
 
 from temporalio.client import Client
+from temporalio.contrib.opentelemetry import TracingInterceptor
 
 from solvestar_api.agent.actions import ApprovalStarter
 from solvestar_api.agent.approvals import DECIDE_SIGNAL, ApprovalInput, Decision
@@ -59,7 +60,11 @@ class TemporalWorkflows:
     async def client(self) -> Client:
         if self._client is None:
             self._client = await asyncio.wait_for(
-                Client.connect(self._address, namespace=self._namespace),
+                Client.connect(
+                    self._address,
+                    namespace=self._namespace,
+                    interceptors=[TracingInterceptor()],
+                ),
                 self.TIMEOUT.total_seconds(),
             )
         return self._client

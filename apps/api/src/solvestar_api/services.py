@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import httpx2
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+import solvestar_telemetry as telemetry
 from solvestar_adapters.eastwind import EastwindAdapter
 from solvestar_adapters.smtp import SmtpSender
 from solvestar_api.agent.workflows import TemporalWorkflows
@@ -64,6 +65,7 @@ async def build_services(settings: Settings | None = None) -> AsyncIterator[Serv
     settings = settings or Settings()
     tenants = {config.id: config for config in load_tenant_configs(settings.tenants_dir)}
     engine = create_async_engine(settings.database_url)
+    telemetry.instrument_engine(engine)
     # Ingestion embeds up to 64 chunks per call; allow for retries inside the gateway.
     if settings.gateway_api_key is None:
         raise RuntimeError("GATEWAY_API_KEY is not set: add it to .env (README, Getting started)")
@@ -76,8 +78,11 @@ async def build_services(settings: Settings | None = None) -> AsyncIterator[Serv
         base_url=settings.gateway_url,
         headers={"Authorization": f"Bearer {settings.gateway_api_key.get_secret_value()}"},
         timeout=120,
+        event_hooks=telemetry.HTTP_HOOKS,
     )
-    eastwind = httpx2.AsyncClient(base_url=settings.eastwind_api_url, timeout=10)
+    eastwind = httpx2.AsyncClient(
+        base_url=settings.eastwind_api_url, timeout=10, event_hooks=telemetry.HTTP_HOOKS
+    )
     gateway = GatewayClient(gateway_http)
     try:
         yield Services(

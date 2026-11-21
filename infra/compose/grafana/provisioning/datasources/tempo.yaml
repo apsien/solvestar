@@ -1,0 +1,9 @@
+# Grafana's data sources, from code (DESIGN.md §16.4). Prometheus and Loki arrive in 4.2.
+apiVersion: 1
+datasources:
+  - name: Tempo
+    type: tempo
+    uid: tempo
+    access: proxy
+    url: http://tempo:3200
+    isDefault: true

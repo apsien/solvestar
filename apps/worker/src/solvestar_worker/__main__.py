@@ -9,8 +9,10 @@ import asyncio
 import logging
 
 from temporalio.client import Client
+from temporalio.contrib.opentelemetry import TracingInterceptor
 from temporalio.worker import Worker
 
+import solvestar_telemetry as telemetry
 from solvestar_api.agent.agent import Agent
 from solvestar_api.agent.approvals import ApprovalSteps
 from solvestar_api.agent.lifecycle import LifecycleSteps
@@ -18,7 +20,7 @@ from solvestar_api.agent.store import AgentStore
 from solvestar_api.email.replies import EmailSteps
 from solvestar_api.retrieval.ingest import IngestSteps
 from solvestar_api.services import build_services
-from solvestar_db.scope import sessions
+from solvestar_db.scope import current_tenant, sessions
 from solvestar_pii import logs
 from solvestar_worker.activities import (
     ApprovalActivities,
@@ -36,6 +38,7 @@ from solvestar_worker.workflows import (
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     logs.install()  # prohibited data removed, emails and phones masked (DESIGN.md §15)
+    telemetry.setup("solvestar-worker", current_tenant)
     async with build_services() as services:
         settings = services.settings
         agent = Agent(
@@ -71,7 +74,9 @@ async def main() -> None:
             IngestSteps(services.engine, services.gateway, services.help_center)
         )
         client = await Client.connect(
-            settings.temporal_address, namespace=settings.temporal_namespace
+            settings.temporal_address,
+            namespace=settings.temporal_namespace,
+            interceptors=[TracingInterceptor()],  # its workers' workflows and activities too
         )
         worker = Worker(
             client,

@@ -18,14 +18,16 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, cast
 
+import solvestar_telemetry as telemetry
 from solvestar_api.agent.agent import AgentEvent, TurnDone, removed_notice
 from solvestar_api.agent.store import AgentStore, AlreadyAnswered
 from solvestar_api.email.render import render_reply
 from solvestar_api.tenants.config import TenantConfig
-from solvestar_db.models import Conversation
+from solvestar_db.models import Conversation, Email
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.ports import EmailSender
 from solvestar_pii.prohibited import Kind
+from solvestar_telemetry import TRACER
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +67,13 @@ class EmailSteps:
         email = await self._store.email(uuid.UUID(email_id))
         if email.answered_at is not None:
             return
+        # In the trace the email arrived in, so one trace follows it from the endpoint.
+        with TRACER.start_as_current_span(
+            "email.answer", context=telemetry.continued(email.trace_context)
+        ):
+            await self._answer(email)
+
+    async def _answer(self, email: Email) -> None:
         conversation = await self._store.get(email.conversation_id)
         kinds = frozenset(cast(list[Kind], email.removed))
         notice = removed_notice(kinds, "email") if kinds else None
@@ -102,8 +111,15 @@ class EmailSteps:
         if email.status != "pending":
             return
         quoted = await self._store.email_by_message_id(email.in_reply_to or "")
-        assert email.recipient is not None
         tenant = self._tenants[email.tenant_id]
+        with TRACER.start_as_current_span(
+            "email.send", context=telemetry.continued(quoted.trace_context if quoted else None)
+        ):
+            await self._send(email, quoted, tenant)
+        await self._store.email_sent(email.id)
+
+    async def _send(self, email: Email, quoted: Email | None, tenant: TenantConfig) -> None:
+        assert email.recipient is not None
         await self._sender.send(
             render_reply(
                 message_id=email.message_id,
@@ -118,7 +134,6 @@ class EmailSteps:
                 quoted_at=quoted.received_at if quoted else None,
             )
         )
-        await self._store.email_sent(email.id)
 
     async def answer_failed(self, email_id: str) -> None:
         email = await self._store.email(uuid.UUID(email_id))

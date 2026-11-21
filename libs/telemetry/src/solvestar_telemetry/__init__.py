@@ -1,0 +1,124 @@
+"""Telemetry (DESIGN.md §16, item 4.1): OpenTelemetry traces and structured logs.
+
+- setup(service): once per process (the api, the gateway, the worker, the simulated store),
+  before its app or worker starts. Traces are exported over OTLP only when
+  OTEL_EXPORTER_OTLP_ENDPOINT is set (`make run-*` set it; tests and evals don't), and logs
+  are JSON lines when SOLVESTAR_LOG_FORMAT=json, each with its trace and span ids and tenant.
+- instrument_app(app), instrument_engine(engine): spans for a FastAPI app's requests and an
+  engine's queries (the statements, never their parameters, not even in a failed query's error).
+- HTTP_HOOKS: for httpx2 clients, which OpenTelemetry doesn't instrument: each request
+  carries the trace context (W3C traceparent), so the service it calls continues the trace.
+- TRACER: for SolveStar's own spans (conversation.turn, agent.step, llm.call, ...). Their
+  attributes are ids, names, counts and outcomes: never message text or contact details.
+
+Without setup, every span is a no-op.
+"""
+
+import json
+import logging
+import os
+import weakref
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx2
+from fastapi import FastAPI
+from opentelemetry import propagate, trace
+from opentelemetry.context import Context
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.redis import RedisInstrumentor
+from opentelemetry.instrumentation.sqlalchemy.engine import EngineTracer
+from opentelemetry.metrics import get_meter
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from sqlalchemy import Engine
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
+LOG_FORMAT = "SOLVESTAR_LOG_FORMAT"
+TRACER = trace.get_tracer("solvestar")
+_instrumented: "weakref.WeakSet[Engine]" = weakref.WeakSet()
+# Loggers that don't pass records to the root logger's handlers.
+_OWN_HANDLERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+
+
+def setup(service: str, tenant: Callable[[], str | None] = lambda: None) -> None:
+    """`tenant` gives the tenant the current code works for, for the logs."""
+    if os.environ.get(ENDPOINT) and not isinstance(trace.get_tracer_provider(), TracerProvider):
+        provider = TracerProvider(resource=Resource.create({"service.name": service}))
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+        trace.set_tracer_provider(provider)
+    instrumentor = RedisInstrumentor()
+    if not instrumentor.is_instrumented_by_opentelemetry:
+        instrumentor.instrument()
+    if os.environ.get(LOG_FORMAT) == "json":
+        formatter = JsonFormatter(service, tenant)
+        for name in ("", *_OWN_HANDLERS):
+            for handler in logging.getLogger(name).handlers:
+                handler.setFormatter(formatter)
+
+
+def instrument_app(app: FastAPI) -> None:
+    # Not a span per ASGI message: a streamed reply would have one per chunk.
+    FastAPIInstrumentor.instrument_app(
+        app, excluded_urls="healthz", exclude_spans=["receive", "send"]
+    )
+
+
+def instrument_engine(engine: Engine | AsyncEngine) -> None:
+    connections = get_meter("solvestar").create_up_down_counter(
+        "db.client.connections.usage", unit="connections"
+    )
+    sync = engine.sync_engine if isinstance(engine, AsyncEngine) else engine
+    sync.hide_parameters = True  # or a failed query's error, in its span and logs, has them
+    if sync not in _instrumented:  # once, or each query would have a span per call
+        _instrumented.add(sync)
+        EngineTracer(TRACER, sync, connections)  # type: ignore[no-untyped-call]
+
+
+async def _propagate(request: httpx2.Request) -> None:
+    propagate.inject(request.headers)
+
+
+HTTP_HOOKS: Mapping[str, list[Callable[[httpx2.Request], Any]]] = {"request": [_propagate]}
+
+
+def carrier() -> dict[str, str]:
+    """The current trace context, to continue it later (W3C traceparent)."""
+    values: dict[str, str] = {}
+    propagate.inject(values)
+    return values
+
+
+def continued(values: Mapping[str, str] | None) -> Context | None:
+    """The context a carrier saved, for a span to continue; None without one."""
+    return propagate.extract(values) if values else None
+
+
+class JsonFormatter(logging.Formatter):
+    def __init__(self, service: str, tenant: Callable[[], str | None]):
+        super().__init__()
+        self._service = service
+        self._tenant = tenant
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry: dict[str, Any] = {
+            "time": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
+            "level": record.levelname,
+            "service": self._service,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if (tenant := self._tenant()) is not None:
+            entry["tenant_id"] = tenant
+        span = trace.get_current_span().get_span_context()
+        if span.is_valid:
+            entry["trace_id"] = format(span.trace_id, "032x")
+            entry["span_id"] = format(span.span_id, "016x")
+        if record.exc_info:
+            # exc_text first: the PII filter (solvestar_pii.logs) puts the cleaned one there.
+            entry["exception"] = record.exc_text or self.formatException(record.exc_info)
+        return json.dumps(entry, ensure_ascii=False)

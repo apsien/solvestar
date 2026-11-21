@@ -76,6 +76,12 @@ def current_scope() -> str | _System:
     return scope
 
 
+def current_tenant() -> str | None:
+    """The tenant id in a tenant's scope, else None (for the logs)."""
+    scope = _scope.get()
+    return scope if isinstance(scope, str) else None
+
+
 def require_tenant(tenant_id: str) -> None:
     """Raises WrongTenant unless the current scope is this tenant's."""
     scope = current_scope()

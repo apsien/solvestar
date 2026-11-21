@@ -1,0 +1,23 @@
+[project]
+name = "solvestar-telemetry"
+version = "0.1.0"
+description = "SolveStar telemetry: OpenTelemetry traces and structured logs"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "httpx2",
+    "opentelemetry-api",
+    "opentelemetry-exporter-otlp-proto-http",
+    "opentelemetry-instrumentation-fastapi",
+    "opentelemetry-instrumentation-redis",
+    "opentelemetry-instrumentation-sqlalchemy",
+    "opentelemetry-sdk",
+    "sqlalchemy",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/solvestar_telemetry"]

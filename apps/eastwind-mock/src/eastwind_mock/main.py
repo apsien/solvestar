@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import Connection, Engine, create_engine, func, select
 from sqlalchemy.dialects.postgresql import insert
 
+import solvestar_telemetry as telemetry
 from eastwind_mock import schema
 from eastwind_mock.mail import Mailer, customer_email, verification_email
 from eastwind_mock.settings import Settings, Webhook
@@ -107,7 +108,9 @@ class Rejected(Exception):
 def create_app(settings: Settings | None = None, engine: Engine | None = None) -> FastAPI:
     settings = settings or Settings()
     engine = engine or create_engine(settings.database_url, pool_pre_ping=True)
+    telemetry.instrument_engine(engine)
     app = FastAPI(title="Eastwind Commerce API (mock)")
+    telemetry.instrument_app(app)
     mailer = Mailer(settings.smtp_host, settings.smtp_port)
     app.state.mailer = mailer  # its `sent` list, for evals and tests
 
@@ -697,4 +700,5 @@ def _iso(value: Any) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+telemetry.setup("eastwind-mock")
 app = create_app()

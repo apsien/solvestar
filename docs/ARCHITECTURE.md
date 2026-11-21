@@ -168,6 +168,7 @@ flowchart LR
 | Keycloak (IdP) | http://localhost:8081 |
 | Mailpit (email) | SMTP localhost:1025, UI http://localhost:8025 |
 | OpenTelemetry Collector / Grafana (`make up-observability`) | OTLP localhost:4317 (gRPC), localhost:4318 (HTTP), metrics http://localhost:8889/metrics / http://localhost:3001 |
+| Prometheus / Alertmanager (`make up-observability`) | http://localhost:9090 / http://localhost:9093 (alerts emailed to Mailpit) |
 | Langfuse (`make up-observability`) | http://localhost:3002 (`admin@solvestar.local` / `solvestar-local`) |
 
 ---
@@ -264,7 +265,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 13 | worker → Temporal | gRPC, task polling | Async | mTLS in AWS | Activity retry policies | Workflows resume after recovery | ✅ 2.4 |
 | 14 | worker → SES | HTTPS (AWS SDK) / SMTP to Mailpit locally | Async | IAM role | Workflow retries delivery | Alert after threshold | ✅ 3.2 part A: SMTP to Mailpit (the `EmailSender` port), retried with backoff for a day, then the conversation goes to the support team; SES in 4.4 |
 | 15 | web → IdP | OIDC | Sync | OIDC client | Standard | Staff cannot sign in; customer chat unaffected | ✅ authorization code with PKCE, refresh, sign-out (2.6 part A); the api fetches the IdP's signing keys |
-| 16 | All services → telemetry (OTel collector, Langfuse) | OTLP, HTTPS | Async | Internal | Buffered, dropped under pressure | Never blocks a request | ✅ 4.1: traces and metrics over OTLP/HTTP to the collector; traces to Tempo without the model calls' payloads, the model calls to Langfuse with them (masked); metrics served for Prometheus |
+| 16 | All services → telemetry (OTel collector, Langfuse) | OTLP, HTTPS | Async | Internal | Buffered, dropped under pressure | Never blocks a request | ✅ 4.1, 4.2: traces, metrics, and logs over OTLP/HTTP to the collector; traces to Tempo without the model calls' payloads, the model calls to Langfuse with them (masked), logs to Loki; metrics scraped by Prometheus |
 
 **Cross-cutting rules:**
 - Only the gateway talks to model providers; only adapters talk to customer systems. Both hold their own credentials, which the model never sees.
@@ -305,5 +306,6 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Email evals: golden and adversarial email cases through the real email path | ✅ | 3.3 |
 | Tracing: OpenTelemetry across the services, one trace per conversation turn, JSON logs with trace ids | ✅ | 4.1 part A |
 | Metrics (DESIGN.md §16.2) and LLM traces in Langfuse, self-hosted | ✅ | 4.1 part B |
+| Dashboards, SLOs, alerts with runbooks, logs in Loki | ✅ | 4.2 part A |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

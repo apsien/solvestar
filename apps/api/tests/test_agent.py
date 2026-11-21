@@ -1047,7 +1047,7 @@ async def test_a_turn_is_counted_with_its_latency(engine: AsyncEngine, metrics: 
 
     await _turn(_agent(engine, gateway), _ref(), "Can I return a tent I used once?")
 
-    labels = {**CHAT, "intent": "returns_refunds", "outcome": "answered"}
+    labels = {**CHAT, "intent": "returns_refunds", "outcome": "answered", "used_tools": True}
     assert metrics("conversation.turns") == [(labels, 1)]
     assert metrics("conversation.turn.duration") == [(labels, 1)]
     assert metrics("conversation.turn.ttft") == [(CHAT, 1)]

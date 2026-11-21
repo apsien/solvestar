@@ -1,0 +1,48 @@
+# Tests for the anomaly alerts (promtool test rules; `make check-rules`): a week of baseline,
+# then a spike. Values are per 10-minute step; rules are evaluated every 4 minutes (within
+# Prometheus's 5-minute lookback, so an alert always sees the latest recorded rate, whichever
+# group is evaluated first).
+rule_files:
+  - ../rules/slos.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 4m
+
+tests:
+  # Escalations: about 5-6% of turns for a week (1,000 steps), then 30% for 3 hours.
+  - interval: 10m
+    input_series:
+      - series: 'conversation_turns_total{tenant="eastwind-outdoor"}'
+        values: '0+100x1030'
+      - series: 'escalations_total{tenant="eastwind-outdoor"}'
+        values: '0+5x500 2506+6x499 5500+30x30'
+    alert_rule_test:
+      - eval_time: 9900m  # in the baseline
+        alertname: EscalationAnomaly
+        exp_alerts: []
+      - eval_time: 10150m  # 2.5 hours into the spike
+        alertname: EscalationAnomaly
+        exp_alerts:
+          - exp_labels: {tenant: eastwind-outdoor, severity: warning}
+            exp_annotations:
+              summary: "eastwind-outdoor's escalation rate is far from its last 7 days"
+              runbook_url: docs/runbooks/escalation-anomaly.md
+
+  # Actions denied or held for approval: a few an hour for a week, then many.
+  - interval: 10m
+    input_series:
+      - series: 'policy_decisions_total{tenant="eastwind-home", outcome="deny"}'
+        values: '0+1x500 501+2x499 1500+20x30'
+      - series: 'policy_decisions_total{tenant="eastwind-home", outcome="allow"}'
+        values: '0+50x1030'
+    alert_rule_test:
+      - eval_time: 9900m
+        alertname: PolicyAnomaly
+        exp_alerts: []
+      - eval_time: 10150m
+        alertname: PolicyAnomaly
+        exp_alerts:
+          - exp_labels: {tenant: eastwind-home, severity: warning}
+            exp_annotations:
+              summary: "eastwind-home: a spike in actions denied or held for approval"
+              runbook_url: docs/runbooks/policy-anomaly.md

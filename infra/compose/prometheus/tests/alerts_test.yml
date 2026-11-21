@@ -1,0 +1,164 @@
+# Tests for the SLOs and alerts (promtool test rules; `make check-rules`): synthetic series
+# in, the expected values and alerts out. Series values are per 30 s step.
+rule_files:
+  - ../rules/slos.yml
+  - ../rules/alerts.yml
+
+evaluation_interval: 30s
+
+tests:
+  # 90% of chat turns slower than 1.5 s to the first text: 18 times the budget (5%).
+  - interval: 30s
+    input_series:
+      - series: 'conversation_turn_ttft_milliseconds_bucket{channel="chat", le="1500"}'
+        values: '0+1x150'
+      - series: 'conversation_turn_ttft_milliseconds_count{channel="chat"}'
+        values: '0+10x150'
+    promql_expr_test:
+      - expr: slo:sli_error:ratio_rate5m{slo="chat_ttft"}
+        eval_time: 10m
+        exp_samples:
+          - labels: 'slo:sli_error:ratio_rate5m{slo="chat_ttft"}'
+            value: 0.9
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: SLOBurnFast
+        exp_alerts:
+          - exp_labels: {slo: chat_ttft, severity: page}
+            exp_annotations:
+              summary: "SLO chat_ttft is burning its error budget fast"
+              runbook_url: docs/runbooks/slo-burn.md
+      - eval_time: 65m
+        alertname: SLOBurnSlow
+        exp_alerts:
+          - exp_labels: {slo: chat_ttft, severity: warning}
+            exp_annotations:
+              summary: "SLO chat_ttft is burning its error budget"
+              runbook_url: docs/runbooks/slo-burn.md
+
+  # 3% of the api's requests fail; 1% of the gateway's: only the api's pages, after 5 min.
+  - interval: 30s
+    input_series:
+      - series: 'http_server_duration_milliseconds_count{job="solvestar-api", http_status_code="200"}'
+        values: '0+97x40'
+      - series: 'http_server_duration_milliseconds_count{job="solvestar-api", http_status_code="500"}'
+        values: '0+3x40'
+      - series: 'http_server_duration_milliseconds_count{job="solvestar-gateway", http_status_code="200"}'
+        values: '0+99x40'
+      - series: 'http_server_duration_milliseconds_count{job="solvestar-gateway", http_status_code="503"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ErrorSpike
+        exp_alerts: []  # not for 5 minutes yet
+      - eval_time: 12m
+        alertname: ErrorSpike
+        exp_alerts:
+          - exp_labels: {job: solvestar-api, severity: page}
+            exp_annotations:
+              summary: "solvestar-api: 3% of requests fail (5xx)"
+              runbook_url: docs/runbooks/error-spike.md
+      - eval_time: 12m
+        alertname: SLOBurnFast  # 3% against a 0.1% budget: 30 times
+        exp_alerts:
+          - exp_labels: {slo: availability, severity: page}
+            exp_annotations:
+              summary: "SLO availability is burning its error budget fast"
+              runbook_url: docs/runbooks/slo-burn.md
+
+  # A model's circuit open for 2 minutes; another's closed.
+  - interval: 30s
+    input_series:
+      - series: 'llm_circuit_state{platform="anthropic", model="model-a"}'
+        values: '2x10'
+      - series: 'llm_circuit_state{platform="anthropic", model="model-b"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: LLMCircuitOpen
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: LLMCircuitOpen
+        exp_alerts:
+          - exp_labels: {platform: anthropic, model: model-a, severity: page}
+            exp_annotations:
+              summary: "The circuit for anthropic model-a is open"
+              runbook_url: docs/runbooks/llm-degradation.md
+
+  # 20% of resolution calls fall back, 5% of triage's.
+  - interval: 30s
+    input_series:
+      - series: 'llm_calls_total{route="resolution", fallback_used="true"}'
+        values: '0+2x40'
+      - series: 'llm_calls_total{route="resolution", fallback_used="false"}'
+        values: '0+8x40'
+      - series: 'llm_calls_total{route="triage", fallback_used="true"}'
+        values: '0+1x40'
+      - series: 'llm_calls_total{route="triage", fallback_used="false"}'
+        values: '0+19x40'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: LLMFallbackRate
+        exp_alerts:
+          - exp_labels: {route: resolution, severity: warning}
+            exp_annotations:
+              summary: "Route resolution: 20% of calls fell back"
+              runbook_url: docs/runbooks/llm-degradation.md
+
+  # Budgets: 85% of one, all of another, half of a third.
+  - interval: 30s
+    input_series:
+      - series: 'llm_budget_used_ratio{tenant="eastwind-outdoor", period="daily"}'
+        values: '0.85x4'
+      - series: 'llm_budget_used_ratio{tenant="eastwind-home", period="monthly"}'
+        values: '1.2x4'
+      - series: 'llm_budget_used_ratio{tenant="eastwind-home", period="daily"}'
+        values: '0.5x4'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BudgetNearlyUsed
+        exp_alerts:
+          - exp_labels: {tenant: eastwind-outdoor, period: daily, severity: warning}
+            exp_annotations:
+              summary: "eastwind-outdoor has used 85% of its daily budget"
+              runbook_url: docs/runbooks/budget.md
+      - eval_time: 1m
+        alertname: BudgetUsedUp
+        exp_alerts:
+          - exp_labels: {tenant: eastwind-home, period: monthly, severity: page}
+            exp_annotations:
+              summary: "eastwind-home's monthly budget is used up: its model calls are refused"
+              runbook_url: docs/runbooks/budget.md
+
+  # An email waiting 11+ minutes for an answer; a reply waiting to be sent doesn't count.
+  - interval: 30s
+    input_series:
+      - series: 'email_queue_oldest_age_seconds{tenant="eastwind-outdoor", queue="to_answer"}'
+        values: '660+30x10'
+      - series: 'email_queue_oldest_age_seconds{tenant="eastwind-home", queue="to_send"}'
+        values: '900x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: EmailBacklog
+        exp_alerts:
+          - exp_labels: {tenant: eastwind-outdoor, severity: page}
+            exp_annotations:
+              summary: "eastwind-outdoor: an email has waited 13m 0s for an answer"
+              runbook_url: docs/runbooks/email-backlog.md
+
+  # A workflow failed.
+  - interval: 30s
+    input_series:
+      - series: 'temporal_workflow_failed_total{workflow_type="ConversationWorkflow"}'
+        values: '0 0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: WorkflowFailures
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: WorkflowFailures
+        exp_alerts:
+          - exp_labels: {workflow_type: ConversationWorkflow, severity: page}
+            exp_annotations:
+              summary: "ConversationWorkflow workflows failed in the last 10 minutes"
+              runbook_url: docs/runbooks/workflow-failures.md

@@ -1,0 +1,114 @@
+# The alerts (DESIGN.md §16.5). severity: page (act now) or warning (look today). Each links
+# to its runbook in docs/runbooks/. The eval regression alert waits for nightly evals in CI
+# (item 5.4).
+groups:
+  - name: slos
+    rules:
+      # Multi-window burn rates: the error budget (1 - objective) used 14.4 times too fast
+      # (2% of a 30-day budget in an hour) over both 1 h and 5 min, or 6 times too fast over
+      # both 6 h and 30 min. The short window stops the alert soon after the burn stops.
+      - alert: SLOBurnFast
+        expr: |
+          (slo:sli_error:ratio_rate1h / on (slo) (1 - slo:objective:ratio)) > 14.4
+          and
+          (slo:sli_error:ratio_rate5m / on (slo) (1 - slo:objective:ratio)) > 14.4
+        labels: {severity: page}
+        annotations:
+          summary: "SLO {{ $labels.slo }} is burning its error budget fast"
+          runbook_url: docs/runbooks/slo-burn.md
+      - alert: SLOBurnSlow
+        expr: |
+          (slo:sli_error:ratio_rate6h / on (slo) (1 - slo:objective:ratio)) > 6
+          and
+          (slo:sli_error:ratio_rate30m / on (slo) (1 - slo:objective:ratio)) > 6
+        labels: {severity: warning}
+        annotations:
+          summary: "SLO {{ $labels.slo }} is burning its error budget"
+          runbook_url: docs/runbooks/slo-burn.md
+
+  - name: services
+    rules:
+      - alert: ErrorSpike
+        expr: |
+          sum by (job) (rate(http_server_duration_milliseconds_count{http_status_code=~"5.."}[5m]))
+          / sum by (job) (rate(http_server_duration_milliseconds_count[5m])) > 0.02
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.job }}: {{ $value | humanizePercentage }} of requests fail (5xx)"
+          runbook_url: docs/runbooks/error-spike.md
+
+  - name: llm
+    rules:
+      - alert: LLMFallbackRate
+        expr: |
+          sum by (route) (rate(llm_calls_total{fallback_used="true"}[10m]))
+          / sum by (route) (rate(llm_calls_total[10m])) > 0.1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Route {{ $labels.route }}: {{ $value | humanizePercentage }} of calls fell back"
+          runbook_url: docs/runbooks/llm-degradation.md
+      - alert: LLMCircuitOpen
+        expr: max by (platform, model) (llm_circuit_state) == 2
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "The circuit for {{ $labels.platform }} {{ $labels.model }} is open"
+          runbook_url: docs/runbooks/llm-degradation.md
+      - alert: BudgetNearlyUsed
+        expr: max by (tenant, period) (llm_budget_used_ratio) >= 0.8 < 1
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.tenant }} has used {{ $value | humanizePercentage }} of its {{ $labels.period }} budget"
+          runbook_url: docs/runbooks/budget.md
+      - alert: BudgetUsedUp
+        expr: max by (tenant, period) (llm_budget_used_ratio) >= 1
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.tenant }}'s {{ $labels.period }} budget is used up: its model calls are refused"
+          runbook_url: docs/runbooks/budget.md
+
+  - name: agent
+    rules:
+      # Against the tenant's last 7 days: more than 3 standard deviations from the mean.
+      - alert: EscalationAnomaly
+        expr: |
+          abs(
+            tenant:escalations_per_turn:ratio_rate1h
+            - avg_over_time(tenant:escalations_per_turn:ratio_rate1h[7d])
+          )
+          > 3 * stddev_over_time(tenant:escalations_per_turn:ratio_rate1h[7d])
+          and stddev_over_time(tenant:escalations_per_turn:ratio_rate1h[7d]) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.tenant }}'s escalation rate is far from its last 7 days"
+          runbook_url: docs/runbooks/escalation-anomaly.md
+      - alert: PolicyAnomaly
+        expr: |
+          tenant:policy_holds:rate1h
+          - avg_over_time(tenant:policy_holds:rate1h[7d])
+          > 3 * stddev_over_time(tenant:policy_holds:rate1h[7d])
+          and stddev_over_time(tenant:policy_holds:rate1h[7d]) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.tenant }}: a spike in actions denied or held for approval"
+          runbook_url: docs/runbooks/policy-anomaly.md
+
+  - name: workflows-email
+    rules:
+      - alert: EmailBacklog
+        expr: max by (tenant) (email_queue_oldest_age_seconds{queue="to_answer"}) > 600
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.tenant }}: an email has waited {{ $value | humanizeDuration }} for an answer"
+          runbook_url: docs/runbooks/email-backlog.md
+      - alert: WorkflowFailures
+        expr: sum by (workflow_type) (increase(temporal_workflow_failed_total[10m])) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.workflow_type }} workflows failed in the last 10 minutes"
+          runbook_url: docs/runbooks/workflow-failures.md

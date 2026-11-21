@@ -16,6 +16,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal, cast
 
 import solvestar_telemetry as telemetry
@@ -27,9 +28,16 @@ from solvestar_db.models import Conversation, Email
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.ports import EmailSender
 from solvestar_pii.prohibited import Kind
-from solvestar_telemetry import TRACER
+from solvestar_telemetry import METER, TRACER
 
 logger = logging.getLogger(__name__)
+# From an email's arrival to its answer: the reply written, or the email handed to the team
+# or waiting for an approval (the email SLO, p95 < 5 min; Project Plan §3.3).
+_ANSWER_LATENCY = METER.create_histogram(
+    "email.answer.latency",
+    unit="s",
+    explicit_bucket_boundaries_advisory=[10, 30, 60, 120, 300, 600, 1800, 3600],
+)
 
 NOT_ANSWERED = "The AI couldn't answer an email in this conversation."
 NOT_SENT = "The reply email couldn't be sent for a day."
@@ -72,6 +80,8 @@ class EmailSteps:
             "email.answer", context=telemetry.continued(email.trace_context)
         ):
             await self._answer(email)
+        waited = (datetime.now(UTC) - email.received_at).total_seconds()
+        _ANSWER_LATENCY.record(waited, {"tenant": email.tenant_id})
 
     async def _answer(self, email: Email) -> None:
         conversation = await self._store.get(email.conversation_id)

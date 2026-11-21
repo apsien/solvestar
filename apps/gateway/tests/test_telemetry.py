@@ -1,6 +1,7 @@
 """The gateway's metrics and its llm.call spans' payloads for Langfuse (DESIGN.md §16), read
 in memory."""
 
+import gc
 import json
 import uuid
 from collections.abc import Callable
@@ -61,6 +62,7 @@ async def test_an_open_circuit_is_reported(metrics: Points) -> None:
     with pytest.raises(GatewayError):
         await harness.executor.generate("test", REQUEST, CONTEXT)
 
+    gc.collect()  # other tests' breakers, for the same models, report only while they exist
     states = metrics("llm.circuit_state")
     for model in ("model-a", "model-b"):
         assert ({"platform": "anthropic", "model": model}, 2) in states  # open

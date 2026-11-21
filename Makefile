@@ -20,8 +20,11 @@ up:
 # Also the OpenTelemetry Collector, Tempo, Loki, Prometheus (http://localhost:9090),
 # Alertmanager (http://localhost:9093), Grafana (http://localhost:3001), and Langfuse
 # (http://localhost:3002).
+# Those reading config files from infra/compose/ are restarted, so a changed file takes effect
+# (compose recreates a container when its definition changes, not a file it mounts).
 up-observability:
 	$(COMPOSE) --profile observability up -d
+	$(COMPOSE) restart otel-collector tempo loki prometheus alertmanager grafana
 
 down:
 	$(COMPOSE) --profile observability down

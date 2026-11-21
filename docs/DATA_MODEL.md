@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1), `0013_email_replies` (item 3.2). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1), `0013_email_replies` and `0014_email_authentication` (item 3.2). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -111,6 +111,7 @@ erDiagram
         bytea sender "encrypted"
         bytea recipient "encrypted, outbound"
         bytea body "encrypted"
+        bool authenticated "nullable, inbound"
         jsonb removed
         jsonb attachments "file names"
         timestamptz received_at
@@ -337,6 +338,7 @@ An email in a conversation's thread (item 3.1, DESIGN.md §4.3): the customer's 
 | `sender` | bytea | `{"address": …, "name": …}`, encrypted with `PII_ENCRYPTION_KEY`; for a reply, the store's support address |
 | `recipient` | bytea, nullable | A reply's recipient (the customer), encrypted |
 | `body` | bytea, nullable | The text, encrypted: inbound, what the customer wrote (quoted in the reply); outbound, what's sent. Empty for emails stored before item 3.2 |
+| `authenticated` | boolean, nullable | Inbound: the sender passed SPF and DKIM, as the delivery reported (item 3.2 part B); order verification by email needs it. Null for emails stored before |
 | `removed` | jsonb | Inbound: the kinds of prohibited data removed from it, for the reply's notice |
 | `attachments` | jsonb | File names; the attachments themselves aren't stored |
 | `received_at` | timestamptz | When it arrived, or a reply was written |

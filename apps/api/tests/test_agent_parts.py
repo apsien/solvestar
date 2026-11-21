@@ -55,6 +55,13 @@ def test_the_resolution_prompt_for_chat_is_v8s_and_email_has_its_own_lines() -> 
     assert "Ask them to reply with the code" in email.text
     assert "everything you write in a turn is sent as one email" in email.text
     assert "type the code here" not in email.text and "You chat" not in email.text
+    assert "starts with a From line" in email.text
+    # v9's lines stay as they were: they're versioned with it.
+    v9 = load_prompt(
+        prompts, "resolution", tenant, tenant.policy, prompts / "resolution/v9.md", "email"
+    )
+    assert "You answer the store's customers by email." in v9.text
+    assert "From line" not in v9.text
 
 
 @pytest.mark.parametrize("name", sorted(PROMPT_VERSIONS))

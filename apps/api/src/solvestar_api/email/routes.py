@@ -7,6 +7,12 @@ Signed as the helpdesk webhooks are (webhooks.py), with the deployment's secret
 In AWS, an adapter in front turns SES's notification into this call (item 4.4); locally,
 `make email` makes it.
 
+The relay also says whether the sender passed SPF and DKIM (X-Email-SPF, X-Email-DKIM:
+`pass` or anything else), as SES's verdicts do, and the signature covers them: they come
+from the delivery, never from inside the email, which a sender could forge (item 3.2 part
+B). An email whose sender passed both is `authenticated`, which order verification by
+email needs (DESIGN.md §14.2).
+
 The email is parsed, its store found from the recipient (the tenants' `email.address`),
 and it's recorded once per Message-ID, as the customer's message in its thread's
 conversation: the thread of the email it replies to (In-Reply-To, then References), or a
@@ -64,12 +70,14 @@ async def inbound(
     request: Request,
     timestamp: Annotated[str, Header(alias="X-Webhook-Timestamp")] = "",
     signature: Annotated[str, Header(alias="X-Webhook-Signature")] = "",
+    spf: Annotated[str, Header(alias="X-Email-SPF")] = "none",
+    dkim: Annotated[str, Header(alias="X-Email-DKIM")] = "none",
 ) -> dict[str, Any]:
     service: EmailService = request.app.state.email
     if service.secret is None:
         raise HTTPException(404, "Inbound email isn't set up")
     body = await request.body()
-    if not signed(service.secret, timestamp, signature, body):
+    if not signed(service.secret, timestamp, signature, signed_content(spf, dkim, body)):
         raise HTTPException(401, "Invalid signature")
     if len(body) > MAX_BYTES:
         raise HTTPException(413, "The email is too large")
@@ -100,6 +108,7 @@ async def inbound(
                 "subject": email.subject,
                 "sender": {"address": email.sender, "name": email.sender_name},
                 "body": redacted.text,
+                "authenticated": spf.lower() == "pass" and dkim.lower() == "pass",
                 "removed": sorted(redacted.kinds),
                 "attachments": email.attachments,
             },
@@ -110,6 +119,11 @@ async def inbound(
     if not stored:  # delivered again at the same moment
         return {"status": "duplicate"}
     return {"status": "stored", "conversation_id": str(conversation.id)}
+
+
+def signed_content(spf: str, dkim: str, raw: bytes) -> bytes:
+    """What the signature covers: the SPF and DKIM results, then the email."""
+    return f"{spf}.{dkim}.".encode() + raw
 
 
 async def _wake(service: EmailService, conversation_id: uuid.UUID) -> None:

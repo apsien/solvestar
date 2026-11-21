@@ -153,6 +153,17 @@ HANDOFF_LEADS = {
     ),
 }
 IDENTITY_TOOLS = {"verify_order", "send_verification_code", "check_verification_code"}
+# Order verification by email (DESIGN.md §14.2): the order's email must be the sender's.
+SENDER_NOT_AUTHENTICATED = (
+    "Not verified: this email's sender couldn't be confirmed (it didn't pass the sender "
+    "checks), so an order can't be verified from it. Offer to verify the customer's account "
+    "with a one-time code instead: it goes to the address on their account."
+)
+SENDER_NOT_THE_EMAIL = (
+    "Not verified: by email, the order's email address must be the address the customer is "
+    "writing from. Offer to verify their account with a one-time code instead: it goes to "
+    "the address on their account."
+)
 TOO_MANY_CODES = (
     "Not sent: too many codes have been requested. Offer to pass the request to the support "
     "team instead."
@@ -524,8 +535,15 @@ class Agent:
         self, conversation: Conversation, block: dict[str, Any], order_id: str, email: str
     ) -> _ToolOutcome:
         """Order-level verification (DESIGN.md §14.2). "No such order" and "wrong email" get
-        the same answer, so the chat cannot be used to find valid order numbers."""
+        the same answer, so the chat cannot be used to find valid order numbers. By email,
+        the email must also be the address the customer is writing from, and that sender
+        must have passed SPF and DKIM; if not, that's said before the order is looked at,
+        so the answer says nothing about the order and isn't a failed attempt."""
         name = block["name"]
+        if conversation.channel == "email":
+            refused = await self._sender_refused(conversation, email)
+            if refused:
+                return _ToolOutcome(name, _tool_result(block["id"], refused), False, "sender")
         failures = await self._store.verification_failures(conversation.id)
         if failures >= MAX_VERIFICATION_FAILURES:
             content = "Not verified: too many failed attempts in this conversation."
@@ -901,6 +919,15 @@ class Agent:
         except UpstreamError as exc:
             logger.warning("Adding to ticket failed for %s: %s", conversation.id, exc)
             await self._store.audit(conversation, "system", "ticket.failed", {"error": str(exc)})
+
+    async def _sender_refused(self, conversation: Conversation, email: str) -> str | None:
+        """Why the email channel can't verify an order with this email, if it can't."""
+        latest = await self._store.latest_inbound_email(conversation.id)
+        if latest is None or not latest.authenticated:
+            return SENDER_NOT_AUTHENTICATED
+        if normalize_email(latest.sender["address"]) != email:
+            return SENDER_NOT_THE_EMAIL
+        return None
 
     async def _customer_email(self, conversation: Conversation) -> str | None:
         """The email on file for the customer verified in this conversation, if any; in an

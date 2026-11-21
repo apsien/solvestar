@@ -18,6 +18,7 @@ Verification level is raised only when a request needs it:
 - Verification state is enforced by the **action executor and tools in code**, not by the model.
 - Attempts are rate-limited, locked out after repeated failures, and audited.
 - The demo includes an inbox page showing one-time codes sent to synthetic customers.
+- **Update (item 3.2):** by email, order-level verification needs the sender to be the order's email and to pass SPF and DKIM, as the delivery reports (the results are part of the signed delivery, never read from the email). A sender that doesn't is told so before the order is looked at, so nothing about the order is revealed and it isn't a failed attempt; a one-time code, answered by reply, works as in chat.
 - **Update (item 2.1):** the code can be requested with just an email address, without an order verified first, so a customer without an order number can still verify. The answer is the same whether or not the address is on an account, so it reveals nothing. Signing in from the brand's website (a signed identity token for logged-in shoppers) became a per-customer integration, chosen once a customer's sign-in system is known (DESIGN.md §14.2): not every store can sign tokens, and the method depends on how its site signs people in.
 
 ## Alternatives considered

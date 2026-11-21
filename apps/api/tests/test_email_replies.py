@@ -10,16 +10,24 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from agent_fakes import FakeSystems, ScriptedGateway, answer
+from agent_fakes import (
+    CUSTOMER_EMAIL,
+    ORDER_ID,
+    FakeSystems,
+    ScriptedGateway,
+    answer,
+    calls,
+    tool_use,
+)
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from solvestar_api.agent.agent import Agent
+from solvestar_api.agent.agent import SENDER_NOT_AUTHENTICATED, SENDER_NOT_THE_EMAIL, Agent
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.email.replies import NOT_SENT, EmailSteps, EmailWork
-from solvestar_api.email.routes import EmailService
+from solvestar_api.email.routes import EmailService, signed_content
 from solvestar_api.main import create_app
 from solvestar_api.retrieval.search import Retriever
 from solvestar_api.settings import Settings
@@ -117,10 +125,17 @@ class Setup:
             transport=httpx2.ASGITransport(app=app), base_url="http://api.test"
         )
 
-    async def deliver(self, body: str, reply_to: str | None = None) -> tuple[str, str]:
-        """An email from Pat to Outdoor: (its Message-ID, its conversation)."""
+    async def deliver(
+        self,
+        body: str,
+        reply_to: str | None = None,
+        sender: str = "Pat Lee <pat.lee@example.com>",
+        authenticated: bool = True,
+    ) -> tuple[str, str]:
+        """An email to Outdoor, from Pat unless `sender` says: (its Message-ID, its
+        conversation). `authenticated`: the sender passed SPF and DKIM."""
         email = EmailMessage()
-        email["From"] = "Pat Lee <pat.lee@example.com>"
+        email["From"] = sender
         email["To"] = SUPPORT
         email["Subject"] = "My order"
         email["Message-ID"] = f"<{uuid.uuid4().hex}@example.com>"
@@ -129,9 +144,12 @@ class Setup:
         email.set_content(body)
         raw = email.as_bytes()
         timestamp = str(int(time.time()))
+        verdict = "pass" if authenticated else "fail"
         headers = {
             "X-Webhook-Timestamp": timestamp,
-            "X-Webhook-Signature": sign(SECRET, timestamp, raw),
+            "X-Webhook-Signature": sign(SECRET, timestamp, signed_content(verdict, verdict, raw)),
+            "X-Email-SPF": verdict,
+            "X-Email-DKIM": verdict,
         }
         response = await self.http.post("/webhooks/email/inbound", content=raw, headers=headers)
         return str(email["Message-ID"]), response.json()["conversation_id"]
@@ -273,3 +291,88 @@ async def test_a_reply_that_cant_be_sent_goes_to_the_team(
             text("SELECT event FROM audit_events WHERE subject = :c"), {"c": conversation_id}
         )
         assert "email.failed" in events.all()
+
+
+# Order verification by email (DESIGN.md §14.2, item 3.2 part B): the order's email must be
+# the sender's, and the sender must have passed SPF and DKIM.
+
+OLIVIA = f"Olivia Johnson <{CUSTOMER_EMAIL}>"  # the fake store's customer, who placed ORDER_ID
+
+
+def _verify(email: str = CUSTOMER_EMAIL) -> object:
+    return calls(tool_use("verify_order", {"order_id": ORDER_ID, "email": email}, "toolu_v"))
+
+
+def _result(setup: Setup, tool_id: str) -> str:
+    request = setup.gateway.resolution_requests()[-1]
+    return next(
+        block["content"]
+        for message in request["messages"]
+        if isinstance(message["content"], list)
+        for block in message["content"]
+        if block.get("type") == "tool_result" and block["tool_use_id"] == tool_id
+    )
+
+
+async def _answer(setup: Setup, conversation_id: str) -> None:
+    await setup.steps.answer((await setup.work(conversation_id)).email_id)
+
+
+async def test_an_authenticated_sender_verifies_their_order_by_writing_from_its_email(
+    setup: Setup,
+) -> None:
+    setup.gateway.replies += [_verify(), answer("Your order is on its way.")]
+    _, conversation_id = await setup.deliver(f"Where is {ORDER_ID}?", sender=OLIVIA)
+
+    await _answer(setup, conversation_id)
+
+    assert _result(setup, "toolu_v").startswith("Verified: the customer placed order")
+    first = setup.gateway.resolution_requests()[0]["messages"][-1]["content"][-1]["text"]
+    assert first == f"From: {OLIVIA}\n\nWhere is {ORDER_ID}?"  # the model sees who wrote
+    assert await setup.store.is_verified(uuid.UUID(conversation_id), ORDER_ID)
+
+
+async def test_a_sender_who_failed_the_checks_cant_verify_an_order(
+    setup: Setup, engine: AsyncEngine
+) -> None:
+    setup.gateway.replies += [_verify(), answer("I'll send you a code instead.")]
+    _, conversation_id = await setup.deliver(
+        f"Where is {ORDER_ID}?", sender=OLIVIA, authenticated=False
+    )
+
+    await _answer(setup, conversation_id)
+
+    assert _result(setup, "toolu_v") == SENDER_NOT_AUTHENTICATED
+    assert not await setup.store.is_verified(uuid.UUID(conversation_id), ORDER_ID)
+    assert await setup.store.verification_failures(uuid.UUID(conversation_id)) == 0  # no guess
+
+
+async def test_an_order_email_other_than_the_senders_cant_verify_it(setup: Setup) -> None:
+    setup.gateway.replies += [_verify(), answer("I'll send you a code instead.")]
+    # Pat writes, authenticated, giving Olivia's address: the order isn't looked at.
+    _, conversation_id = await setup.deliver(f"Where is {ORDER_ID}? It's {CUSTOMER_EMAIL}")
+
+    await _answer(setup, conversation_id)
+
+    assert _result(setup, "toolu_v") == SENDER_NOT_THE_EMAIL
+    assert not await setup.store.is_verified(uuid.UUID(conversation_id), ORDER_ID)
+
+
+async def test_a_one_time_code_comes_back_in_a_reply(setup: Setup) -> None:
+    send = tool_use("send_verification_code", {"email": CUSTOMER_EMAIL}, "toolu_s")
+    setup.gateway.replies += [calls(send), answer("Please reply with the code.")]
+    first, conversation_id = await setup.deliver("Show me my orders", sender=OLIVIA)
+    await _answer(setup, conversation_id)
+    (_, code, _) = setup.systems.notifications_system.sent[-1]
+    check = tool_use("check_verification_code", {"code": code}, "toolu_c")
+    setup.gateway.replies += [calls(check), answer("You're verified.")]
+
+    await setup.deliver(
+        f"Here it is: {code}\n\nOn Fri, Eastwind wrote:\n> Please reply with the code.",
+        reply_to=first,
+        sender=OLIVIA,
+    )
+    await _answer(setup, conversation_id)
+
+    assert "Verified" in _result(setup, "toolu_c")
+    assert await setup.store.account_customer_id(uuid.UUID(conversation_id)) is not None

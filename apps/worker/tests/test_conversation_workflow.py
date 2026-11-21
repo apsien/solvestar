@@ -54,12 +54,17 @@ class Conversation:
     # Emails to answer, by id, oldest first; an answered one's reply is then sent.
     emails: list[EmailWork] = field(default_factory=list)
     answer_failures: int = 0  # answer_email fails this often first
+    # Called while the workflow reads the status (as an email arrives meanwhile).
+    on_state: Callable[[], Any] | None = None
     send_failures: int = 0  # send_email fails this often first
 
     def activities(self) -> list[Callable[..., Any]]:
         @activity.defn(name="state")
         async def state(conversation_id: str) -> ConversationState:
             self.calls.append(f"state:{self.status}")
+            if self.on_state is not None:
+                callback, self.on_state = self.on_state, None
+                await callback()
             wait = REOPEN if self.status == "resolved" else IDLE
             return ConversationState(self.status, wait)
 
@@ -392,3 +397,33 @@ async def test_a_workflow_from_before_email_replays_unchanged() -> None:
     )
 
     await Replayer(workflows=[ConversationWorkflow]).replay_workflow(history)
+
+
+async def test_an_email_that_arrives_while_the_status_is_read_is_answered(
+    env: WorkflowEnvironment,
+) -> None:
+    # The email comes after the workflow found none waiting and before it starts its idle
+    # wait: it must still be answered, not wait a day for the next signal.
+    conversation = Conversation(emails=[EmailWork("answer", "e1")])
+    handles: list[WorkflowHandle[Any, str]] = []
+
+    async def arrives() -> None:
+        conversation.emails.append(EmailWork("answer", "e2"))
+        await handles[0].signal("email")
+
+    async with _worker(env.client, conversation):
+        handles.append(await _start(env.client, "email"))
+        conversation.on_state = arrives
+        async with asyncio.timeout(10):  # time doesn't skip here: no day-long wait
+            while "send:e2-reply" not in conversation.calls:
+                await asyncio.sleep(0.05)
+        await handles[0].terminate()
+
+    assert conversation.calls[:6] == [
+        "answer:e1",
+        "send:e1-reply",
+        "state:active",
+        "answer:e2",
+        "send:e2-reply",
+        "state:active",
+    ]

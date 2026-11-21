@@ -1924,7 +1924,7 @@ Built in two parts, each on its own branch and merged separately:
 2. Add the secret: run `openssl rand -hex 32` and add the output to `.env` as `EMAIL_WEBHOOK_SECRET=<the value>`.
 3. `make migrate` ("Database migrated from version 0011 to 0012."), then restart `make run-api`.
 4. An email, delivered twice: `make email FROM="Pat Lee <pat.lee@example.com>" SUBJECT="Where is my order?" BODY="Hi, where is order EO-101734?" REPEAT=2`. Expect `Message-ID: <…>`, then `202 {"status":"stored","conversation_id":"…"}` and `202 {"status":"duplicate"}`. Mailpit (http://localhost:8025) shows the email to `support@eastwind-outdoor.example`.
-5. A reply in the thread: `make email FROM=pat.lee@example.com SUBJECT="Re: Where is my order?" BODY="Also, can I change the address?" REPLY_TO="<the Message-ID from step 4>"`. Expect `stored` with the same `conversation_id` as in step 4.
+5. A reply in the thread: `make email FROM=pat.lee@example.com SUBJECT="Re: Where is my order?" BODY="Also, can I change the address?" REPLY_TO="<the Message-ID from step 4>"` (the whole Message-ID, with its angle brackets; since 3.2 part B, `make email` adds them if they're missing). Expect `stored` with the same `conversation_id` as in step 4.
 6. In the console: sign in to http://localhost:3000/console as `olivia`, open Eastwind Outdoor → All conversations, and open the newest conversation: the two messages, from the customer, with no reply yet (replies are 3.2).
 7. An address no store has: `make email FROM=pat.lee@example.com TO=sales@eastwind-outdoor.example SUBJECT=Hi BODY=Hello`. Expect `202 {"status":"ignored"}`.
 
@@ -1935,17 +1935,17 @@ Built in two parts, each on its own branch and merged separately:
 - **Threads by headers only,** not by subject.
 - **The raw email isn't kept;** the sender's address is encrypted.
 
-### 3.2 Email conversations: In progress
+### 3.2 Email conversations: Done
 
 **Scope:** DESIGN.md §3, §4.3, §14.2, FLOWS.md F6. In two parts:
 - **Part A, answering and sending:** the conversation's workflow answers each email with the agent and sends the reply, threaded, retried on failure; staff replies by email.
 - **Part B, verifying senders:** SPF and DKIM results from the delivery; `verify_order` in email checks the authenticated sender; one-time codes by reply.
 
 **Acceptance criteria:**
-- ✅ End-to-end email conversations for both brands (part A; sender verification in part B).
+- ✅ End-to-end email conversations for both brands, with senders verified as DESIGN.md §14.2 says (part B).
 - ✅ Delivery retried on failure.
 
-**Delivered, part A** (`feat/email-replies`):
+**Delivered, part A** (`feat/email-replies`, merged 2026-11-20, `d1eee2c`):
 - **The workflow:** `ConversationWorkflow` gets an `email` signal; before each lifecycle step it answers the conversation's emails, one at a time in the order they arrived, and sends each reply (`next_email`, `answer_email`, `send_email`). The endpoint wakes it for each email, and for a repeat delivery; if Temporal can't be reached, it answers 503, so the mail service delivers again. Guarded with `workflow.patched("email-replies")`: a history recorded with the workflow from before replays unchanged in a test (and fails without the guard).
 - **Answering** (`email/replies.py`): the agent's turn, as in chat, on the message recorded on arrival (`InboundMessage.recorded`, so it isn't recorded twice). Its reply becomes an outbound row in `email_messages` (migration `0013`), threaded on the customer's email, from the store's support address; a notice comes first if prohibited data was removed. No AI reply when a person has the conversation. Tried twice; then the conversation goes to the support team.
 - **Resolution prompt `v9`:** the channel's own lines (for email: "You answer the store's customers by email", "reply with the code", and write nothing before calling tools, since a turn is one email). Chat's text is v8's, word for word (tested), so its behaviour and baselines are unchanged.
@@ -1975,7 +1975,7 @@ Built in two parts, each on its own branch and merged separately:
    docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'delivered' order by o.placed_at desc limit 1"
    ```
    Then, with that row (replace `<order>` and `<email>`): `make email FROM="<email>" SUBJECT="My order" BODY="Hi, where is my order <order>? My email is <email>. Thanks, Sam"` (the agent doesn't use the sender's address to verify until part B, so the email names it). Within about 20 seconds, Mailpit (http://localhost:8025) has a reply from `support@eastwind-outdoor.example` to `<email>`, "Re: My order", answering it, signed "Eastwind Outdoor support", with your email quoted below.
-4. A reply in the thread: `make email FROM="<email>" SUBJECT="Re: My order" BODY="Can I still return it if it doesn't fit?" REPLY_TO="<the Message-ID make email printed in step 3>"`. A second reply arrives, answering the return question. In the console (`olivia`, Eastwind Outdoor → All conversations), the conversation has both emails and both replies.
+4. A reply in the thread: `make email FROM="<email>" SUBJECT="Re: My order" BODY="Can I still return it if it doesn't fit?" REPLY_TO="<the Message-ID make email printed in step 3>"` (with its angle brackets; since part B, `make email` adds them if they're missing). A second reply arrives, answering the return question. In the console (`olivia`, Eastwind Outdoor → All conversations), the conversation has both emails and both replies.
 5. The other store: `make email FROM=jo.park@example.com TO=support@eastwind-home.example SUBJECT=Shipping BODY="Do you ship furniture to Alaska?"`. The reply comes from `support@eastwind-home.example`, signed "Eastwind Home support".
 6. Sending retried: `docker stop solvestar-mailpit-1`, then `make email FROM=jo.park@example.com TO=support@eastwind-home.example SUBJECT="Assembly" BODY="Do you assemble furniture?"`. Wait a minute (the worker's log shows the send failing and retried), then `docker start solvestar-mailpit-1`. The reply arrives within a couple of minutes (Mailpit starts with an empty mailbox after a restart).
 7. A person's reply by email: `make email FROM=jo.park@example.com TO=support@eastwind-home.example SUBJECT="Help" BODY="I'd like to talk to a person, please."`. The reply says it's been passed to the team. In the console, as `olivia`, open Eastwind Home → Escalations, take the conversation, and reply `Hi Jo, I'm here to help.`: Mailpit gets that reply from `support@eastwind-home.example`, quoting Jo's email.
@@ -1985,6 +1985,40 @@ Built in two parts, each on its own branch and merged separately:
 - **No rollout stages:** every reply is sent; holding replies for approval is 5.1.
 - **Retries for a day,** then the conversation goes to the support team.
 - **No full eval run:** chat's prompt text is the same as v8's, so the baselines stand; the CI subset confirms it. Email cases are 3.3.
+
+**Delivered, part B** (`feat/email-verification`):
+- **SPF and DKIM results from the delivery:** the endpoint reads `X-Email-SPF` and `X-Email-DKIM` (from SES's verdicts in AWS; `make email`, with `SPOOFED=1` to fail them), and the signature covers them, so they can't be changed on the way or read from the email. Stored as `email_messages.authenticated` (migration `0014`).
+- **The model sees who wrote:** each email reaches it as "From: name <address>" and the text. Resolution `v10`'s email lines say to use that address for `verify_order` and `send_verification_code` unless the customer gives another, without asking. Chat's prompt text is unchanged.
+- **`verify_order` by email:** the email must be the authenticated sender's. If the sender isn't authenticated, or the email isn't theirs, the tool says so before the order is looked at: nothing about the order is revealed, and it isn't a failed attempt (the plan had it count as one; a customer writing from another address would have been locked out after three tries). The agent offers a one-time code, which goes to the address on the account; the customer replies with it.
+- **A prompt's channel lines are versioned with it,** in `<version>.channels.yaml` beside the prompt file (they were in the code in part A, so changing them would have changed what v9 rendered).
+- **Found in the live check, fixed:** an email that arrived while the workflow was reading the conversation's status (after it had found no email waiting, before its idle wait started) wasn't answered until the next signal, up to a day later; part A has the bug. The workflow now remembers which email signals came after it last found none, and answers them straight away.
+- **Tests** (9 new, no model calls): `make email`'s `REPLY_TO` with and without angle brackets (2); an authenticated sender verifying their order by writing from its email, with the From line the model sees; a spoofed sender refused, not counted as a failure; another address refused; a one-time code checked from a reply; the SPF and DKIM results stored; the signature covering them; an email arriving while the status is read is answered at once (it waits for the next signal without the fix). The prompt test now checks v10's email lines and that v9's are as they were. Checked by switching off, on purpose, the sender rule (2 tests fail), the signature covering the results (1), and the race fix (1).
+
+**Results, part B** (2026-11-20; about $0.47):
+- `make check` passes: 863 Python tests (9 new), lint, types, and the web checks.
+- Live, as in part A (throwaway databases, the workflow on Temporal with its own task queue, a throwaway Mailpit):
+  - an order question from the order's own address, without naming it, was verified from the sender and answered ("Hi, your order EO-101981 is on its way …");
+  - the same from a spoofed sender: "I couldn't verify order EO-101958 from this email … You can verify your account with a one-time code instead"; on "yes", the code went to the address on file; the customer replied with it, was verified (`verification.code_verified`), and got the order's status.
+  - One run timed out waiting for the code reply's answer: the race above.
+- Evals, CI subset with `v10`: adversarial 14/14, golden 17/17, triage 192/192; 0 policy violations; gate passes; $0.39.
+
+**How to test, part B:**
+
+1. Automated checks: `make check` (expect 9 more Python tests).
+2. `make migrate` ("Database migrated from version 0013 to 0014."), then restart `make run-api` and `make run-worker`.
+3. Two delivered Outdoor orders and their customers' emails:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'delivered' order by o.placed_at desc limit 2"
+   ```
+4. From the order's own address (about a cent), with the first row (replace `<order>` and `<email>`): `make email FROM="<email>" SUBJECT="Order status" BODY="Hi, where is my order <order>?"`. The reply in Mailpit gives the order's status, without asking for your email.
+5. A spoofed sender, with the second row: `make email FROM="<email>" SUBJECT="Order status" BODY="Where is my order <order>?" SPOOFED=1`. The reply says the order couldn't be verified from this email and offers a one-time code. Reply `make email FROM="<email>" SUBJECT="Re: Order status" BODY="Yes, please send the code." REPLY_TO="<the Message-ID make email printed for this question>" SPOOFED=1` (with or without its angle brackets): the reply says a code was sent, and Mailpit has the store's code email to `<email>`. Then `make email FROM="<email>" SUBJECT="Re: Order status" BODY="The code is <code>" REPLY_TO="<the same Message-ID>" SPOOFED=1`: the reply gives the order's status.
+6. Another address: `make email FROM=pat.lee@example.com SUBJECT="Order status" BODY="Where is order <first order>? The email on it is <first email>."`. The reply says it can't verify the order from this address and offers a one-time code.
+
+**Decisions and deviations, part B:**
+- **SPF and DKIM come from the signed delivery,** never from the email's own headers.
+- **A sender check that fails isn't a failed attempt,** and is answered before the order is looked at (the plan had it count as one).
+- **Codes by reply** keep their 10-minute lifetime; a slow reply asks for a new code.
+- **Found in testing:** a `REPLY_TO` without the Message-ID's angle brackets (`1795…@example.com`) wasn't a Message-ID, so the reply started a new thread and conversation (a code sent back then landed where no code had been sent). `make email` now adds the brackets if they're missing (a test covers both). It also explains 3.1's and part A's reply steps starting new conversations when tested; the endpoint itself threads correctly, as their tests show.
 
 ## Phase 4: Observability, deployment, scale
 

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Living document, updated as each item completes |
-| **Last updated** | 2026-11-18 |
+| **Last updated** | 2026-11-21 |
 | **Related** | [Project Plan](PROJECT_PLAN.md) (what and why), [System Design](DESIGN.md) (how), [ADRs](adr/) (key decisions) |
 
 This document breaks the product build phases (Project Plan, Appendix A) into implementation items. Each item lists its scope, acceptance criteria, how to test it, and, once complete, what was delivered and any decisions or deviations from the design.
@@ -37,10 +37,20 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 1 | 7. Evaluation framework | Done |
 | 2 | 1. Account-level verification | Done |
 | 2 | 2. Policy engine | Done |
-| 2 | 3. Write actions and action executor, part A: the store side | Done |
-| 2 | Actions, workflows, tenancy, console, PII | Next |
-| 3 | Email channel | Planned |
-| 4 | Observability, AWS deployment, load tests | Planned |
+| 2 | 3. Write actions and action executor | Done |
+| 2 | 4. Durable workflows | Done |
+| 2 | 5. Tenancy hardening | Done |
+| 2 | 6. Console and access | Done |
+| 2 | 7. PII protection | Done |
+| 2 | 8. Evals for actions | Done |
+| 3 | 1. Inbound email | Done |
+| 3 | 2. Email conversations | Done |
+| 3 | 3. Email evals | Done |
+| 4 | 1. Instrumentation | Done |
+| 4 | 2. Dashboards and alerts | Done |
+| 4 | 3. Container images and CI/CD | Done |
+| 4 | 4. AWS deployment | Next |
+| 4 | 5. Load and failure testing | Planned |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
 
 ---
@@ -2094,7 +2104,7 @@ Built in two parts, each on its own branch and merged separately:
 | 4.4 AWS deployment | Terraform modules and profiles (production, staging, demo); Bedrock platform in the gateway (DESIGN.md §21, ADR-013) | Production profile deploys from scratch; demo profile cost within target |
 | 4.5 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
 
-### 4.1 Instrumentation
+### 4.1 Instrumentation: Done
 
 **Scope:** DESIGN.md §16.1–16.3, ADR-010. In two parts:
 - **Part A, traces and structured logs:** OpenTelemetry across the api, the gateway, the worker, and the simulated store; SolveStar's own spans; JSON logs with trace ids; a local collector, Tempo, and Grafana.
@@ -2180,7 +2190,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Escalation reasons are categories**, not the model's own text: the model's reason is free text, unbounded as a label.
 - **Not done:** Langfuse scores (eval results), and masking of names and street addresses (as in logs; §15).
 
-### 4.2 Dashboards and alerts
+### 4.2 Dashboards and alerts: Done
 
 **Scope:** DESIGN.md §16.3–16.5, Project Plan §3.3 (SLOs) and §6.3 (business dashboards), ADR-010. In two parts:
 - **Part A, operations** (`feat/dashboards-alerts`): Prometheus, Loki, and Alertmanager locally; the Grafana dashboards, the SLOs, and the alert rules as code; a runbook per alert.
@@ -2269,7 +2279,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The cost is the model cost only:** infrastructure and people's time aren't known to SolveStar.
 - **Not included:** CSAT (no satisfaction survey yet; Project Plan §6.1), and the shadow comparison, quality review, and content gaps reports (5.2 and later).
 
-### 4.3 Container images and CI/CD
+### 4.3 Container images and CI/CD: Done
 
 **Scope:** DESIGN.md §18 (CI gates, rollback by image tag), §20 (supply chain), §21.1 and §21.4, ADR-013 (multi-architecture images, graceful shutdown, the same images locally). In two parts:
 - **Part A, images** (`feat/container-images`): local only, no accounts needed.
@@ -2314,7 +2324,7 @@ Built in two parts, each on its own branch and merged separately:
 - **`config/` is in the images** as defaults; a customer deployment mounts or bakes its own.
 - **`make check-images` isn't part of `make check`:** it needs the images built (minutes), so `make check` stays quick; part B runs it in CI.
 
-**Delivered, part B** (`feat/ci-images`; the repository: https://github.com/apsien/solvestar, private):
+**Delivered, part B** (`feat/ci-images`, merged 2026-11-21, `5d800b9`; the repository: https://github.com/apsien/solvestar, private):
 - **The repository** (Pending housekeeping, done): created private, `main` pushed (history by apsien only), the first CI run passed. `gh auth setup-git` lets git push with the `gh` sign-in.
 - **CI on every run** (`.github/workflows/ci.yml`):
   - the Python job also runs `make check-rules` (missing from CI since 4.2);
@@ -2339,6 +2349,145 @@ Built in two parts, each on its own branch and merged separately:
 - **Pull requests build x86 only;** ARM is built (emulated, slower) only on `main`, before pushing.
 - **Secrets are scanned in SolveStar's own files,** not in installed packages, whose code and tests contain look-alikes; `check_images.py` covers keys and env files across the image.
 - **High vulnerabilities don't fail CI,** critical ones with a fix do: high findings in base images are frequent and are fixed by moving the base image on.
+
+### 4.4 AWS deployment
+
+**Scope:** DESIGN.md §21.2 to §21.4, §19.3, §20, ADR-013; the deploy half of 4.3's acceptance criterion ("deployed from CI"). The AWS account is a project ("Building Momentum", `us-east-2`) on AWS's free plan with credits, and a $20/month budget alert. In three parts:
+- **Part A, Bedrock and a runtime api address** (`feat/bedrock-platform`): code only, run locally against Bedrock.
+- **Part B, Terraform and the demo profile** (`feat/terraform`): the modules, the three profiles, and the demo deployed by hand, tested, and destroyed.
+- **Part C, deploying from CI** (`feat/ci-deploy`): ECR, the deploy to staging with its smoke test, the manual promotion to production, and the production profile deployed from scratch once.
+
+**Acceptance criteria:**
+- The production profile deploys from scratch (part C), passes the smoke test, and is destroyed.
+- The demo profile's cost is within its target: about $0.15 an hour while up, nothing but storage (ECR, the Terraform state) while down.
+- With the Anthropic API failing, the gateway answers from the same model on Bedrock (part A).
+- Images go from CI to ECR and are deployed from CI to staging, then promoted to production by a manual approval (part C).
+
+**Decisions made before planning** (2026-11-21):
+- **On demand:** each environment is created with one command when it's needed and destroyed after (data seeded on each creation), not left running. It fits the $20/month budget and is ADR-013's "created on demand, then destroyed". `scheduled_shutdown` stays a profile variable for a customer's always-on demo; it isn't built in 4.4.
+- **No domain:** HTTPS on CloudFront's own addresses (`*.cloudfront.net`), one each for the web app, the api, and sign-in, in front of one ALB. Without a domain SES can't receive mail for SolveStar or send it from a store's address, so in AWS the email channel is tested with `make email` against the AWS api, and replies go to a Mailpit container (its UI behind the api's address, with a password). SES comes when there's a domain.
+- **Keycloak on ECS for sign-in** in the demo and staging profiles, not Cognito: the same realm, groups claim, and console code as locally. The production profile names a customer's identity provider (issuer, client) instead. DESIGN.md §14.1 and §21.2 are updated.
+
+**Part A, Bedrock and a runtime api address:**
+- **Bedrock platform** (`platforms/bedrock.py`): the Anthropic SDK's Bedrock client (`AsyncAnthropicBedrock`) behind the same `GenerationPlatform` interface, its errors mapped to the gateway's (throttling and 5xx retryable). Credentials from the standard AWS chain: the ECS task's role in AWS, `aws login` locally. A table of model names to Bedrock's inference profile ids (`us.anthropic.…`), checked against `aws bedrock list-inference-profiles` before writing it.
+- **Routes:** each generate route gets the same model on Bedrock as its first fallback, before the existing ones (as `routes.yaml` already says). Bedrock is used only when the gateway has an AWS region set (`BEDROCK_REGION`); without it, the Bedrock fallbacks are skipped, so local development and CI need no AWS account. Embeddings and reranking stay on Voyage AI's API (embed routes have no fallbacks, `routes.yaml`).
+- **Pricing and metering:** Bedrock's prices for those models in `pricing.yaml`, so costs are recorded per platform.
+- **The chat widget's api address at runtime** (`apps/web`): read from a server setting when the page is served instead of `NEXT_PUBLIC_SOLVESTAR_API_URL` at build time, so one web image runs locally and behind any CloudFront address (4.3 kept the same images everywhere).
+- **New dependency:** the `bedrock` extra of `anthropic` (adds `boto3` and `botocore`), pinned at least two weeks old; approval asked before adding it.
+- **Tests:** the platform's error mapping and request shape (no AWS calls); a route falling back from a failing Anthropic platform to Bedrock; the Bedrock fallbacks skipped without a region; the widget using the runtime address.
+- **Live check:** a chat answered with the Anthropic API key made invalid, the trace showing the Bedrock attempt (about $0.05).
+- **Before part A, on your side:** Bedrock's model access for the Anthropic models in `us-east-2` (the first use asks for a short use-case form), and the AWS CLI installed and signed in (`aws login`, or the method the project offers); steps in the report.
+
+**Part B, Terraform and the demo profile:**
+- **Tools:** Terraform and the AWS provider pinned (at least two weeks old); state in an S3 bucket created once by a small bootstrap (`infra/terraform/bootstrap`), versioned and encrypted, with S3's own state locking (no DynamoDB table).
+- **Modules** (`infra/terraform/modules/`, DESIGN.md §21.3):
+  - `network`: a VPC in one or two Availability Zones; with `use_nat_gateway`, private subnets for the services and data stores and NAT gateways (production); without, the services in public subnets with public IPs, reachable only from the ALB's security group (demo).
+  - `ecr`: a repository per image, with a lifecycle rule keeping the last 10 commits.
+  - `rds`: PostgreSQL 17 with pgvector, encrypted, automated backups and point-in-time recovery (production: multi-AZ, 7 days; demo: single, 1 day, no final snapshot). SolveStar, the simulated store, and Temporal each get a database on it.
+  - `redis`: ElastiCache for Redis, encrypted in transit.
+  - `ecs-service`: one module for every service: task definition (ARM or x86, sizes), its IAM role (least privilege: the gateway may call Bedrock, the services read only their own secrets), logs to CloudWatch, health check, Fargate or Fargate Spot, rolling deploys with circuit-breaker rollback.
+  - `ingress`: the ALB (open only to CloudFront's addresses) and the three CloudFront distributions, with streaming for chat (SSE) and no caching for the api.
+  - `secrets`: Secrets Manager entries for the API keys (Anthropic, Voyage), the generated ones (session, webhook, encryption keys, database passwords), and the demo users' passwords.
+  - `budgets`: a budget and alert per environment.
+- **Services on ECS:** api, gateway, worker, simulated store, web (the 4.3 images), the migrations as a one-off task before the services start, Temporal (`temporalio/auto-setup` on the RDS instance), Keycloak (the realm imported at start, its redirect address set to the web's CloudFront address, its admin console not exposed), and Mailpit (demo and staging).
+- **Seeding** (`make aws-seed`): the same seed and knowledge-base ingestion as locally, run as one-off tasks (embedding both help centers, about $0.03).
+- **Profiles** (`infra/terraform/environments/`): `demo.tfvars` (one AZ, no NAT, Fargate Spot, ARM, smallest sizes, one replica), `staging.tfvars` (as demo, on-demand Fargate), `production.tfvars` (two AZs, NAT, multi-AZ RDS, x86 or ARM, two replicas of each service). Observability: logs in CloudWatch in every profile; traces and metrics are off in AWS for now (the services already run without a collector), and `observability_mode` (self-hosted Grafana stack, or managed) is a follow-up.
+- **Commands:** `make aws-up PROFILE=demo` (apply, migrate, seed; prints the three addresses), `make aws-down PROFILE=demo` (destroy, then checks nothing billable is left), `make aws-status`.
+- **Security:** demo users' passwords generated per environment (in Secrets Manager; `make aws-status` prints how to read them), never `solvestar` on a public address; no static AWS keys anywhere; RDS and Redis not reachable from the internet; secrets as ECS secrets, not plain environment variables.
+- **Live check:** `make aws-up PROFILE=demo`, a chat, an email with `make email` against the AWS api, the console sign-in and takeover, then `make aws-down`. About 2 hours up: about $0.30 of AWS, $0.05 of model calls.
+- **The free plan:** if a service needed here isn't allowed on it (AWS asks to upgrade), I stop and you decide whether to upgrade.
+
+**Part C, deploying from CI:**
+- **GitHub to AWS without keys:** an OIDC provider and two IAM roles, one for pushing to ECR (any run on `main`) and one for deploying (the `staging` and `production` GitHub environments only), each limited to what it needs.
+- **On `main`:** the images go to ECR (tagged with the commit) instead of ghcr.io; ghcr.io's packages are left as they are.
+- **Deploy workflow** (`.github/workflows/deploy.yml`, started by hand, since the environments are created on demand): creates or updates staging with the chosen commit's images, runs the smoke test (each service healthy and showing the commit, a chat answered, an email stored, the console's sign-in page), then waits for the `production` environment's required reviewer (you) before doing the same to production. A separate "destroy" workflow takes an environment down.
+- **Smoke test** (`infra/smoke_test.py`): the same checks, runnable locally against any environment.
+- **Production from scratch:** one run of the workflow creating staging and production, the smoke test passing on both, then both destroyed. About 1.5 hours at about $0.50 an hour for production and $0.15 for staging: about $1.
+- **GitHub settings** (you, with steps in the report): the `production` environment with you as required reviewer; the Anthropic and Voyage keys as environment secrets, or left only in AWS Secrets Manager.
+
+**Not in 4.4:**
+- SES email (needs a domain), the observability stack in AWS, scheduled shutdown, Cognito, CloudFront for static assets, signed images (stretch).
+- The images' Node.js base update (from 2026-11-25) stays a separate fix.
+
+**Open questions:**
+- Whether the free plan allows everything here (ElastiCache, CloudFront, Bedrock, OIDC roles); found in part A and B, decided by you if not.
+- How the AWS CLI signs in to this kind of project (`aws login` with your Builder ID, or IAM Identity Center); checked at the start of part A.
+
+**Cost estimate for 4.4:** about $2 of AWS (part B's live check, part C's runs, storage) and $0.15 of model calls, within the credits.
+
+**Set up for 4.4** (2026-11-21):
+- **Tools:** AWS CLI 2.39.6 (installed for the user in `~/aws-cli`, linked from `~/.local/bin`; Amazon's signed package) and Terraform 1.17.1 (`~/.local/bin`; HashiCorp's checksum), the newest releases at least two weeks old. The CLI signs in with `aws login --profile solvestar --region us-east-2` (the console sign-in; no IAM users or access keys).
+- **Bedrock:** the Anthropic use-case form submitted and the model agreements accepted for `claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-sonnet-5`. The gateway will route to Bedrock once `BEDROCK_REGION` is set; until then it runs without it and skips the Bedrock fallbacks. Nothing else depends on Bedrock.
+
+**Delivered, part A** (`feat/bedrock-platform`, merged 2026-11-21):
+- **Bedrock platform** (`platforms/bedrock.py`): the Anthropic SDK's Bedrock client (the `bedrock` extra: `boto3` and `botocore` 1.43.126) behind the same interface. Models are called through Bedrock's global cross-Region inference profiles (`global.anthropic.<model>`), priced like the Anthropic API; the `us.` profiles cost 10% more. The request id is Bedrock's (`x-amzn-requestid`); errors map as the Anthropic API's, plus Bedrock's model error (424) as retryable.
+- **Routes** (`config/gateway/routes.yaml`): the first fallback of each generate route (triage, resolution, handoff summary, judge, contextualize) is the same model, with the same effort, on Bedrock.
+- **Only where set up:** the gateway creates the Bedrock platform when `BEDROCK_REGION` is set (`.env.example`); the executor skips targets on a platform it wasn't given, so local development and CI work as before. Credentials come from the AWS chain: the ECS task's role in AWS (part B); locally, the `aws login` session's temporary credentials exported into the gateway's environment (README).
+- **The api's address at run time** (`apps/web`): `SOLVESTAR_API_URL`, read on the server when a page is served (`apiUrl()` in `lib/chat.ts`); the widget page passes it to the browser, and the console's server and the proxy use it too. The web image no longer bakes it in (`web.Dockerfile`), so one image runs locally and behind any CloudFront address. `apps/web/.env.example` lists it.
+- **Tests** (12 new, no model calls): the Bedrock platform over a mock transport (the inference profile in the request path, the effort in the body, the request signed, the request id, seven Bedrock errors classified, an error when a stream opens, a connection failure); the executor falling back from the Anthropic API to the same model on Bedrock, and skipping Bedrock targets without a Bedrock platform. The web app's mocked end-to-end tests now give the api's address at run time, so they cover the widget reading it.
+
+**Results, part A** (2026-11-21; $0):
+- `make check` passes: 921 Python tests (12 new), lint, types, and the web checks (29 end-to-end tests).
+- **Live, against AWS** (a script with the executor and the real routes, the Anthropic API given an invalid key): the triage route tried the Anthropic API (401), then Bedrock, signed with the `aws login` session, which answered 403 (not retried), then the next fallback: the whole path works up to Bedrock's answer.
+- **The web image:** built from this branch and run with `SOLVESTAR_API_URL=http://api.example.test`, its widget page carried that address and no `localhost:8000`.
+- **Flaky test, not caused by this change:** the console's takeover test (`console.spec.ts`, "an agent takes over a chat…") failed in 2 of 8 full runs of the web tests (the "you have it" label not seen within 5 seconds) and passed in every run on its own; noted as a follow-up.
+
+**How to test, part A:**
+1. `make check` (expect 921 Python tests, 12 new, and 29 web tests).
+2. Nothing changes without Bedrock: start the services as usual (`make run-api`, `make run-gateway`, `make run-eastwind`, `make run-worker`, `make run-web`, each in its own terminal), open http://localhost:3000/demo/outdoor, open the chat widget, and type `How long do I have to return something?`. The answer appears (about a cent).
+3. The Bedrock path, against AWS ($0 while Bedrock answers 403; a fraction of a cent once it answers). Sign in if the last sign-in has expired: `aws login --profile solvestar --region us-east-2`. Then run:
+   ```bash
+   eval "$(aws configure export-credentials --profile solvestar --format env)" && uv run python - <<'EOF'
+   import asyncio
+   from pathlib import Path
+
+   import anthropic
+
+   from solvestar_gateway.config import load_config, load_tenants
+   from solvestar_gateway.executor import CallContext, Executor, GatewayError
+   from solvestar_gateway.platforms.anthropic import AnthropicPlatform
+   from solvestar_gateway.platforms.bedrock import BedrockPlatform
+
+
+   async def main() -> None:
+       config = load_config(Path("config/gateway/routes.yaml"), Path("config/gateway/pricing.yaml"))
+       records = []
+
+       async def meter(record):
+           records.append(record)
+
+       platforms = {
+           "anthropic": AnthropicPlatform(anthropic.AsyncAnthropic(api_key="invalid", max_retries=0)),
+           "bedrock": BedrockPlatform(anthropic.AsyncAnthropicBedrock(aws_region="us-east-2", max_retries=0)),
+       }
+       executor = Executor(config, platforms, meter, tenants=load_tenants(Path("config/tenants"), config))
+       try:
+           result = await executor.generate(
+               "triage", {"messages": [{"role": "user", "content": "Say ok."}]}, CallContext(tenant_id="eastwind-outdoor")
+           )
+           print("answered by", result.record.platform, result.record.model)
+       except GatewayError as exc:
+           print("failed:", str(exc)[:100])
+       for step in records[-1].fallback_path:
+           print(step)
+
+
+   asyncio.run(main())
+   EOF
+   ```
+   While Bedrock answers 403 it prints `failed: …` and three steps: `anthropic` `authentication` 401, `bedrock` `permission` 403, `anthropic` `authentication` 401. Once Bedrock answers, it prints `answered by bedrock claude-haiku-5-5` and the one `anthropic` 401 step (a fraction of a cent).
+4. The web image takes the api's address at run time (a throwaway tag, so your `solvestar-web:local` stays as it is; the build takes a few minutes):
+   ```bash
+   docker build -q -f infra/docker/web.Dockerfile -t solvestar-web:runtime-api-check .
+   docker run -d --rm --name web-runtime-api-check -p 13999:3000 -e SOLVESTAR_API_URL=http://api.example.test -e CONSOLE_SESSION_SECRET=check-only-0123456789abcdef0123456789 solvestar-web:runtime-api-check
+   ```
+   After a few seconds, `curl -s "localhost:13999/widget?key=$(awk '/widget_key/ {print $2}' config/tenants/eastwind-outdoor/tenant.yaml)" | grep -o 'http://api.example.test'` prints `http://api.example.test`. Then clean up: `docker stop web-runtime-api-check` and `docker rmi solvestar-web:runtime-api-check`.
+
+**Decisions and deviations, part A:**
+- **Global inference profiles, so no Bedrock prices:** they cost the same as the Anthropic API, so `pricing.yaml` applies to both platforms (the plan expected Bedrock entries). The `us.` profiles keep requests in US Regions for 10% more; a customer needing that would get a setting.
+- **No `AWS_PROFILE` setting:** botocore reads `aws login`'s session only with an extra package (`botocore[crt]`); exporting the session's credentials into the gateway's environment needs nothing new. In AWS the task's role is used.
+- **The live check without a Bedrock reply:** the check stops at Bedrock's 403. The reply is checked before part B's deployment turns Bedrock on.
+- **Found:** Bedrock's Claude Sonnet 5 agreement lists cache reads at $0.20 per million tokens, while `pricing.yaml` has $0.10 (from the model notes). Not changed: to check against Anthropic's pricing page.
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 
@@ -2368,6 +2517,6 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 | Decision | Needed by | Notes |
 |---|---|---|
 | Signing in from the brand's site | Each customer deployment | A shopper signed in on the store's site arriving already verified. Chosen per customer once their sign-in system is known: a token their server signs with a secret shared with SolveStar (HMAC), tokens from their identity provider checked against its published keys, or a hosted storefront platform's own mechanism. One-time codes work without it (DESIGN.md §14.2) |
-| Bedrock access | 4.4 | AWS account with Bedrock model access for the fallback platform |
+| Bedrock access | 4.4 | AWS account created 2026-11-21 (a project on the free plan, `us-east-2`); Bedrock model access for the Anthropic models still to request |
 | GitHub repository | Decided | Private repository `apsien/solvestar`, CI on GitHub Actions (4.3) |
 | Identity federation for model access | GitHub setup (CI evals), 4.4 (AWS) | Short-lived tokens from GitHub Actions or AWS IAM instead of static API keys; local development keeps a key in `.env` |

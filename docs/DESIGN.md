@@ -372,6 +372,8 @@ Tenants can override routes (e.g. a customer that requires Bedrock-only). As bui
 | Hedging (optional) | For triage only: second request after p95 latency, first response wins |
 | Mid-stream failure | If a stream fails after text was sent to the customer, the turn is closed gracefully and retried as a new turn; never silently spliced |
 
+As built (4.4 part A): every generate route's first fallback is the same model on Bedrock (`platforms/bedrock.py`, the Anthropic SDK's Bedrock client), through Bedrock's global cross-Region inference profiles (`global.anthropic.<model>`), which are priced like the Anthropic API. The gateway uses Bedrock only when `BEDROCK_REGION` is set; elsewhere the executor skips targets on a platform it wasn't given. Credentials come from the AWS chain: the ECS task's role in AWS, the `aws login` session's exported credentials locally.
+
 ### 6.4 Refusals and safety stops
 
 Responses are checked for `stop_reason` before use. Refusals are handled with the API's refusal fallback mechanism where the model and platform support it; otherwise the gateway returns a typed `refused` result and the agent escalates with a neutral customer message.

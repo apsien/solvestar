@@ -80,6 +80,12 @@ The users, their roles (groups `/roles/…`) and stores (groups `/stores/…`) a
 
 In the console, a store's Escalations list the conversations handed to the team. Open one and "Take over" to chat with the customer live: your replies appear in their chat widget within a few seconds and are added to the helpdesk ticket. "Release" puts it back in the queue. Supervisors (`sam`) also see Approvals, the changes the store's policy sends for a decision, and the Dashboard: the store's conversations, automated resolution rate, escalations by reason, and model cost over the last 7, 30, or 90 days; admins (`ada`) also see Settings, the chat widget's colour and logo, and the store's policy for the agent's actions, where each save is a new version the agent uses from its next message.
 
+The gateway can fall back to the same Claude model on Amazon Bedrock when the Anthropic API fails. Locally this is off (the Bedrock fallbacks are skipped). To turn it on, sign in with the AWS CLI (`aws login --profile solvestar --region us-east-2`), set `BEDROCK_REGION=us-east-2` in `.env`, and start the gateway with the sign-in's temporary credentials in its environment. They expire after about 15 minutes; after that the Bedrock fallbacks fail and the next fallback is used, until the gateway is started again this way:
+
+```bash
+eval "$(aws configure export-credentials --profile solvestar --format env)" && make run-gateway
+```
+
 The helpdesk can tell SolveStar when a ticket changes, so a solved ticket resolves its conversation straight away rather than at the next 15-minute check. To turn this on locally, add a signing secret per store for both sides to `.env`, then restart `make run-api` and `make run-eastwind`:
 
 ```bash

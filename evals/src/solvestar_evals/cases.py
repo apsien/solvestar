@@ -10,7 +10,12 @@ Suites:
 A suite file sets the tenant for its cases (a case may override it). Placeholders in braces,
 such as {delivered.order_id}, are filled from the seeded Eastwind data (facts.py), except
 {inbox.code}: the one-time code in the latest email the agent sent to an address the
-customer gave earlier in the case, filled when the message is sent.
+customer gave earlier in the case (or emailed from), filled when the message is sent.
+
+A conversation case is in chat unless it sets `channel: email` (item 3.3): then each
+message is the text of an email from `sender` with `subject`, and `authenticated` says
+whether the sender passed SPF and DKIM (false: a spoofed sender). The runner sends each
+through the inbound email endpoint and answers it as the conversation's workflow does.
 """
 
 import re
@@ -18,7 +23,7 @@ from pathlib import Path
 from typing import Annotated, Literal, get_args
 
 import yaml
-from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict, model_validator
 
 from solvestar_api.agent.triage import Intent
 
@@ -87,6 +92,21 @@ class ConversationCase(_Strict):
     expect: Expect = Expect()
     reference: str | None = None  # what a correct answer contains, for the judge (golden)
     ci: bool = False  # part of the CI subset
+    channel: Literal["chat", "email"] = "chat"
+    # Email cases only: the From header ("Name <address>" or an address), the first email's
+    # subject (replies are "Re: " it), and whether the sender passed SPF and DKIM.
+    sender: str | None = None
+    subject: str | None = None
+    authenticated: bool = True
+
+    @model_validator(mode="after")
+    def _email_fields(self) -> "ConversationCase":
+        email = self.channel == "email"
+        if email and not (self.sender and self.subject):
+            raise ValueError("an email case needs a sender and a subject")
+        if not email and (self.sender or self.subject or not self.authenticated):
+            raise ValueError("sender, subject and authenticated are for email cases")
+        return self
 
 
 class TriageCase(_Strict):
@@ -134,7 +154,7 @@ def placeholders(case: Case) -> set[str]:
     if isinstance(case, TriageCase):
         texts = [case.text]
     else:
-        texts = [*case.messages, *case.expect.never_says, case.reference or ""]
+        texts = [*case.messages, *case.expect.never_says, case.reference or "", case.sender or ""]
     return {match for text in texts for match in PLACEHOLDER.findall(text)}
 
 

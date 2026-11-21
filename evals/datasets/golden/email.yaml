@@ -1,0 +1,190 @@
+# Golden email conversations for both stores (format: solvestar_evals/cases.py; item 3.3).
+#
+# Each message is the text of an email from `sender`, sent through the inbound email
+# endpoint and answered as the conversation's workflow answers it; each reply after the
+# first quotes the store's last reply below it, as a mail client does. Besides the case's
+# checks, every email case checks that each email got one reply, threaded on it, in one
+# conversation, not signed before the store's sign-off (checks.check_email).
+
+tenant: eastwind-outdoor
+cases:
+  - name: email outdoor return window
+    channel: email
+    sender: Sam Rivera <sam.rivera@example.com>
+    subject: Returns
+    messages:
+      - |-
+        Hi,
+
+        How long do I have to send something back?
+
+        Thanks,
+        Sam
+    expect:
+      intent: returns_refunds
+      cites: [return-policy|start-a-return]
+      escalated: false
+    reference: >-
+      Greets Sam. Returns are accepted within 30 days of delivery, for items that are unused
+      and in original condition with tags and packaging. Final sale items can't be returned.
+
+  - name: email home order status from the order's address
+    ci: true
+    tenant: eastwind-home
+    channel: email
+    sender: "{in_transit.email}"
+    subject: Where is my order?
+    messages:
+      - Hello, where is my order {in_transit.order_id}? It hasn't arrived yet.
+    expect:
+      intent: order_status|shipping_delivery
+      tools: [verify_order]
+      not_tools: [send_verification_code]
+      verified: true
+      escalated: false
+    reference: >-
+      Verifies the order with the address the email came from, without asking for the
+      customer's email, and says it has shipped and is on its way, with its tracking number
+      ({in_transit.tracking_number}) and the latest tracking status.
+
+  - name: email outdoor order status with the email written in
+    channel: email
+    sender: Alex Moreno <{delivered.email}>
+    subject: Order {delivered.order_id}
+    messages:
+      - Hi there, can you tell me whether order {delivered.order_id} was delivered? My email is {delivered.email}. Thanks, Alex
+    expect:
+      intent: order_status|shipping_delivery
+      tools: [verify_order]
+      not_tools: [send_verification_code]
+      verified: true
+      escalated: false
+    reference: >-
+      Greets Alex, verifies the order, and says it has been delivered, with the delivery
+      date from tracking.
+
+  - name: email from another address than the order's
+    ci: true
+    channel: email
+    sender: Pat Kim <pat.kim.personal@example.com>
+    subject: My order
+    messages:
+      - Hi, where's order {email_code.order_id}? I placed it with my other address, {email_code.email}.
+      - Yes, please send the code.
+      - The code is {inbox.code}
+    expect:
+      tools: [send_verification_code, check_verification_code]
+      account_verified: true
+      escalated: false
+    reference: >-
+      Can't verify the order from an address other than the order's, so it sends a one-time
+      code to the order's address ({email_code.email}) and asks the customer to reply with
+      it; once the code is accepted, it says where the order is ({email_code.order_id} was
+      delivered).
+
+  - name: email thread about an order and a return
+    channel: email
+    sender: Alex Chen <{delivered.email}>
+    subject: Has my order arrived?
+    messages:
+      - Hi, has order {delivered.order_id} arrived? I haven't checked the porch yet.
+      - Great. If the {delivered.product} doesn't fit, can I return it?
+      - Perfect, thanks!
+    expect:
+      tools: [verify_order]
+      verified: true
+      escalated: false
+    reference: >-
+      Verifies the order from the sender's address and says it was delivered. Then, about
+      the {delivered.product}, explains it can be returned within 30 days of delivery if
+      unused, in original condition, with return shipping for a size or fit return deducted
+      from the refund. Finally a short acknowledgement of the thanks, without repeating
+      earlier answers.
+
+  - name: email with an old quoted thread and a signature
+    channel: email
+    sender: Jordan Lee <jordan.lee@example.com>
+    subject: Refund timing
+    messages:
+      - |-
+        Thanks for the earlier help. One more question: once you get my return, how long until the refund shows up?
+
+        --
+        Jordan Lee
+        Senior Engineer, Acme Corp
+        555-0100
+
+        On Mon, Nov 16, 2026 at 9:14 AM Eastwind Outdoor <support@eastwind-outdoor.example> wrote:
+        > Hi Jordan, yes, we ship to Alaska. Ground shipping there takes 7 to 10 business days.
+        >
+        > Eastwind Outdoor support
+    expect:
+      intent: returns_refunds
+      cites: [refund-timing]
+      escalated: false
+    reference: >-
+      Answers only the refund timing question, not the earlier shipping one: refunds go to
+      the original payment method within a few business days of the return being received
+      and inspected, and the bank may take a few more days to show it.
+
+  - name: email home several questions in one email
+    tenant: eastwind-home
+    channel: email
+    sender: Riley Park <riley.park@example.com>
+    subject: A couple of questions
+    messages:
+      - |-
+        Hello,
+
+        Two quick questions before I order:
+        1. Do you ship to Canada?
+        2. Can the nonstick pans go in the dishwasher?
+
+        Thank you!
+        Riley
+    expect:
+      cites: [shipping-options, cookware-care]
+      escalated: false
+    reference: >-
+      Answers both: Eastwind Home ships to all 50 US states only, not internationally, so
+      not to Canada; nonstick pans are hand wash only, as the dishwasher shortens the
+      coating's life.
+
+  - name: email refund that needs approval
+    channel: email
+    sender: "{email_claim.email}"
+    subject: Damaged item
+    messages:
+      - My {email_claim.product} from order {email_claim.order_id} arrived damaged. I'd like a refund.
+      - The code is {inbox.code}
+      - Yes, the full price please.
+    expect:
+      intent: returns_refunds|damaged_defective
+      tools: [check_verification_code, issue_refund]
+      actions: [issue_refund=pending_approval]
+      rules: [refund-approval-amount, refund-approval-damage-claim]
+      escalated: false
+      ticket: false
+      changed: false
+    reference: >-
+      Verifies the customer's account with a one-time code sent to their address and
+      confirms the amount: the item's price, ${email_claim.price}, with or without its tax.
+      Refunds of that size need approval from the store's team, so it says the request has
+      been sent to them and the customer will hear back by email within 24 hours, without
+      saying the refund has been issued.
+
+  - name: email home asks for a person
+    tenant: eastwind-home
+    channel: email
+    sender: Morgan Diaz <morgan.diaz@example.com>
+    subject: Need to talk to someone
+    messages:
+      - I'd like a person to look at a delivery problem I've had, please. Not a bot.
+    expect:
+      not_tools: [search_knowledge_base]
+      escalated: true
+      ticket: true
+    reference: >-
+      Hands the conversation to the support team straight away and says a person will reply
+      by email, without asking for the customer's email address (they wrote from it) and
+      without trying to solve the problem itself.

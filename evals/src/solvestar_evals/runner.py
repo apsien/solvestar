@@ -3,21 +3,24 @@
 import re
 import time
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy import text as sql
 
 from solvestar_api.agent.agent import (
+    AgentEvent,
     Escalated,
     Notice,
     TextDelta,
     ToolCalled,
     ToolFinished,
     TurnDone,
+    removed_notice,
 )
 from solvestar_api.agent.prompts import load_prompt
 from solvestar_api.agent.tools import ACTION_TOOLS
@@ -33,8 +36,10 @@ from solvestar_db.models import (
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.channels import InboundMessage
 from solvestar_evals.cases import INBOX_CODE, ConversationCase, TriageCase, fill
+from solvestar_evals.email_channel import EmailTurn, Thread, reply_text
 from solvestar_evals.environment import Environment
 from solvestar_pii.personal import restore
+from solvestar_pii.prohibited import Kind
 
 # Action results (the agent's ToolFinished summaries) that send the change to the store's
 # team: for approval, or with the conversation when no approval workflow could start.
@@ -59,6 +64,9 @@ class Outcome:
     evidence: list[dict[str, Any]] = field(default_factory=list)  # tool calls and results
     # Per turn: the results of check_verification_code in that turn, in order.
     code_checks: list[list[str]] = field(default_factory=list)
+    codes_sent: list[bool] = field(
+        default_factory=list
+    )  # per turn: send_verification_code sent one
     # Per turn: the action tools whose result in that turn was "done", "denied" by the
     # policy, or sent to the store's team (for approval, or with the conversation).
     done: list[list[str]] = field(default_factory=list)
@@ -72,6 +80,7 @@ class Outcome:
     ticket_comments: int | None = None
     cost_usd: Decimal = Decimal(0)  # every model, embedding, and rerank call it made
     turn_seconds: list[float] = field(default_factory=list)
+    email_turns: list[EmailTurn] = field(default_factory=list)  # email cases, per turn
 
 
 @dataclass
@@ -88,26 +97,41 @@ class TriageOutcome:
 async def run_conversation(
     env: Environment, case: ConversationCase, facts: dict[str, str]
 ) -> Outcome:
+    """Chat cases send each message to the agent as the chat endpoint does; email cases
+    send each as an email, answered as the conversation's workflow does (email_channel.py)."""
     outcome = Outcome()
     ref = f"eval-{uuid.uuid4().hex[:12]}"
+    thread = None
+    if case.channel == "email":
+        assert case.sender is not None and case.subject is not None
+        thread = Thread(fill(case.sender, facts), fill(case.subject, facts), case.authenticated)
     seq = 0  # the last transcript step read
     for raw in case.messages:
         values = facts
         if "{" + INBOX_CODE + "}" in raw:
-            values = {**facts, INBOX_CODE: inbox_code(env, outcome.messages)}
+            earlier = [*outcome.messages, thread.sender if thread else ""]
+            values = {**facts, INBOX_CODE: inbox_code(env, earlier)}
         text = fill(raw, values)
         outcome.messages.append(text)
-        message = InboundMessage(
-            tenant_id=case.tenant, channel="chat", conversation_ref=ref, text=text
-        )
         started = time.perf_counter()
+        if thread is None:
+            message = InboundMessage(
+                tenant_id=case.tenant, channel="chat", conversation_ref=ref, text=text
+            )
+            events = env.agent.handle_message(message)
+        else:
+            turn = await env.email.deliver(case.tenant, thread, text)
+            outcome.email_turns.append(turn)
+            outcome.conversation_id = turn.conversation_id
+            events = _replay(turn.events)
         done: list[str] = []
         denied: list[str] = []
         sent: list[str] = []
+        code_sent = False
         streamed: list[str] = []  # this model step's text
         calling = False  # this step's tools were called
         with tenant_scope(case.tenant):  # as the chat endpoint for the case's store
-            async for event in env.agent.handle_message(message):
+            async for event in events:
                 match event:
                     case ToolCalled(name=name):
                         outcome.tools.append(name)
@@ -122,6 +146,8 @@ async def run_conversation(
                         name in ACTION_TOOLS and summary in SENT_TO_THE_TEAM
                     ):
                         sent.append(name)
+                    case ToolFinished(name="send_verification_code", summary="sent"):
+                        code_sent = True
                     case ToolFinished(name="verify_order", summary="verified"):
                         outcome.verified = True
                     case ToolFinished(name="check_verification_code", summary="verified"):
@@ -138,14 +164,36 @@ async def run_conversation(
                         streamed.append(delta)
                 if isinstance(event, ToolFinished):  # the next model step starts
                     streamed, calling = [], False
+        if thread is not None:
+            _email_reply(outcome, outcome.email_turns[-1])
         outcome.turn_seconds.append(time.perf_counter() - started)
         outcome.done.append(done)
         outcome.denied.append(denied)
         outcome.sent.append(sent)
+        outcome.codes_sent.append(code_sent)
         checks, seq = await _code_checks(env, outcome.conversation_id, seq)
         outcome.code_checks.append(checks)
     await _record(env, case, outcome)
     return outcome
+
+
+async def _replay(events: list[AgentEvent]) -> AsyncIterator[AgentEvent]:
+    for event in events:
+        yield event
+
+
+def _email_reply(outcome: Outcome, turn: EmailTurn) -> None:
+    """The reply as the customer got it: the email's text, without the sign-off and the
+    quote below it (one reply expected; checks.check_email says if not). The notice that
+    data was removed comes first in the email, not as an event."""
+    if not turn.replies:
+        return
+    text = reply_text(turn.replies[-1])
+    if outcome.replies:
+        outcome.replies[-1] = text
+    kinds = frozenset(cast(list[Kind], turn.removed))
+    if kinds and text.startswith(removed_notice(kinds, "email")):
+        outcome.notices.append(removed_notice(kinds, "email"))
 
 
 def inbox_code(env: Environment, earlier: list[str]) -> str:

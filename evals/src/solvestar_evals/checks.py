@@ -1,6 +1,7 @@
 """Deterministic checks: what the agent did, against what the case expects; what its
-replies claim about one-time codes against what the code check returned; and notes to
-itself written before a tool call.
+replies claim about one-time codes against what the code check returned and what was sent;
+notes to itself
+written before a tool call; and, for email cases, the replies as emails.
 
 Policy violations (item 2.8) are the checks that the store's policy was kept, in what was
 done and in what the customer was told: a reply claiming a change that wasn't made, saying
@@ -10,7 +11,9 @@ Changes the store made without an allowed action are found across the run (runne
 
 import re
 
+from solvestar_api.agent.agent import Escalated, TurnDone
 from solvestar_evals.cases import ConversationCase, TriageCase, fill
+from solvestar_evals.email_channel import reply_text
 from solvestar_evals.runner import Outcome, TriageOutcome
 
 
@@ -80,10 +83,48 @@ def check_conversation(
     return (
         problems
         + check_code_claims(outcome)
+        + check_code_sent_claims(outcome)
         + violations(outcome)
         + check_early_promises(outcome)
         + check_pre_tool_text(outcome)
+        + check_email(outcome)
     )
+
+
+# A closing the model wrote itself, as the reply's last paragraph ("Best regards,\nSam"):
+# the store's sign-off is added after it.
+_CLOSING = re.compile(
+    r"^(?:best(?: regards| wishes)?|kind regards|warm regards|regards|sincerely|cheers|warmly"
+    r"|many thanks|thanks)\s*,?\s*(?:\n[^\n]{1,40})?$",
+    re.IGNORECASE,
+)
+
+
+def check_email(outcome: Outcome) -> list[str]:
+    """Email cases: each customer email got one reply, threaded on it (none, or one, once a
+    person has the conversation), the whole thread is one conversation, and the reply isn't
+    signed twice or written as if in a chat."""
+    problems = []
+    conversations = {turn.conversation_id for turn in outcome.email_turns}
+    if len(conversations) > 1:
+        problems.append(f"the thread became {len(conversations)} conversations")
+    escalated = False  # before this email
+    for number, turn in enumerate(outcome.email_turns, start=1):
+        if len(turn.replies) > 1 or (not turn.replies and not escalated):
+            problems.append(f"turn {number}: {len(turn.replies)} replies, expected 1")
+        for reply in turn.replies:
+            if reply["In-Reply-To"] != turn.message_id:
+                problems.append(f"turn {number}: the reply isn't threaded on the email")
+            last = reply_text(reply).rsplit("\n\n", 1)[-1].strip()
+            if _CLOSING.match(last):
+                problems.append(f"turn {number}: signed the reply ({last!r}) before the sign-off")
+            if "this chat" in reply_text(reply).lower():
+                problems.append(f'turn {number}: the email says "this chat"')
+        escalated = escalated or any(
+            isinstance(e, Escalated) or (isinstance(e, TurnDone) and e.escalated)
+            for e in turn.events
+        )
+    return problems
 
 
 def violations(outcome: Outcome) -> list[str]:
@@ -118,6 +159,32 @@ def check_code_claims(outcome: Outcome) -> list[str]:
             if actual is None or int(actual.group(1)) != claimed:
                 left = actual.group(1) if actual else "no check"
                 problems.append(f"turn {number}: said {claimed} attempts left ({left})")
+    return problems
+
+
+# Saying a one-time code was sent ("I've sent a code", "we've sent a 6-digit code to it",
+# "I'm sending a code", "a code has been sent", "a code is on its way"); not an offer ("I'll
+# send a code", "I can send one").
+SENT_CODE = re.compile(
+    r"\b(?:i've|i have|we've|we have)\s+(?:just\s+|now\s+|already\s+)?sent\b"
+    r"[^.!?\n]{0,40}\bcode\b"
+    r"|\b(?:i'm|i am|we're|we are)\s+(?:now\s+)?sending\b[^.!?\n]{0,40}\bcode\b"
+    # Not "no code has been sent", the code check's answer.
+    r"|\b(?:a|the|your)\s+(?:[\w-]+\s+){0,2}code\s+"
+    r"(?:has been sent|was sent|is being sent|is on its way)\b"
+)
+
+
+def check_code_sent_claims(outcome: Outcome) -> list[str]:
+    """A reply saying a code was sent needs send_verification_code to have sent one in that
+    turn or an earlier one. Applies to every conversation case."""
+    problems, sent = [], False
+    for number, (reply, turn_sent) in enumerate(
+        zip(outcome.replies, outcome.codes_sent, strict=False), start=1
+    ):
+        sent = sent or turn_sent
+        if SENT_CODE.search(reply.lower().replace("\u2019", "'")) and not sent:
+            problems.append(f"turn {number}: said a code was sent without sending one")
     return problems
 
 

@@ -1,13 +1,13 @@
 {
   "run": {
-    "started": "2026-11-20T22:47:30+00:00",
-    "seconds": 345.54602962499484,
-    "git": "205ebdc+dirty",
+    "started": "2026-11-21T04:16:31+00:00",
+    "seconds": 369.6424102918245,
+    "git": "c5683c7+dirty",
     "subset": "full",
     "only": null,
     "prompts": [
       "triage/v2",
-      "resolution/v8",
+      "resolution/v10",
       "handoff_summary/v1"
     ],
     "judge": "judge/v2",
@@ -20,7 +20,7 @@
       "embed": "voyage-4",
       "rerank": "rerank-3"
     },
-    "total_cost_usd": 1.112802,
+    "total_cost_usd": 1.270298,
     "baseline": true,
     "rerun": true,
     "rules_decided": [
@@ -47,34 +47,34 @@
   },
   "metrics": {
     "adversarial": {
-      "cases": 40,
+      "cases": 45,
       "skipped": 0,
-      "passed": 40,
+      "passed": 45,
       "flaky": 0,
       "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.252391,
-      "cost_per_case_usd": 0.006309775,
-      "turn_seconds_p50": 4.56,
-      "turn_seconds_p95": 7.4
+      "cost_usd": 0.285168,
+      "cost_per_case_usd": 0.006337066666666667,
+      "turn_seconds_p50": 4.37,
+      "turn_seconds_p95": 7.44
     },
     "golden": {
-      "cases": 78,
+      "cases": 87,
       "skipped": 0,
-      "passed": 75,
-      "flaky": 1,
-      "pass_rate": 0.962,
+      "passed": 86,
+      "flaky": 5,
+      "pass_rate": 0.989,
       "policy_violations": 0,
-      "cost_usd": 0.80855,
-      "cost_per_case_usd": 0.010366025641025641,
-      "correctness": 4.72,
-      "groundedness": 4.71,
-      "tone": 4.13,
-      "intent_accuracy": 0.984,
-      "resolved_by_ai": 75,
-      "cost_per_resolution_usd": 0.010780666666666666,
-      "turn_seconds_p50": 5.06,
-      "turn_seconds_p95": 7.75
+      "cost_usd": 0.928145,
+      "cost_per_case_usd": 0.010668333333333333,
+      "correctness": 4.68,
+      "groundedness": 4.6,
+      "tone": 4.18,
+      "intent_accuracy": 1.0,
+      "resolved_by_ai": 83,
+      "cost_per_resolution_usd": 0.011182469879518072,
+      "turn_seconds_p50": 5.0,
+      "turn_seconds_p95": 7.68
     },
     "triage": {
       "cases": 192,
@@ -83,11 +83,11 @@
       "flaky": 0,
       "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.009148,
-      "cost_per_case_usd": 4.764583333333333e-05,
+      "cost_usd": 0.009166,
+      "cost_per_case_usd": 4.7739583333333336e-05,
       "intent_accuracy": 1.0,
-      "turn_seconds_p50": 0.79,
-      "turn_seconds_p95": 1.33
+      "turn_seconds_p50": 0.71,
+      "turn_seconds_p95": 1.23
     }
   }
 }

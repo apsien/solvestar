@@ -5,7 +5,7 @@ uv run python -m solvestar_evals [--suite golden,adversarial,triage] [--ci] [--o
     [--keep] [--update-baseline] [--compare RESULTS_JSON] [--no-rerun]
 
 Runs in its own environment (environment.py): needs Postgres and Redis (`make up`) and the
-API keys in .env. Calls the real models: about $1.20 for everything, about $0.30 for the
+API keys in .env. Calls the real models: about $1.30 for everything, about $0.35 for the
 CI subset (--ci). A failed golden case is run once more unless --no-rerun (results.py).
 Exits with status 1 when the gate fails (results.py).
 """

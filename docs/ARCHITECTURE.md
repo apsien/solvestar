@@ -300,5 +300,6 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Email channel: inbound, deduplicated and threaded | ✅ | 3.1 |
 | Email channel: replies and the workflow | ✅ | 3.2 part A |
 | Email channel: verifying senders (SPF, DKIM) | ✅ | 3.2 part B |
+| Email evals: golden and adversarial email cases through the real email path | ✅ | 3.3 |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

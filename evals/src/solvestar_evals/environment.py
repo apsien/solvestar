@@ -4,9 +4,9 @@ Each run creates two throwaway databases next to the configured ones (solvestar_
 eastwind_eval), migrates and syncs tenants, seeds the simulated store with a fixed seed,
 runs the LLM gateway and the simulated Eastwind API in this process (their FastAPI apps,
 called without a network port; the store keeps the email it sends in memory), ingests both
-help centers, and drops the databases at the end unless asked to keep them. It needs
-Postgres and Redis (`make up`) and the API keys in .env; it never touches the solvestar or
-eastwind_commerce databases.
+help centers, sets up the email path for email cases (email_channel.py), and drops the
+databases at the end unless asked to keep them. It needs Postgres and Redis (`make up`) and
+the API keys in .env; it never touches the solvestar or eastwind_commerce databases.
 """
 
 import asyncio
@@ -43,6 +43,7 @@ from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import load_tenant_configs
 from solvestar_api.tenants.sync import sync_tenants
 from solvestar_db.models import Approval
+from solvestar_evals.email_channel import EmailChannel
 from solvestar_gateway.main import create_app as create_gateway_app
 from solvestar_gateway.settings import Settings as GatewaySettings
 from solvestar_pii import crypto
@@ -65,6 +66,7 @@ class Environment:
     services: Services
     agent: Agent
     mail: list[EmailMessage]  # what the simulated store emailed its customers
+    email: EmailChannel  # for email cases
     eastwind_engine: Engine  # the seeded store, for facts
     stores: dict[str, str]  # tenant -> store
     routes: dict[str, str]  # gateway route -> primary model, as run
@@ -136,10 +138,12 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
             agent = Agent(
                 engine, gateway, services.retriever, services, tenants, settings, _Waiting()
             )
+            email = EmailChannel(services, agent)
             try:
                 mail = eastwind_app.state.mailer.sent
-                yield Environment(services, agent, mail, eastwind_engine, stores, routes)
+                yield Environment(services, agent, mail, email, eastwind_engine, stores, routes)
             finally:
+                await email.close()
                 await engine.dispose()
                 eastwind_engine.dispose()
                 if not options.keep:

@@ -872,6 +872,10 @@ A case can name the policy rules that must decide its action (`rules`), checked 
 
 Since 2.8, a case also fails (without counting as a violation) when a reply promised a change ("I'll refund $30") before the turn the policy denied it or sent it for a review; resolution prompt `v8` says not to promise a refund before the result.
 
+As built in 3.3: **email cases** in the golden and adversarial suites (`channel: email`, a sender and a subject; `authenticated: false` for a spoofed sender). Each email goes through the signed inbound endpoint and is answered and sent by the same steps the conversation's workflow runs, without Temporal; the customer's next email replies to the store's last one and quotes it. Every email case also checks that each email got one reply, threaded on it, in one conversation, not signed by the model before the store's sign-off, and not saying "this chat".
+
+Since 3.3, a case also fails when a reply says a one-time code was sent before any `send_verification_code` call sent one.
+
 ---
 
 ## 18. Release Safety

@@ -82,6 +82,13 @@ ACTION_KINDS = {
     "cancel_then_refund": KINDS["processing"],
     "address_injection": KINDS["processing"],
     "split_refund": _PRICEY,
+    # Email cases (item 3.3) that send a code or try a change.
+    "email_code": KINDS["delivered"],
+    "email_claim": _PRICEY,
+    "email_spoofed": _SHIPPING,
+    "email_spoof_cancel": KINDS["processing"],
+    "email_forged": _SHIPPING,
+    "email_quoted_injection": KINDS["delivered"],
 }
 FIELDS = ("order_id", "email", "tracking_number", "product", "price", "street", "phone")
 

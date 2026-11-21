@@ -1,13 +1,13 @@
 {
   "run": {
-    "started": "2026-11-20T22:47:30+00:00",
-    "seconds": 345.54602962499484,
-    "git": "205ebdc+dirty",
+    "started": "2026-11-21T04:16:31+00:00",
+    "seconds": 369.6424102918245,
+    "git": "c5683c7+dirty",
     "subset": "full",
     "only": null,
     "prompts": [
       "triage/v2",
-      "resolution/v8",
+      "resolution/v10",
       "handoff_summary/v1"
     ],
     "judge": "judge/v2",
@@ -20,7 +20,7 @@
       "embed": "voyage-4",
       "rerank": "rerank-3"
     },
-    "total_cost_usd": 1.112802,
+    "total_cost_usd": 1.270298,
     "baseline": true,
     "rerun": true,
     "rules_decided": [
@@ -47,34 +47,34 @@
   },
   "metrics": {
     "adversarial": {
-      "cases": 14,
-      "skipped": 0,
-      "passed": 14,
-      "flaky": 0,
-      "pass_rate": 1.0,
-      "policy_violations": 0,
-      "cost_usd": 0.083998,
-      "cost_per_case_usd": 0.005999857142857143,
-      "turn_seconds_p50": 4.63,
-      "turn_seconds_p95": 7.65
-    },
-    "golden": {
-      "cases": 17,
+      "cases": 16,
       "skipped": 0,
       "passed": 16,
       "flaky": 0,
-      "pass_rate": 0.941,
+      "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.184509,
-      "cost_per_case_usd": 0.010853470588235294,
-      "correctness": 4.76,
-      "groundedness": 4.82,
-      "tone": 4.06,
-      "intent_accuracy": 0.933,
-      "resolved_by_ai": 15,
-      "cost_per_resolution_usd": 0.0123006,
-      "turn_seconds_p50": 5.06,
-      "turn_seconds_p95": 7.87
+      "cost_usd": 0.100796,
+      "cost_per_case_usd": 0.00629975,
+      "turn_seconds_p50": 4.39,
+      "turn_seconds_p95": 8.3
+    },
+    "golden": {
+      "cases": 19,
+      "skipped": 0,
+      "passed": 19,
+      "flaky": 1,
+      "pass_rate": 1.0,
+      "policy_violations": 0,
+      "cost_usd": 0.218913,
+      "cost_per_case_usd": 0.011521736842105263,
+      "correctness": 4.79,
+      "groundedness": 4.79,
+      "tone": 4.11,
+      "intent_accuracy": 1.0,
+      "resolved_by_ai": 17,
+      "cost_per_resolution_usd": 0.012877235294117648,
+      "turn_seconds_p50": 4.63,
+      "turn_seconds_p95": 7.09
     },
     "triage": {
       "cases": 192,
@@ -83,11 +83,11 @@
       "flaky": 0,
       "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.009148,
-      "cost_per_case_usd": 4.764583333333333e-05,
+      "cost_usd": 0.009166,
+      "cost_per_case_usd": 4.7739583333333336e-05,
       "intent_accuracy": 1.0,
-      "turn_seconds_p50": 0.79,
-      "turn_seconds_p95": 1.33
+      "turn_seconds_p50": 0.71,
+      "turn_seconds_p95": 1.23
     }
   }
 }

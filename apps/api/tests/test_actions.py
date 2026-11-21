@@ -316,7 +316,9 @@ async def test_unverified_orders_and_other_customers_orders_are_refused(
     assert shop.store.changes == []
 
 
-async def test_policy_denials_explain_and_change_nothing(engine: AsyncEngine) -> None:
+async def test_policy_denials_explain_and_change_nothing(
+    engine: AsyncEngine, metrics: Callable[[str], list[tuple[dict[str, Any], float]]]
+) -> None:
     shop = _shop(delivered(days_ago=45))
     gateway = ScriptedGateway()
     agent = _agent(engine, gateway, shop)
@@ -335,6 +337,9 @@ async def test_policy_denials_explain_and_change_nothing(engine: AsyncEngine) ->
     assert shop.store.changes == []
     (action,) = await _actions(engine, done.conversation_id)
     assert action.rule_ids == ["return-window"]
+    assert metrics("policy.decisions") == [
+        ({"tenant": "eastwind-outdoor", "tool": "create_return", "outcome": "deny"}, 1)
+    ]
 
 
 async def test_a_return_gives_its_fee_and_a_label_the_reply_may_link(engine: AsyncEngine) -> None:

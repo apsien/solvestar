@@ -34,6 +34,7 @@ later messages are added to the ticket. If the helpdesk is down, the next messag
 import asyncio
 import json
 import logging
+import time
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -96,6 +97,8 @@ from solvestar_api.agent.tools import (
     search_result_content,
 )
 from solvestar_api.agent.triage import (
+    ABUSIVE,
+    HIGH_RISK,
     PERSON_REQUESTED,
     Triage,
     TriageError,
@@ -114,13 +117,25 @@ from solvestar_db.scope import require_tenant, sessions
 from solvestar_domain.channels import InboundMessage
 from solvestar_domain.errors import UpstreamError
 from solvestar_pii.prohibited import Kind, redact
-from solvestar_telemetry import TRACER
+from solvestar_telemetry import METER, TRACER
 
 logger = logging.getLogger(__name__)
 
 RESOLUTION_ROUTE = "resolution"
 HANDOFF_ROUTE = "handoff_summary"
 MAX_FAILED_TOOL_STEPS = 2  # consecutive steps whose tool calls all failed
+
+# The agent's metrics (DESIGN.md §16.2).
+_TURNS = METER.create_counter("conversation.turns", description="Turns, by intent and outcome")
+_TURN_DURATION = METER.create_histogram("conversation.turn.duration", unit="ms")
+_TURN_TTFT = METER.create_histogram(
+    "conversation.turn.ttft", unit="ms", description="Time to the first text the customer sees"
+)
+_TOOL_CALLS = METER.create_counter("agent.tool_calls", description="Tool calls, failed or not")
+_ESCALATIONS = METER.create_counter("escalations", description="Handovers to a person")
+_VERIFICATIONS = METER.create_counter("verifications", description="Verification results")
+_VERIFICATION_TOOLS = frozenset({"verify_order", "check_verification_code"})
+_CODE_REASONS = {PERSON_REQUESTED: "customer_asked", ABUSIVE: "abusive", HIGH_RISK: "high_risk"}
 
 HANDOFF_REPLY = (
     "I've passed this to our support team, along with a summary of our conversation, so you "
@@ -207,6 +222,9 @@ class ToolFinished:
 @dataclass(frozen=True)
 class Escalated:
     reason: str
+    # For the escalations metric: customer_asked, abusive, high_risk (triage), model (the
+    # model handed over), action (an action's policy did), or system (a limit or failure).
+    kind: str = "system"
 
 
 @dataclass(frozen=True)
@@ -259,15 +277,38 @@ class Agent:
         """The agent's turn on a customer's message, in a conversation.turn span (DESIGN.md
         §16.1)."""
         attributes = {"tenant": message.tenant_id, "channel": message.channel}
+        intent, outcome = "unknown", "incomplete"  # incomplete: the caller stopped reading
+        started = time.monotonic()
+        first_text: float | None = None
         with TRACER.start_as_current_span("conversation.turn", attributes=attributes) as span:
-            async for event in self._turn(message):
-                match event:
-                    case Triaged(triage=triage):
-                        span.set_attribute("intent", triage.intent)
-                    case TurnDone(conversation_id=conversation_id, escalated=escalated):
-                        span.set_attribute("conversation_id", str(conversation_id))
-                        span.set_attribute("outcome", "escalated" if escalated else "answered")
-                yield event
+            try:
+                async for event in self._turn(message):
+                    match event:
+                        case Triaged(triage=triage):
+                            intent = triage.intent
+                            span.set_attribute("intent", intent)
+                        case TextDelta() if first_text is None:
+                            first_text = time.monotonic()
+                            _TURN_TTFT.record(_ms(first_text - started), attributes)
+                        case ToolFinished(name=name, is_error=is_error, summary=summary):
+                            _TOOL_CALLS.add(1, {**attributes, "tool": name, "error": is_error})
+                            if name in _VERIFICATION_TOOLS and not is_error:
+                                kind = {"tool": name, "result": summary}
+                                _VERIFICATIONS.add(1, {**attributes, **kind})
+                        case Escalated(kind=kind):
+                            _ESCALATIONS.add(1, {**attributes, "reason": kind})
+                        case TurnDone(conversation_id=conversation_id, escalated=escalated):
+                            outcome = "escalated" if escalated else "answered"
+                            span.set_attribute("conversation_id", str(conversation_id))
+                            span.set_attribute("outcome", outcome)
+                    yield event
+            except Exception:
+                outcome = "error"
+                raise
+            finally:
+                labels = {**attributes, "intent": intent, "outcome": outcome}
+                _TURNS.add(1, labels)
+                _TURN_DURATION.record(_ms(time.monotonic() - started), labels)
 
     async def _turn(self, message: InboundMessage) -> AsyncIterator[AgentEvent]:
         tenant_id = message.tenant_id
@@ -466,10 +507,11 @@ class Agent:
                     conversation, "user", [outcome.result for outcome in outcomes]
                 )
 
-                requested = next((o.escalation for o in outcomes if o.escalation), None)
-                if requested and escalation is None:
-                    escalation = requested  # recorded, with its ticket, when the tool ran
-                    yield Escalated(requested.reason)
+                handed = next((o for o in outcomes if o.escalation), None)
+                if handed and handed.escalation and escalation is None:
+                    escalation = handed.escalation  # recorded, with its ticket, when it ran
+                    by = "model" if handed.name == "escalate_to_human" else "action"
+                    yield Escalated(escalation.reason, by)
                 if escalation is not None:
                     continue  # let the model tell the customer
 
@@ -791,7 +833,7 @@ class Agent:
         """Hand over to a person for a reason code detected, with a handoff summary."""
         summary = await self._handoff_summary(conversation, reason)
         email = await self._hand_over(conversation, "system", reason, summary)
-        yield Escalated(reason)
+        yield Escalated(reason, _CODE_REASONS.get(reason, "system"))
         handoff = " ".join(
             part
             for part in (
@@ -1087,3 +1129,7 @@ def _log_call_failure(what: str, conversation_id: uuid.UUID, exc: Exception) -> 
         logger.warning("%s skipped for %s: %s", what, conversation_id, cause)
     else:
         logger.warning("%s failed for %s", what, conversation_id, exc_info=exc)
+
+
+def _ms(seconds: float) -> int:
+    return round(seconds * 1000)

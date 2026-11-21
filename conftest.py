@@ -6,9 +6,18 @@ and fail in CI.
 
 import os
 from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
+from opentelemetry import metrics as otel_metrics
 from opentelemetry import trace
+from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider
+from opentelemetry.sdk.metrics.export import (
+    AggregationTemporality,
+    Gauge,
+    HistogramDataPoint,
+    InMemoryMetricReader,
+)
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -42,6 +51,51 @@ def spans() -> Iterator[InMemorySpanExporter]:
     _SPANS.clear()
     yield _SPANS
     _SPANS.clear()
+
+
+_METRICS = InMemoryMetricReader(
+    preferred_temporality={
+        Counter: AggregationTemporality.DELTA,
+        Histogram: AggregationTemporality.DELTA,
+    }
+)
+Points = Callable[[str], list[tuple[dict[str, Any], float]]]
+
+
+@pytest.fixture
+def metrics() -> Points:
+    """points(name): the metric's data points as (attributes, value): for a counter or a
+    histogram, those recorded during the test (a histogram's value is its count); for a
+    gauge, its current ones. The process gets a meter provider (once; it can't be replaced)
+    the first time a test asks for this."""
+    if not isinstance(otel_metrics.get_meter_provider(), MeterProvider):
+        otel_metrics.set_meter_provider(MeterProvider(metric_readers=[_METRICS]))
+    _METRICS.get_metrics_data()  # counters and histograms from here on
+    recorded: dict[str, list[tuple[dict[str, Any], float]]] = {}
+    gauges: set[str] = set()
+
+    def points(name: str) -> list[tuple[dict[str, Any], float]]:
+        data = _METRICS.get_metrics_data()
+        for gauge in gauges:
+            recorded[gauge] = []  # only what's observed now
+        for resource in data.resource_metrics if data else []:
+            for scope in resource.scope_metrics:
+                for metric in scope.metrics:
+                    found = [
+                        (
+                            dict(point.attributes or {}),
+                            point.count if isinstance(point, HistogramDataPoint) else point.value,
+                        )
+                        for point in metric.data.data_points
+                    ]
+                    if isinstance(metric.data, Gauge):
+                        gauges.add(metric.name)
+                        recorded[metric.name] = found
+                    else:
+                        recorded.setdefault(metric.name, []).extend(found)
+        return recorded.get(name, [])
+
+    return points
 
 
 @pytest.fixture(scope="session")

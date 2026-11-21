@@ -7,9 +7,12 @@ uv run python -m solvestar_worker
 
 import asyncio
 import logging
+import os
+from datetime import timedelta
 
 from temporalio.client import Client
 from temporalio.contrib.opentelemetry import TracingInterceptor
+from temporalio.runtime import OpenTelemetryConfig, Runtime, TelemetryConfig
 from temporalio.worker import Worker
 
 import solvestar_telemetry as telemetry
@@ -33,6 +36,18 @@ from solvestar_worker.workflows import (
     ConversationWorkflow,
     KbIngestionWorkflow,
 )
+
+
+def _runtime() -> Runtime | None:
+    """With telemetry on, the SDK's own metrics (workflow and activity failures, task
+    latency; DESIGN.md §16.2) go to the collector too."""
+    endpoint = os.environ.get(telemetry.ENDPOINT)
+    if not endpoint:
+        return None  # the default runtime
+    metrics = OpenTelemetryConfig(
+        url=f"{endpoint}/v1/metrics", http=True, metric_periodicity=timedelta(seconds=15)
+    )
+    return Runtime(telemetry=TelemetryConfig(metrics=metrics))
 
 
 async def main() -> None:
@@ -77,6 +92,7 @@ async def main() -> None:
             settings.temporal_address,
             namespace=settings.temporal_namespace,
             interceptors=[TracingInterceptor()],  # its workers' workflows and activities too
+            runtime=_runtime(),
         )
         worker = Worker(
             client,

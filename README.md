@@ -139,7 +139,7 @@ docs/             plan, design, ADRs
 | Command | Does |
 |---|---|
 | `make up` / `make down` | Start / stop local infrastructure |
-| `make up-observability` | Also start the OpenTelemetry Collector, Tempo, and Grafana (http://localhost:3001; Explore → Tempo for traces). While the collector is up, `make run-*` export traces and log JSON lines with trace ids |
+| `make up-observability` | Also start the OpenTelemetry Collector, Tempo, Grafana (http://localhost:3001; Explore → Tempo for traces), and Langfuse (http://localhost:3002, sign in as `admin@solvestar.local` / `solvestar-local`; the model calls, masked). While the collector is up, `make run-*` export traces and metrics (in Prometheus format at http://localhost:8889/metrics) and log JSON lines with trace ids |
 | `make logs` | Follow infrastructure logs |
 | `make migrate` | Apply SolveStar database migrations |
 | `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |

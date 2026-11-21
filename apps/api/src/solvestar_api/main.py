@@ -2,6 +2,7 @@
 console (console/routes.py), helpdesk webhooks (webhooks.py), and inbound email
 (email/routes.py)."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -19,6 +20,7 @@ from solvestar_api.chat.routes import router as chat_router
 from solvestar_api.console.auth import IssuerKeys, TokenVerifier
 from solvestar_api.console.routes import ConsoleService
 from solvestar_api.console.routes import router as console_router
+from solvestar_api.email.queue import EmailQueue
 from solvestar_api.email.routes import EmailService
 from solvestar_api.email.routes import router as email_router
 from solvestar_api.policies import Policies
@@ -91,9 +93,13 @@ def create_app(
                 secret.get_secret_value() if secret else None,
                 services.workflows,
             )
+            email_queue = EmailQueue(sessions(services.engine))  # for its metrics
+            reading = asyncio.create_task(email_queue.run())
             try:
                 yield
             finally:
+                reading.cancel()
+                email_queue.stop()
                 await app.state.chat.finish_turns()
                 await redis_client.aclose()
                 await issuer_http.aclose()

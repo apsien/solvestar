@@ -1,7 +1,7 @@
-"""Telemetry (DESIGN.md §16, item 4.1): OpenTelemetry traces and structured logs.
+"""Telemetry (DESIGN.md §16, item 4.1): OpenTelemetry traces, metrics, and structured logs.
 
 - setup(service): once per process (the api, the gateway, the worker, the simulated store),
-  before its app or worker starts. Traces are exported over OTLP only when
+  before its app or worker starts. Traces and metrics are exported over OTLP only when
   OTEL_EXPORTER_OTLP_ENDPOINT is set (`make run-*` set it; tests and evals don't), and logs
   are JSON lines when SOLVESTAR_LOG_FORMAT=json, each with its trace and span ids and tenant.
 - instrument_app(app), instrument_engine(engine): spans for a FastAPI app's requests and an
@@ -9,9 +9,12 @@
 - HTTP_HOOKS: for httpx2 clients, which OpenTelemetry doesn't instrument: each request
   carries the trace context (W3C traceparent), so the service it calls continues the trace.
 - TRACER: for SolveStar's own spans (conversation.turn, agent.step, llm.call, ...). Their
-  attributes are ids, names, counts and outcomes: never message text or contact details.
+  attributes are ids, names, counts and outcomes: never message text or contact details,
+  except llm.call's masked prompt and completion, which the collector sends to Langfuse only.
+- METER: for SolveStar's metrics (DESIGN.md §16.2). Their labels are tenants, channels,
+  routes, models, tools, and outcomes: never conversation ids or text.
 
-Without setup, every span is a no-op.
+Without setup, every span and metric is a no-op.
 """
 
 import json
@@ -24,13 +27,15 @@ from typing import Any
 
 import httpx2
 from fastapi import FastAPI
-from opentelemetry import propagate, trace
+from opentelemetry import metrics, propagate, trace
 from opentelemetry.context import Context
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.redis import RedisInstrumentor
 from opentelemetry.instrumentation.sqlalchemy.engine import EngineTracer
-from opentelemetry.metrics import get_meter
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -40,6 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
 LOG_FORMAT = "SOLVESTAR_LOG_FORMAT"
 TRACER = trace.get_tracer("solvestar")
+METER = metrics.get_meter("solvestar")
 _instrumented: "weakref.WeakSet[Engine]" = weakref.WeakSet()
 # Loggers that don't pass records to the root logger's handlers.
 _OWN_HANDLERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
@@ -48,9 +54,12 @@ _OWN_HANDLERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
 def setup(service: str, tenant: Callable[[], str | None] = lambda: None) -> None:
     """`tenant` gives the tenant the current code works for, for the logs."""
     if os.environ.get(ENDPOINT) and not isinstance(trace.get_tracer_provider(), TracerProvider):
-        provider = TracerProvider(resource=Resource.create({"service.name": service}))
+        resource = Resource.create({"service.name": service})
+        provider = TracerProvider(resource=resource)
         provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
         trace.set_tracer_provider(provider)
+        reader = PeriodicExportingMetricReader(OTLPMetricExporter(), export_interval_millis=15000)
+        metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[reader]))
     instrumentor = RedisInstrumentor()
     if not instrumentor.is_instrumented_by_opentelemetry:
         instrumentor.instrument()
@@ -69,9 +78,7 @@ def instrument_app(app: FastAPI) -> None:
 
 
 def instrument_engine(engine: Engine | AsyncEngine) -> None:
-    connections = get_meter("solvestar").create_up_down_counter(
-        "db.client.connections.usage", unit="connections"
-    )
+    connections = METER.create_up_down_counter("db.client.connections.usage", unit="connections")
     sync = engine.sync_engine if isinstance(engine, AsyncEngine) else engine
     sync.hide_parameters = True  # or a failed query's error, in its span and logs, has them
     if sync not in _instrumented:  # once, or each query would have a span per call

@@ -7,13 +7,19 @@ no model was called.
 Generate requests are passed to the platform unchanged apart from the route's model, effort,
 and default max_tokens. In particular, message history is never edited: models check that
 earlier turns are unchanged when thinking blocks are replayed.
+
+Each call is an llm.call span and is counted in the llm.* metrics (DESIGN.md §16). A generate
+call's span also has its request and completion, masked, for Langfuse (the collector sends
+them there and deletes them from what goes to Tempo); embed and rerank calls, only counts.
 """
 
 import asyncio
+import json
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -33,7 +39,9 @@ from solvestar_gateway.platforms.base import (
 )
 from solvestar_gateway.pricing import Usage, cost_usd
 from solvestar_gateway.resilience import CircuitBreakers, RetryPolicy
-from solvestar_telemetry import TRACER
+from solvestar_pii.personal import mask
+from solvestar_pii.prohibited import redact
+from solvestar_telemetry import METER, TRACER
 
 Outcome = Literal["ok", "refused", "max_tokens", "unavailable", "error"]
 GatewayErrorKind = Literal[
@@ -72,6 +80,7 @@ class CallRecord:
     latency_ms: int
     ttft_ms: int | None
     provider_request_id: str | None
+    started_at: float = 0.0  # wall clock
 
 
 Meter = Callable[[CallRecord], Awaitable[None]]
@@ -123,6 +132,18 @@ class StreamFailed:
 
 StreamItem = StreamEvent | StreamDone | StreamFailed
 
+_CALLS = METER.create_counter("llm.calls", description="Gateway calls, by outcome")
+_TOKENS = METER.create_counter("llm.tokens", description="Tokens, by kind")
+_COST = METER.create_counter("llm.cost_usd", description="Cost in USD")
+_DURATION = METER.create_histogram("llm.duration", unit="ms", description="A call's duration")
+_TTFT = METER.create_histogram("llm.ttft", unit="ms", description="Time to first token")
+# Langfuse's names for an observation's kind (its OpenTelemetry attribute mapping).
+_OBSERVATION_TYPES: dict[RouteKind, str] = {
+    "generate": "generation",
+    "embed": "embedding",
+    "rerank": "retriever",
+}
+
 
 @dataclass
 class _Call:
@@ -132,6 +153,7 @@ class _Call:
     route: Route
     context: CallContext
     started: float
+    started_at: float = field(default_factory=time.time)  # wall clock, for Langfuse
     call_id: uuid.UUID = field(default_factory=uuid.uuid4)
     attempts: int = 0
     fallback_path: list[dict[str, Any]] = field(default_factory=list)
@@ -197,6 +219,7 @@ class Executor:
         self, route_name: str, request: dict[str, Any], context: CallContext
     ) -> Generated:
         call = await self._admit(route_name, "generate", context)
+        self._payload(call, "input", request)
 
         async def attempt(target: Target) -> Completion:
             platform = self._platforms[target.platform]
@@ -205,6 +228,7 @@ class Executor:
         completion = await self._run_metered(call, attempt)
 
         message = completion.message
+        self._payload(call, "output", message.get("content"))
         record = self._record(
             call,
             outcome=_outcome(message.get("stop_reason")),
@@ -229,6 +253,7 @@ class Executor:
         except GatewayError as exc:
             yield StreamFailed(error=exc, record=None)
             return
+        self._payload(call, "input", request)
 
         async def attempt(target: Target) -> _StartedStream:
             platform = self._platforms[target.platform]
@@ -278,6 +303,7 @@ class Executor:
         finally:
             await started.stream.close()
             # Also reached when the caller disconnects: tokens used so far are still billed.
+            self._payload(call, "output", usage.content())
             finished = failure is None and usage.stop_reason is not None
             record = self._record(
                 call,
@@ -359,7 +385,18 @@ class Executor:
                 f"{tenant_id} is over {tenant.calls_per_minute} calls a minute", "rate_limited"
             )
         # A span per call (DESIGN.md §16.1), ended when it's metered; its trace is metered too.
-        span = TRACER.start_span("llm.call", attributes={"route": route_name, "kind": kind})
+        span = TRACER.start_span(
+            "llm.call",
+            attributes={
+                "route": route_name,
+                "kind": kind,
+                "langfuse.observation.type": _OBSERVATION_TYPES[kind],
+                "langfuse.trace.metadata.tenant": tenant_id,
+                "langfuse.observation.metadata.route": route_name,
+            },
+        )
+        if context.conversation_id is not None:  # a conversation's calls, together
+            span.set_attribute("langfuse.session.id", str(context.conversation_id))
         trace_id = span.get_span_context().trace_id
         if context.trace_id is None and trace_id:
             context = replace(context, trace_id=format(trace_id, "032x"))
@@ -424,7 +461,8 @@ class Executor:
         )
 
     async def _finish(self, record: CallRecord) -> None:
-        """Ends the call's span with what the call did, and meters it."""
+        """Ends the call's span with what the call did, counts it, and meters it."""
+        _count(record)
         span = self._spans.pop(record.call_id, None)
         if span is not None:
             span.set_attributes(
@@ -442,12 +480,44 @@ class Executor:
                     "cost_usd": float(record.cost_usd),
                 }
             )
+            usage = record.usage
+            span.set_attributes(
+                {
+                    "langfuse.observation.model.name": record.model,
+                    "langfuse.observation.usage_details": json.dumps(
+                        {
+                            "input": usage.input_tokens,
+                            "output": usage.output_tokens,
+                            "cache_read_input_tokens": usage.cache_read_tokens,
+                            "cache_creation_input_tokens": usage.cache_write_5m_tokens
+                            + usage.cache_write_1h_tokens,
+                        }
+                    ),
+                    "langfuse.observation.cost_details": json.dumps(
+                        {"total": float(record.cost_usd)}
+                    ),
+                }
+            )
             if record.ttft_ms is not None:
                 span.set_attribute("ttft_ms", record.ttft_ms)
+                first = record.started_at + record.ttft_ms / 1000
+                span.set_attribute(
+                    "langfuse.observation.completion_start_time",
+                    datetime.fromtimestamp(first, UTC).isoformat(),
+                )
             if record.outcome in ("error", "unavailable"):
                 span.set_status(StatusCode.ERROR)
             span.end()
         await self._meter(record)
+
+    def _payload(self, call: _Call, which: Literal["input", "output"], value: Any) -> None:
+        """A generate call's request or completion on its span, for Langfuse, masked:
+        prohibited data redacted (it was removed upstream; again here), emails and phone
+        numbers masked. Only when the span is exported."""
+        span = self._spans.get(call.call_id)
+        if span is not None and span.is_recording():
+            text = json.dumps(value, ensure_ascii=False, default=str)
+            span.set_attribute(f"langfuse.observation.{which}", mask(redact(text).text))
 
     def _params(self, route: Route, target: Target, request: dict[str, Any]) -> dict[str, Any]:
         params = {"max_tokens": route.max_tokens, **request}
@@ -480,6 +550,7 @@ class Executor:
             latency_ms=self._elapsed_ms(call),
             ttft_ms=ttft_ms,
             provider_request_id=request_id,
+            started_at=call.started_at,
         )
 
     def _failure_record(self, call: _Call, error: GatewayError) -> CallRecord:
@@ -496,8 +567,24 @@ class _StreamUsage:
     def __init__(self) -> None:
         self._usage: dict[str, Any] = {}
         self.stop_reason: str | None = None
+        self._blocks: dict[int, dict[str, Any]] = {}  # the completion's text and tool calls
 
     def add(self, event: dict[str, Any]) -> None:
+        kind = event.get("type")
+        if kind == "content_block_start":
+            block = event.get("content_block") or {}
+            if block.get("type") == "text":
+                self._blocks[event["index"]] = {"type": "text", "text": block.get("text", "")}
+            elif block.get("type") == "tool_use":
+                tool = {"type": "tool_use", "name": block.get("name"), "input": ""}
+                self._blocks[event["index"]] = tool
+        elif kind == "content_block_delta" and event.get("index") in self._blocks:
+            delta = event.get("delta") or {}
+            block = self._blocks[event["index"]]
+            if delta.get("type") == "text_delta":
+                block["text"] += delta.get("text", "")
+            elif delta.get("type") == "input_json_delta":
+                block["input"] += delta.get("partial_json", "")
         if event.get("type") == "message_start":
             self._usage.update(event.get("message", {}).get("usage") or {})
         elif event.get("type") == "message_delta":
@@ -509,6 +596,9 @@ class _StreamUsage:
     def usage(self) -> Usage:
         return Usage.from_api(self._usage)
 
+    def content(self) -> list[dict[str, Any]]:
+        return [self._blocks[index] for index in sorted(self._blocks)]
+
 
 def _outcome(stop_reason: str | None) -> Outcome:
     if stop_reason == "refusal":
@@ -516,3 +606,31 @@ def _outcome(stop_reason: str | None) -> Outcome:
     if stop_reason == "max_tokens":
         return "max_tokens"
     return "ok"
+
+
+def _count(record: CallRecord) -> None:
+    """The call in the llm.* metrics."""
+    labels = {"tenant": record.context.tenant_id, "route": record.route, "model": record.model}
+    _CALLS.add(
+        1,
+        {
+            **labels,
+            "platform": record.platform,
+            "outcome": record.outcome,
+            "fallback_used": record.fallback_used,
+        },
+    )
+    usage = record.usage
+    for kind, tokens in (
+        ("input", usage.input_tokens),
+        ("output", usage.output_tokens),
+        ("cache_read", usage.cache_read_tokens),
+        ("cache_write", usage.cache_write_5m_tokens + usage.cache_write_1h_tokens),
+    ):
+        if tokens:
+            _TOKENS.add(tokens, {**labels, "kind": kind})
+    if record.cost_usd:
+        _COST.add(float(record.cost_usd), labels)
+    _DURATION.record(record.latency_ms, {**labels, "outcome": record.outcome})
+    if record.ttft_ms is not None:
+        _TTFT.record(record.ttft_ms, labels)

@@ -52,9 +52,10 @@ from solvestar_domain.models import Address, Money, Order, Refund, Return
 from solvestar_domain.ports import OrderActions
 from solvestar_policy.facts import ProposedAction, compute_facts
 from solvestar_policy.rules import PolicyDecision, evaluate
-from solvestar_telemetry import TRACER
+from solvestar_telemetry import METER, TRACER
 
 logger = logging.getLogger(__name__)
+_POLICY_DECISIONS = METER.create_counter("policy.decisions", description="By outcome")
 
 # Seconds to wait before each retry of a call the system didn't answer.
 RETRY_DELAYS = (0.5, 1.0)
@@ -190,6 +191,7 @@ class ActionExecutor:
         with TRACER.start_as_current_span("policy.evaluate", attributes={"tool": tool}) as span:
             decision = evaluate(policy, tool, facts)
             span.set_attributes({"outcome": decision.outcome, "rule_ids": decision.rule_ids})
+        _POLICY_DECISIONS.add(1, {"tenant": tenant.id, "tool": tool, "outcome": decision.outcome})
         mode = tenant.actions.mode
 
         async def record(status: str, **fields: Any) -> None:

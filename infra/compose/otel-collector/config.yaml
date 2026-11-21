@@ -1,6 +1,8 @@
 # The OpenTelemetry Collector (DESIGN.md §16): one endpoint for the services' telemetry.
-# Traces go to Tempo; metrics and logs are added in 4.1 part B and 4.2. A customer can
-# point its exporters at their own tools instead (ADR-010).
+# - Traces go to Tempo without the model calls' prompts and completions, and the model
+#   calls (llm.call spans) go to Langfuse with them (masked by the gateway).
+# - Metrics are served in Prometheus format on :8889 (Prometheus itself is 4.2).
+# A customer can point its exporters at their own tools instead (ADR-010).
 receivers:
   otlp:
     protocols:
@@ -11,16 +13,44 @@ receivers:
 
 processors:
   batch: {}
+  transform/no-payloads:
+    error_mode: ignore
+    trace_statements:
+      - context: span
+        statements:
+          - delete_key(attributes, "langfuse.observation.input")
+          - delete_key(attributes, "langfuse.observation.output")
+  filter/llm-calls:
+    error_mode: ignore
+    traces:
+      span:
+        - name != "llm.call"
 
 exporters:
   otlp/tempo:
     endpoint: tempo:4317
     tls:
       insecure: true
+  otlphttp/langfuse:
+    endpoint: http://langfuse-web:3000/api/public/otel
+    headers:
+      # Basic auth with the local project's keys (pk-lf-local:sk-lf-local; docker-compose.yml).
+      Authorization: Basic cGstbGYtbG9jYWw6c2stbGYtbG9jYWw=
+      x-langfuse-ingestion-version: "4"
+  prometheus:
+    endpoint: 0.0.0.0:8889  # each series' job label is its service
 
 service:
   pipelines:
-    traces:
+    traces/tempo:
+      receivers: [otlp]
+      processors: [transform/no-payloads, batch]
+      exporters: [otlp/tempo]
+    traces/langfuse:
+      receivers: [otlp]
+      processors: [filter/llm-calls, batch]
+      exporters: [otlphttp/langfuse]
+    metrics:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlp/tempo]
+      exporters: [prometheus]

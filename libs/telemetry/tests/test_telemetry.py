@@ -5,11 +5,13 @@ import logging
 
 import httpx2
 import pytest
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter, SimpleLogRecordProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from sqlalchemy import create_engine, exc, text
 
 import solvestar_telemetry as telemetry
-from solvestar_telemetry import TRACER, JsonFormatter
+from solvestar_telemetry import TRACER, CleanLogHandler, JsonFormatter
 
 
 @pytest.fixture
@@ -110,3 +112,27 @@ def test_a_failed_query_has_no_parameters_in_its_error(spans: InMemorySpanExport
     )
     assert "missing" in recorded  # the error is there
     assert "jo@example.com" not in recorded and "jo@example.com" not in str(failed.value)
+
+
+def test_exported_logs_have_the_cleaned_traceback_and_the_tenant() -> None:
+    exporter = InMemoryLogRecordExporter()
+    provider = LoggerProvider()
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    handler = CleanLogHandler(lambda: "eastwind-outdoor", provider)
+    try:
+        raise ValueError("card 4111 1111 1111 1111")
+    except ValueError as exc:
+        record = _record("Refund failed", (type(exc), exc, exc.__traceback__))
+    record.exc_text = "ValueError: card [REDACTED_CARD]"  # what solvestar_pii.logs leaves
+
+    handler.emit(record)
+
+    (exported,) = exporter.get_finished_logs()
+    attributes = dict(exported.log_record.attributes or {})
+    assert exported.log_record.body == "Refund failed"
+    assert attributes["exception.stacktrace"] == "ValueError: card [REDACTED_CARD]"
+    assert attributes["exception.type"] == "ValueError"
+    assert attributes["tenant_id"] == "eastwind-outdoor"
+    assert attributes["logger"] == "solvestar.test"
+    assert exported.log_record.severity_text == "WARNING"
+    assert "4111" not in json.dumps(attributes, default=str)

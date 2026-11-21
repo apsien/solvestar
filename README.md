@@ -139,12 +139,13 @@ docs/             plan, design, ADRs
 | Command | Does |
 |---|---|
 | `make up` / `make down` | Start / stop local infrastructure |
-| `make up-observability` | Also start the OpenTelemetry Collector, Tempo, Grafana (http://localhost:3001; Explore → Tempo for traces), and Langfuse (http://localhost:3002, sign in as `admin@solvestar.local` / `solvestar-local`; the model calls, masked). While the collector is up, `make run-*` export traces and metrics (in Prometheus format at http://localhost:8889/metrics) and log JSON lines with trace ids |
+| `make up-observability` | Also start the OpenTelemetry Collector, Tempo, Loki, Prometheus (http://localhost:9090), Alertmanager (http://localhost:9093; alerts are emailed to Mailpit), Grafana (http://localhost:3001; dashboards in the folder SolveStar, Explore for traces and logs), and Langfuse (http://localhost:3002, sign in as `admin@solvestar.local` / `solvestar-local`; the model calls, masked). While the collector is up, `make run-*` export traces, metrics, and logs, and log JSON lines with trace ids. Runbooks for the alerts: `docs/runbooks/` |
 | `make logs` | Follow infrastructure logs |
 | `make migrate` | Apply SolveStar database migrations |
 | `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |
 | `make fmt` | Auto-fix lint and formatting |
-| `make check` | Lint, type-check, and test, Python and web (database and chat tests need `make up`) |
+| `make check` | Lint, type-check, and test, Python and web, and the alert rules (database and chat tests need `make up`; the rules need Docker) |
+| `make check-rules` | The SLO and alert rules only: Prometheus's checks and rule tests, in its container |
 | `make run-web` | Web app on :3000 (demo storefronts at `/demo/outdoor` and `/demo/home`, the console at `/console`) |
 | `make web-check` | The web app only: lint, type-check, and the widget's browser tests against canned api responses |
 | `make e2e-live` | One real conversation per brand in the browser, against the running api, gateway, and Eastwind API (a few cents) |

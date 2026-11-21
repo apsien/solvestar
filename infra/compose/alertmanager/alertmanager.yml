@@ -1,0 +1,19 @@
+# Alertmanager (DESIGN.md §16.5): locally, every alert is emailed to Mailpit
+# (http://localhost:8025), with its labels and annotations, including its runbook.
+global:
+  smtp_smarthost: mailpit:1025
+  smtp_from: alerts@solvestar.local
+  smtp_require_tls: false
+
+route:
+  receiver: on-call
+  group_by: [alertname, slo, job, tenant]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: on-call
+    email_configs:
+      - to: on-call@solvestar.local
+        send_resolved: true

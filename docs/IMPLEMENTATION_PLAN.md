@@ -2138,7 +2138,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The email's trace context is stored with the email** (migration `0015`) rather than passed through the workflow, which would need a new workflow version.
 - **`retrieval.search` has no `rerank_ms`:** the rerank call is its own `llm.call` in the gateway, with its latency.
 
-**Delivered, part B** (`feat/metrics-llm-traces`):
+**Delivered, part B** (`feat/metrics-llm-traces`, merged 2026-11-21, `f38410b`):
 - **Metrics** (DESIGN.md §16.2): a `MeterProvider` in `setup`, exporting over OTLP with the traces (every 15 seconds); the collector serves them in Prometheus format on http://localhost:8889/metrics (Prometheus itself, the dashboards, and the alerts are 4.2). Labels are tenants, channels, routes, models, tools, and outcomes, never conversation ids or text.
   - **Requests** per endpoint: the FastAPI instrumentation's `http.server.duration`, by route template (`/stores/{store}/orders/{order_id}`), in the api, the gateway, and the store.
   - **The gateway:** `llm.calls` (tenant, route, model, platform, outcome, fallback used), `llm.tokens` (input, output, cache read, cache write), `llm.cost_usd`, `llm.duration` and `llm.ttft` (histograms), and `llm.circuit_state` per platform and model (0 closed, 1 half open, 2 open).
@@ -2163,9 +2163,14 @@ Built in two parts, each on its own branch and merged separately:
 1. `make check` (expect 14 more Python tests). The new ones (and one older one the filter also picks): `uv run pytest apps/gateway/tests/test_telemetry.py apps/api/tests/test_email_queue.py apps/api/tests/test_agent.py -k "telemetry or queue or counted" -v`.
 2. `make up-observability`: it recreates the collector (its new config and port 8889) and also starts Langfuse and its stores (the first start takes a minute or two). `docker compose -f infra/compose/docker-compose.yml ps` lists `langfuse-web` and `langfuse-worker` running.
 3. Restart `make run-gateway`, `make run-eastwind`, `make run-api`, and `make run-worker` (the libraries changed, which `--reload` doesn't watch).
-4. Chat (about a cent), as in part A's step 4: on http://localhost:3000/demo/outdoor, `Where is my order <order>? My email is <email>.`
+4. Chat (about a cent):
+   - Find a shipped order and its email:
+     ```bash
+     docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'shipped' limit 1"
+     ```
+   - With `make run-web` running, on http://localhost:3000/demo/outdoor send: `Where is my order <order>? My email is <email>.`
 5. Langfuse: http://localhost:3002, sign in as `admin@solvestar.local` / `solvestar-local`, and open the project SolveStar (local). Its traces list the newest calls as `llm.call` generations (triage, then resolution) with the model, tokens, and cost; open one: its input and output show `[EMAIL]` where your email was. Its sessions list has the conversation, with its calls together.
-6. Tempo: in Grafana (http://localhost:3001), open the chat trace as in part A's step 5, then an `llm.call` span: its attributes have no `langfuse.observation.input` or `output`.
+6. Tempo: in Grafana (http://localhost:3001) → Explore, choose the Tempo data source → Search, Service Name `solvestar-api`, Span Name `POST /chat/messages`, and open the newest trace. Click an `llm.call` span: its attributes have no `langfuse.observation.input` or `langfuse.observation.output`.
 7. Metrics: `curl -s localhost:8889/metrics | grep -E "^(llm_calls|conversation_turns|agent_tool_calls|verifications|email_queue_depth)"` shows the turn's counts (they appear within 15 seconds); `curl -s localhost:8889/metrics | grep -c ^temporal_` is above 0 once the worker has run an activity.
 
 **Decisions and deviations, part B:**
@@ -2174,6 +2179,68 @@ Built in two parts, each on its own branch and merged separately:
 - **The email queue is read by the api**, not the worker: one reader, and the api is always up while email arrives. With more than one api replica, each reports the same values.
 - **Escalation reasons are categories**, not the model's own text: the model's reason is free text, unbounded as a label.
 - **Not done:** Langfuse scores (eval results), and masking of names and street addresses (as in logs; §15).
+
+### 4.2 Dashboards and alerts
+
+**Scope:** DESIGN.md §16.3–16.5, Project Plan §3.3 (SLOs) and §6.3 (business dashboards), ADR-010. In two parts:
+- **Part A, operations** (`feat/dashboards-alerts`): Prometheus, Loki, and Alertmanager locally; the Grafana dashboards, the SLOs, and the alert rules as code; a runbook per alert.
+- **Part B, business dashboards** (`feat/business-dashboards`): in the console (`web`), for supervisors.
+
+**Delivered, part A** (`feat/dashboards-alerts`):
+- **Containers** (the `observability` profile): Prometheus (http://localhost:9090; scrapes the collector every 15 seconds, evaluates the rules every 30), Alertmanager (http://localhost:9093; emails every alert to Mailpit, with its runbook link, and again when it resolves), and Loki (logs).
+- **Logs to Loki:** `setup` also exports each log record over OTLP (info and up), through the collector to Loki's OTLP endpoint, with the trace and span ids, the logger, and the tenant. Records are exported as the PII filter left them: the message, and the traceback as its cleaned text, never the exception itself (our own handler on the OpenTelemetry logs API; the SDK's handler is deprecated and exports the exception's raw message). Grafana opens a log line's trace in Tempo, and a trace's logs in Loki.
+- **Metrics the SLOs and alerts need:**
+  - histogram buckets at the SLO thresholds: 1.5 s on `conversation.turn.ttft`, 6 s on `conversation.turn.duration`, which also gets a `used_tools` label (the reply SLO is for answers without tool calls);
+  - `email.answer.latency`: from an email's arrival to its answer (the reply written, or the email handed to the team or held for approval), as the email SLO defines it; the reply is sent right after, in the same workflow;
+  - `llm.budget_used`: each tenant's spend as a share of its daily and monthly hard budgets, as the gateway's budget guard last read it.
+- **SLOs** (`infra/compose/prometheus/rules/slos.yml`, recording rules): `chat_ttft` (p95 < 1.5 s, objective 95%), `chat_reply` (answers without tool calls, p95 < 6 s, 95%), `availability` (the api's requests without a 5xx, 99.9%), and `email_answer` (p95 < 5 min, 95%); each with its error ratio over 5 minutes, 30 minutes, 1 hour, and 6 hours, and its error budget left over 30 days. RPO and RTO are for 5.5's drills.
+- **Alerts** (`rules/alerts.yml`), each with a severity (page or warning) and a `runbook_url`: SLOBurnFast (burn rate over 14.4 for 1 hour and 5 minutes; page) and SLOBurnSlow (over 6 for 6 hours and 30 minutes; warning), ErrorSpike (a service's 5xx over 2% for 5 minutes), LLMFallbackRate (over 10% of a route's calls for 5 minutes), LLMCircuitOpen (2 minutes), BudgetNearlyUsed (80%) and BudgetUsedUp (100%), EscalationAnomaly (a tenant's escalated share of turns over the last hour more than 3 standard deviations from its last 7 days, either way, for 15 minutes), PolicyAnomaly (actions denied or held for approval, upward), EmailBacklog (an email waiting over 10 minutes for an answer), and WorkflowFailures (any in 10 minutes).
+- **Runbooks** (`docs/runbooks/`): an index and one per alert family: what it means, what to look at (dashboards, Loki queries, Temporal's UI, Langfuse), likely causes, and what to do.
+- **Dashboards** (`infra/compose/grafana/dashboards/`, provisioned in the folder SolveStar): Service health (requests, 5xx share, latency per endpoint, requests in progress, database connections, warnings and errors from Loki), LLM & cost (calls, fallback share, circuits, time to first token, duration, tokens, cache hit rate, cost, budgets), Agent quality (turns by intent and outcome, escalations by reason and per turn, resolutions, tool errors, policy decisions, verifications, turn latency), Workflows & email (the queue, answer latency, workflow and activity failures, activity latency, task schedule-to-start, worker slots), and SLOs (error budget left, burn rates, the SLOs' p95s, alerts firing). Data sources: Prometheus (the default), Loki, and Tempo, linked.
+- **`make check-rules`,** part of `make check`: Prometheus's config and rule checks, and the rule tests, with its container image (needs Docker).
+- **Tests:** rule tests (`infra/compose/prometheus/tests/`): each alert fires on synthetic series and not before its time or under its threshold, and an SLO's error ratio is as expected; the anomaly alerts against a week of baseline (they fail with a threshold 10 times higher). Python (6 new): every alert has a runbook that names it and is in the index, and every runbook is used; dashboards use only the provisioned data sources and existing recorded series; an exported log record has the cleaned traceback and the tenant, never the card number; the budget gauge; the email answer latency.
+
+**Results, part A** (2026-11-21; $0.02):
+- `make check` passes (900 Python tests, 6 new; the rule tests).
+- **Live check:** the services as real processes with the repo's observability stack as a throwaway compose project on other ports; the gateway given a copy of the tenants' settings with a $0.01 daily budget for the outdoor store. A chat message and an email:
+  - **Dashboards:** 35 of their 42 queries returned data; the other 7 are for events the check didn't cause (resolutions, policy decisions, emails waiting, workflow and activity failures, an answer without tools).
+  - **Loki:** the api's log lines, with trace ids that open in Tempo, and no customer email.
+  - **Alert:** the budget used up by the chat turn: BudgetUsedUp fired in Prometheus and its email reached Mailpit with the runbook link. The turn was handed to the support team, as a used-up budget does.
+  - **Grafana:** the 5 dashboards in the folder SolveStar; the Prometheus and Loki data sources healthy. Grafana's health check for Tempo isn't implemented for this version ("Method not implemented"); its searches work, as in 4.1.
+- **Found in the live check, fixed:** the share panels (5xx, fallbacks, tool errors, cache hits) were empty, not 0, when nothing had failed.
+
+**How to test, part A:**
+1. `make check` (expect 6 more Python tests and, after the web tests' turn, the rule tests' `SUCCESS`). Only the rules: `make check-rules`.
+2. `make up-observability`: also starts Prometheus, Alertmanager, and Loki. Restart `make run-gateway`, `make run-eastwind`, `make run-api`, and `make run-worker`.
+3. A chat and an email (about 2 cents):
+   - Find a shipped order and its email:
+     ```bash
+     docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'shipped' limit 1"
+     ```
+   - With `make run-web` running, open http://localhost:3000/demo/outdoor, open the chat widget, and type: `Where is my order <order>? My email is <email>.` The answer appears in the chat; nothing is emailed.
+   - Send an email: `make email FROM=pat.lee@example.com SUBJECT="Returns" BODY="How long do I have to return something?"`, and wait for the reply in Mailpit (http://localhost:8025).
+4. Grafana, http://localhost:3001 → Dashboards → SolveStar: open each of the 5 dashboards. After a minute, Service health, LLM & cost, and Agent quality show your turns; Workflows & email shows the email's answer latency.
+5. Logs: Grafana → Explore → Loki, query `{service_name="solvestar-api"}`; expand a line with a `trace_id` and click "Open the trace".
+6. Alerts: http://localhost:9090/alerts lists the 11 alerts, inactive. To make one fire, give the gateway a copy of the tenants' settings with a $0.01 daily budget for the outdoor store (nothing in `config/` changes):
+   ```bash
+   cp -R config/tenants /tmp/tenants-alert
+   sed -i '' 's/daily: {soft_usd: 5, hard_usd: 20}/daily: {soft_usd: 0.005, hard_usd: 0.01}/' /tmp/tenants-alert/eastwind-outdoor/gateway.yaml
+   ```
+   Stop `make run-gateway`, start it with `TENANTS_DIR=/tmp/tenants-alert make run-gateway`, and chat once on the outdoor store (it's handed to the support team once the budget is used up). Within a minute or two, BudgetUsedUp is firing at http://localhost:9090/alerts and at http://localhost:9093, and its email ("[FIRING:1] BudgetUsedUp eastwind-outdoor (daily page)") is in Mailpit (http://localhost:8025), with `docs/runbooks/budget.md`. Then restart the gateway with `make run-gateway`: the restarted gateway no longer reports a used-up budget, so the alert resolves within a few minutes, and a resolved email follows.
+7. Runbooks: `docs/runbooks/README.md` lists every alert.
+
+**Decisions and deviations, part A:**
+- **The email SLO is measured to the answer,** not to the reply sent: the SLO counts an email answered or queued for approval, and the reply is sent right after, in the same workflow.
+- **Alerts go by email to Mailpit** locally; in AWS (4.4), Alertmanager's receiver becomes the customer's paging tool.
+- **Our own log handler** instead of the OpenTelemetry SDK's: deprecated, and it would export an exception's message as written, past the PII filter.
+- **Dashboards are JSON files,** Grafana's own format, provisioned read-only; changes are made in the files.
+- **Not done:** the eval regression alert (nightly evals in CI, 5.4).
+
+**Plan, part B:**
+- **An endpoint** for the console, `GET /console/stores/{tenant}/dashboard?days=30` (supervisor role and up), computed from SolveStar's database, per day and in total: conversations by intent and by channel; the automated resolution rate (resolved by the AI, never handed to a person, and not reopened within 7 days, as Project Plan §3.1 defines it); escalations by reason (the categories of the `escalations` metric); and the model cost per resolved conversation (from `metering`; infrastructure and human time aren't known to SolveStar).
+- **A page** in the console, `/console/{store}/dashboard`: the totals and the daily trends, as charts and tables. The charts are simple SVG drawn by the page, with no chart library; a library such as `recharts` can be considered later for more polished charts.
+- **Tests:** the endpoint's numbers against a database with known conversations; roles (an agent can't see it); the page against canned responses (Playwright, like the console's other pages).
+- **Not included:** CSAT (no satisfaction survey exists yet; Project Plan §6.1), and the shadow comparison, quality review, and content gaps reports (5.2 and later).
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

@@ -831,10 +831,14 @@ As built in 4.1 part B: OpenTelemetry metrics, exported over OTLP with the trace
 ### 16.3 Logs
 Structured JSON with trace and span ids, tenant id, and no raw PII; shipped to Loki (or CloudWatch).
 
-As built in 4.1 part A: JSON lines (time, level, service, logger, message, tenant id, trace and span ids, exception) when `SOLVESTAR_LOG_FORMAT=json`, including uvicorn's; the PII filter (§15) has already cleaned each record. Shipping to Loki is 4.2.
+As built in 4.1 part A: JSON lines (time, level, service, logger, message, tenant id, trace and span ids, exception) when `SOLVESTAR_LOG_FORMAT=json`, including uvicorn's; the PII filter (§15) has already cleaned each record.
+
+As built in 4.2 part A: each record (info and up) is also exported over OTLP, through the collector to Loki, with its trace and span ids, logger, and tenant; the traceback is the PII filter's cleaned text, never the exception itself. Grafana links a log line to its trace in Tempo and a trace to its logs.
 
 ### 16.4 Dashboards
 Grafana dashboards as code: **Service health**, **LLM & cost**, **Agent quality** (escalations, resolutions, tool errors), **Workflows & email**, **SLOs** (error budget burn). Business dashboards live in the `web` app (§Project Plan 6.3).
+
+As built in 4.2 part A: the five dashboards as Grafana JSON files (`infra/compose/grafana/dashboards/`), provisioned read-only in the folder SolveStar, on Prometheus, Loki, and Tempo. The SLOs (Project Plan §3.3) are Prometheus recording rules (`infra/compose/prometheus/rules/slos.yml`): chat time to first token (p95 < 1.5 s), a chat answer without tool calls (p95 < 6 s), the api's availability (99.9% without a 5xx), and an email answered (p95 < 5 min, to the reply written or the email handed over or held for approval); each with error ratios over 5 minutes to 6 hours and the error budget left over 30 days.
 
 ### 16.5 Alerts
 
@@ -851,6 +855,8 @@ Grafana dashboards as code: **Service health**, **LLM & cost**, **Agent quality*
 | Eval regression | Nightly eval score below gate |
 
 Each alert links to a runbook in `docs/runbooks/`.
+
+As built in 4.2 part A: Prometheus alert rules (`infra/compose/prometheus/rules/alerts.yml`), severity page or warning, tested with Prometheus's rule tests (`make check-rules`). SLO burn is multi-window: over 14.4 times the sustainable rate for 1 hour and 5 minutes pages, over 6 for 6 hours and 30 minutes warns. LLM degradation is two alerts (fallbacks over 10% of a route's calls; a circuit open over 2 minutes); budget, two (80% of a hard budget warns, 100% pages, from the gateway's budget guard); the anomalies compare the last hour with the tenant's last 7 days. Locally, Alertmanager emails alerts to Mailpit. The eval regression alert waits for nightly evals in CI (5.4).
 
 ---
 

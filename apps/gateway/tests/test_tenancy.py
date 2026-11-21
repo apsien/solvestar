@@ -29,7 +29,7 @@ from solvestar_gateway.config import (
     load_tenants,
 )
 from solvestar_gateway.executor import CallContext, GatewayError
-from solvestar_gateway.limits import BudgetGuard, MeteredSpend, RedisRateLimiter
+from solvestar_gateway.limits import BudgetGuard, LimitReached, MeteredSpend, RedisRateLimiter
 from solvestar_gateway.main import create_app
 from solvestar_gateway.settings import Settings
 
@@ -125,6 +125,21 @@ async def test_a_hard_budget_refuses_that_tenants_calls_only(
     assert [r.getMessage() for r in caplog.records] == [
         "eastwind-home has spent $6.00 of its daily soft budget of $5"
     ]
+
+
+async def test_the_share_of_each_hard_budget_used_is_reported(
+    metrics: Callable[[str], list[tuple[dict[str, str], float]]],
+) -> None:
+    guard = BudgetGuard(Spent({OUTDOOR: "20.00", HOME: "6.00"}), now=lambda: NOW)
+
+    with pytest.raises(LimitReached):
+        await guard.check(OUTDOOR, LIMITED)
+    await guard.check(HOME, LIMITED)
+
+    used = metrics("llm.budget_used")  # for the alerts (DESIGN.md §16.5)
+    assert ({"tenant": OUTDOOR, "period": "daily"}, 1.0) in used
+    assert ({"tenant": HOME, "period": "daily"}, 0.3) in used
+    assert not [a for a, _ in used if a["period"] == "monthly"]  # no hard monthly budget
 
 
 async def test_the_spend_is_read_per_tenant_for_the_day_and_month(

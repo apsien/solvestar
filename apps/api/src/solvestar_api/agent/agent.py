@@ -127,9 +127,18 @@ MAX_FAILED_TOOL_STEPS = 2  # consecutive steps whose tool calls all failed
 
 # The agent's metrics (DESIGN.md §16.2).
 _TURNS = METER.create_counter("conversation.turns", description="Turns, by intent and outcome")
-_TURN_DURATION = METER.create_histogram("conversation.turn.duration", unit="ms")
+# Buckets with the SLOs' thresholds (Project Plan §3.3): 1.5 s to the first text, 6 s to the
+# full reply without tools.
+_TURN_DURATION = METER.create_histogram(
+    "conversation.turn.duration",
+    unit="ms",
+    explicit_bucket_boundaries_advisory=[500, 1000, 2000, 4000, 6000, 8000, 10000, 15000, 30000],
+)
 _TURN_TTFT = METER.create_histogram(
-    "conversation.turn.ttft", unit="ms", description="Time to the first text the customer sees"
+    "conversation.turn.ttft",
+    unit="ms",
+    description="Time to the first text the customer sees",
+    explicit_bucket_boundaries_advisory=[100, 250, 500, 750, 1000, 1500, 2000, 3000, 5000],
 )
 _TOOL_CALLS = METER.create_counter("agent.tool_calls", description="Tool calls, failed or not")
 _ESCALATIONS = METER.create_counter("escalations", description="Handovers to a person")
@@ -278,6 +287,7 @@ class Agent:
         §16.1)."""
         attributes = {"tenant": message.tenant_id, "channel": message.channel}
         intent, outcome = "unknown", "incomplete"  # incomplete: the caller stopped reading
+        used_tools = False
         started = time.monotonic()
         first_text: float | None = None
         with TRACER.start_as_current_span("conversation.turn", attributes=attributes) as span:
@@ -291,6 +301,7 @@ class Agent:
                             first_text = time.monotonic()
                             _TURN_TTFT.record(_ms(first_text - started), attributes)
                         case ToolFinished(name=name, is_error=is_error, summary=summary):
+                            used_tools = True
                             _TOOL_CALLS.add(1, {**attributes, "tool": name, "error": is_error})
                             if name in _VERIFICATION_TOOLS and not is_error:
                                 kind = {"tool": name, "result": summary}
@@ -306,7 +317,12 @@ class Agent:
                 outcome = "error"
                 raise
             finally:
-                labels = {**attributes, "intent": intent, "outcome": outcome}
+                labels: dict[str, str | bool] = {
+                    **attributes,
+                    "intent": intent,
+                    "outcome": outcome,
+                    "used_tools": used_tools,
+                }
                 _TURNS.add(1, labels)
                 _TURN_DURATION.record(_ms(time.monotonic() - started), labels)
 

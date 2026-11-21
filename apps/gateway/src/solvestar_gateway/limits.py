@@ -12,17 +12,20 @@ unavailable, calls go ahead (logged), as with the chat endpoint's limits.
 
 import logging
 import time
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Protocol
 
 import redis.asyncio as redis
+from opentelemetry.metrics import CallbackOptions, Observation
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from solvestar_db.models import Metering
 from solvestar_gateway.config import Budget, Budgets, TenantSettings
+from solvestar_telemetry import METER
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +65,9 @@ class BudgetGuard:
         self._spend = spend
         self._now = now
         self._warned: set[tuple[str, str, str]] = set()  # (tenant, period, period start)
+        # (tenant, period) -> the share of its hard budget spent, at the last check.
+        self.used: dict[tuple[str, str], float] = {}
+        _guards.add(self)
 
     async def check(self, tenant_id: str, settings: TenantSettings) -> None:
         """Raises LimitReached at a hard limit."""
@@ -82,6 +88,8 @@ class BudgetGuard:
     def _against(
         self, tenant_id: str, period: str, start: datetime, spent: Decimal, budget: Budget
     ) -> None:
+        if budget.hard_usd is not None:
+            self.used[(tenant_id, period)] = float(spent / budget.hard_usd)
         if budget.hard_usd is not None and spent >= budget.hard_usd:
             raise LimitReached(
                 f"{tenant_id}'s {period} budget of ${budget.hard_usd} is used up "
@@ -98,6 +106,23 @@ class BudgetGuard:
                 period,
                 budget.soft_usd,
             )
+
+
+_guards: "weakref.WeakSet[BudgetGuard]" = weakref.WeakSet()
+
+
+def _used(options: CallbackOptions) -> Iterable[Observation]:
+    for guard in list(_guards):
+        for (tenant_id, period), share in list(guard.used.items()):
+            yield Observation(share, {"tenant": tenant_id, "period": period})
+
+
+METER.create_observable_gauge(
+    "llm.budget_used",
+    [_used],
+    unit="1",
+    description="The share of each tenant's hard budget spent (daily, monthly), when last checked",
+)
 
 
 class RateLimiter(Protocol):

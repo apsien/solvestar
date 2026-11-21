@@ -252,7 +252,9 @@ async def test_a_chat_turn_is_one_trace_through_the_gateway(
 
 
 async def test_an_email_is_answered_and_sent_in_the_trace_it_arrived_in(
-    engine: AsyncEngine, spans: InMemorySpanExporter
+    engine: AsyncEngine,
+    spans: InMemorySpanExporter,
+    metrics: Callable[[str], list[tuple[dict[str, Any], float]]],
 ) -> None:
     gateway = ScriptedGateway(replies=[answer("Hi Jo, boots worn outdoors can't be returned.")])
     client = gateway.client()
@@ -312,3 +314,5 @@ async def test_an_email_is_answered_and_sent_in_the_trace_it_arrived_in(
     assert answered.parent is not None and answered.parent.span_id == request.context.span_id
     assert (turn.attributes or {})["channel"] == "email"
     assert "jo.park@example.com" not in _attributes(finished)
+    # From its arrival to its answer, for the email SLO (Project Plan §3.3).
+    assert metrics("email.answer.latency") == [({"tenant": OUTDOOR}, 1)]

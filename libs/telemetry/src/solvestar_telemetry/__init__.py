@@ -1,9 +1,10 @@
 """Telemetry (DESIGN.md §16, item 4.1): OpenTelemetry traces, metrics, and structured logs.
 
 - setup(service): once per process (the api, the gateway, the worker, the simulated store),
-  before its app or worker starts. Traces and metrics are exported over OTLP only when
-  OTEL_EXPORTER_OTLP_ENDPOINT is set (`make run-*` set it; tests and evals don't), and logs
-  are JSON lines when SOLVESTAR_LOG_FORMAT=json, each with its trace and span ids and tenant.
+  before its app or worker starts. Traces, metrics, and log records are exported over OTLP
+  only when OTEL_EXPORTER_OTLP_ENDPOINT is set (`make run-*` set it; tests and evals don't),
+  and logs are JSON lines when SOLVESTAR_LOG_FORMAT=json, each with its trace and span ids
+  and tenant. Exported log records are as the PII filter left them (solvestar_pii.logs).
 - instrument_app(app), instrument_engine(engine): spans for a FastAPI app's requests and an
   engine's queries (the statements, never their parameters, not even in a failed query's error).
 - HTTP_HOOKS: for httpx2 clients, which OpenTelemetry doesn't instrument: each request
@@ -20,6 +21,7 @@ Without setup, every span and metric is a no-op.
 import json
 import logging
 import os
+import traceback
 import weakref
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -27,13 +29,18 @@ from typing import Any
 
 import httpx2
 from fastapi import FastAPI
+from opentelemetry import context as otel_context
 from opentelemetry import metrics, propagate, trace
+from opentelemetry._logs import SeverityNumber, set_logger_provider
 from opentelemetry.context import Context
+from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.redis import RedisInstrumentor
 from opentelemetry.instrumentation.sqlalchemy.engine import EngineTracer
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
@@ -47,8 +54,10 @@ LOG_FORMAT = "SOLVESTAR_LOG_FORMAT"
 TRACER = trace.get_tracer("solvestar")
 METER = metrics.get_meter("solvestar")
 _instrumented: "weakref.WeakSet[Engine]" = weakref.WeakSet()
-# Loggers that don't pass records to the root logger's handlers.
+# Loggers with handlers of their own: uvicorn's, which don't pass records to the root logger's
+# (uvicorn.error passes them to uvicorn).
 _OWN_HANDLERS = ("uvicorn", "uvicorn.error", "uvicorn.access")
+_OWN_LOGGERS = ("uvicorn", "uvicorn.access")
 
 
 def setup(service: str, tenant: Callable[[], str | None] = lambda: None) -> None:
@@ -60,6 +69,12 @@ def setup(service: str, tenant: Callable[[], str | None] = lambda: None) -> None
         trace.set_tracer_provider(provider)
         reader = PeriodicExportingMetricReader(OTLPMetricExporter(), export_interval_millis=15000)
         metrics.set_meter_provider(MeterProvider(resource=resource, metric_readers=[reader]))
+        logger_provider = LoggerProvider(resource=resource)
+        logger_provider.add_log_record_processor(BatchLogRecordProcessor(OTLPLogExporter()))
+        set_logger_provider(logger_provider)
+        exported = CleanLogHandler(tenant, logger_provider, logging.INFO)
+        for name in ("", *_OWN_LOGGERS):
+            logging.getLogger(name).addHandler(exported)
     instrumentor = RedisInstrumentor()
     if not instrumentor.is_instrumented_by_opentelemetry:
         instrumentor.instrument()
@@ -103,6 +118,53 @@ def carrier() -> dict[str, str]:
 def continued(values: Mapping[str, str] | None) -> Context | None:
     """The context a carrier saved, for a span to continue; None without one."""
     return propagate.extract(values) if values else None
+
+
+class CleanLogHandler(logging.Handler):
+    """Exports log records over OTLP as the PII filter left them: the message, and the
+    traceback as its cleaned text (exc_text) rather than the exception itself, whose message
+    may hold what the filter removed. With the trace and span ids, the logger, and the
+    tenant."""
+
+    def __init__(
+        self,
+        tenant: Callable[[], str | None],
+        logger_provider: LoggerProvider,
+        level: int = logging.NOTSET,
+    ):
+        super().__init__(level)
+        self._tenant = tenant
+        self._logger = logger_provider.get_logger("solvestar")
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            attributes: dict[str, Any] = {"logger": record.name}
+            if record.exc_info and record.exc_info[0] is not None:
+                attributes["exception.type"] = record.exc_info[0].__name__
+                attributes["exception.stacktrace"] = record.exc_text or "".join(
+                    traceback.format_exception(*record.exc_info)
+                )
+            if (tenant := self._tenant()) is not None:
+                attributes["tenant_id"] = tenant
+            self._logger.emit(
+                timestamp=int(record.created * 1e9),
+                context=otel_context.get_current(),
+                severity_number=_SEVERITY.get(record.levelno, SeverityNumber.UNSPECIFIED),
+                severity_text=record.levelname,
+                body=record.getMessage(),
+                attributes=attributes,
+            )
+        except Exception:
+            self.handleError(record)
+
+
+_SEVERITY = {
+    logging.DEBUG: SeverityNumber.DEBUG,
+    logging.INFO: SeverityNumber.INFO,
+    logging.WARNING: SeverityNumber.WARN,
+    logging.ERROR: SeverityNumber.ERROR,
+    logging.CRITICAL: SeverityNumber.FATAL,
+}
 
 
 class JsonFormatter(logging.Formatter):

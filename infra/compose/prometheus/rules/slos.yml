@@ -1,0 +1,92 @@
+# The SLOs (Project Plan §3.3), as recording rules. For each one, labelled `slo`:
+#   slo:objective:ratio          the share of events that must be good
+#   slo:sli_error:ratio_rate<w>  the share that weren't, over the window w
+# An SLO's burn rate is its error ratio over its error budget (1 - objective); slos-alerts in
+# alerts.yml pages on a fast burn and warns on a slow one. RPO and RTO are checked in drills.
+groups:
+  - name: slo-objectives
+    rules:
+      - record: slo:objective:ratio
+        expr: vector(0.95)
+        labels: {slo: chat_ttft}  # chat time to first token: p95 < 1.5 s
+      - record: slo:objective:ratio
+        expr: vector(0.95)
+        labels: {slo: chat_reply}  # chat full reply, no tool calls: p95 < 6 s
+      - record: slo:objective:ratio
+        expr: vector(0.999)
+        labels: {slo: availability}  # the api's requests without a 5xx: 99.9%
+      - record: slo:objective:ratio
+        expr: vector(0.95)
+        labels: {slo: email_answer}  # email answered (or handed over): p95 < 5 min
+
+  - name: slo-errors
+    rules:
+      # chat_ttft: turns whose first text took more than 1.5 s.
+      - record: slo:sli_error:ratio_rate5m
+        expr: 1 - sum(rate(conversation_turn_ttft_milliseconds_bucket{channel="chat", le="1500"}[5m])) / sum(rate(conversation_turn_ttft_milliseconds_count{channel="chat"}[5m]))
+        labels: {slo: chat_ttft}
+      - record: slo:sli_error:ratio_rate30m
+        expr: 1 - sum(rate(conversation_turn_ttft_milliseconds_bucket{channel="chat", le="1500"}[30m])) / sum(rate(conversation_turn_ttft_milliseconds_count{channel="chat"}[30m]))
+        labels: {slo: chat_ttft}
+      - record: slo:sli_error:ratio_rate1h
+        expr: 1 - sum(rate(conversation_turn_ttft_milliseconds_bucket{channel="chat", le="1500"}[1h])) / sum(rate(conversation_turn_ttft_milliseconds_count{channel="chat"}[1h]))
+        labels: {slo: chat_ttft}
+      - record: slo:sli_error:ratio_rate6h
+        expr: 1 - sum(rate(conversation_turn_ttft_milliseconds_bucket{channel="chat", le="1500"}[6h])) / sum(rate(conversation_turn_ttft_milliseconds_count{channel="chat"}[6h]))
+        labels: {slo: chat_ttft}
+
+      # chat_reply: answered turns without tool calls that took more than 6 s.
+      - record: slo:sli_error:ratio_rate5m
+        expr: 1 - sum(rate(conversation_turn_duration_milliseconds_bucket{channel="chat", used_tools="false", outcome="answered", le="6000"}[5m])) / sum(rate(conversation_turn_duration_milliseconds_count{channel="chat", used_tools="false", outcome="answered"}[5m]))
+        labels: {slo: chat_reply}
+      - record: slo:sli_error:ratio_rate30m
+        expr: 1 - sum(rate(conversation_turn_duration_milliseconds_bucket{channel="chat", used_tools="false", outcome="answered", le="6000"}[30m])) / sum(rate(conversation_turn_duration_milliseconds_count{channel="chat", used_tools="false", outcome="answered"}[30m]))
+        labels: {slo: chat_reply}
+      - record: slo:sli_error:ratio_rate1h
+        expr: 1 - sum(rate(conversation_turn_duration_milliseconds_bucket{channel="chat", used_tools="false", outcome="answered", le="6000"}[1h])) / sum(rate(conversation_turn_duration_milliseconds_count{channel="chat", used_tools="false", outcome="answered"}[1h]))
+        labels: {slo: chat_reply}
+      - record: slo:sli_error:ratio_rate6h
+        expr: 1 - sum(rate(conversation_turn_duration_milliseconds_bucket{channel="chat", used_tools="false", outcome="answered", le="6000"}[6h])) / sum(rate(conversation_turn_duration_milliseconds_count{channel="chat", used_tools="false", outcome="answered"}[6h]))
+        labels: {slo: chat_reply}
+
+      # availability: the api's requests answered with a 5xx.
+      - record: slo:sli_error:ratio_rate5m
+        expr: sum(rate(http_server_duration_milliseconds_count{job="solvestar-api", http_status_code=~"5.."}[5m]) or vector(0)) / sum(rate(http_server_duration_milliseconds_count{job="solvestar-api"}[5m]))
+        labels: {slo: availability}
+      - record: slo:sli_error:ratio_rate30m
+        expr: sum(rate(http_server_duration_milliseconds_count{job="solvestar-api", http_status_code=~"5.."}[30m]) or vector(0)) / sum(rate(http_server_duration_milliseconds_count{job="solvestar-api"}[30m]))
+        labels: {slo: availability}
+      - record: slo:sli_error:ratio_rate1h
+        expr: sum(rate(http_server_duration_milliseconds_count{job="solvestar-api", http_status_code=~"5.."}[1h]) or vector(0)) / sum(rate(http_server_duration_milliseconds_count{job="solvestar-api"}[1h]))
+        labels: {slo: availability}
+      - record: slo:sli_error:ratio_rate6h
+        expr: sum(rate(http_server_duration_milliseconds_count{job="solvestar-api", http_status_code=~"5.."}[6h]) or vector(0)) / sum(rate(http_server_duration_milliseconds_count{job="solvestar-api"}[6h]))
+        labels: {slo: availability}
+
+      # email_answer: emails answered more than 5 minutes after they arrived.
+      - record: slo:sli_error:ratio_rate5m
+        expr: 1 - sum(rate(email_answer_latency_seconds_bucket{le="300"}[5m])) / sum(rate(email_answer_latency_seconds_count[5m]))
+        labels: {slo: email_answer}
+      - record: slo:sli_error:ratio_rate30m
+        expr: 1 - sum(rate(email_answer_latency_seconds_bucket{le="300"}[30m])) / sum(rate(email_answer_latency_seconds_count[30m]))
+        labels: {slo: email_answer}
+      - record: slo:sli_error:ratio_rate1h
+        expr: 1 - sum(rate(email_answer_latency_seconds_bucket{le="300"}[1h])) / sum(rate(email_answer_latency_seconds_count[1h]))
+        labels: {slo: email_answer}
+      - record: slo:sli_error:ratio_rate6h
+        expr: 1 - sum(rate(email_answer_latency_seconds_bucket{le="300"}[6h])) / sum(rate(email_answer_latency_seconds_count[6h]))
+        labels: {slo: email_answer}
+
+  - name: slo-budget
+    rules:
+      # The share of the error budget left over the last 30 days (the dashboard's).
+      - record: slo:error_budget_remaining:ratio_30d
+        expr: 1 - (avg_over_time(slo:sli_error:ratio_rate1h[30d]) / on (slo) (1 - slo:objective:ratio))
+
+  - name: baselines
+    rules:
+      # For the anomaly alerts: rates per hour, kept to compare with their last 7 days.
+      - record: tenant:escalations_per_turn:ratio_rate1h
+        expr: sum by (tenant) (rate(escalations_total[1h])) / sum by (tenant) (rate(conversation_turns_total[1h]))
+      - record: tenant:policy_holds:rate1h
+        expr: sum by (tenant) (rate(policy_decisions_total{outcome=~"deny|require_approval"}[1h]))

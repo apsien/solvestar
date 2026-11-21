@@ -1,0 +1,9 @@
+# Grafana's dashboards, from the JSON files in infra/compose/grafana/dashboards (DESIGN.md §16.4).
+apiVersion: 1
+providers:
+  - name: solvestar
+    folder: SolveStar
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

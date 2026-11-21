@@ -71,9 +71,11 @@ services:
       - "1025:1025"
       - "8025:8025"
 
-  # Observability (DESIGN.md §16; `make up-observability`): the services send traces and
-  # metrics over OTLP to the collector, which passes traces to Tempo (shown in Grafana) and the
-  # model calls to Langfuse, and serves the metrics for Prometheus.
+  # Observability (DESIGN.md §16; `make up-observability`): the services send traces,
+  # metrics, and logs over OTLP to the collector, which passes traces to Tempo, the model calls
+  # to Langfuse, and logs to Loki, and serves the metrics for Prometheus. Prometheus records
+  # the SLOs and evaluates the alerts, which Alertmanager emails to Mailpit; Grafana shows it
+  # all.
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.120.0
     profiles: [observability]
@@ -86,6 +88,7 @@ services:
       - "8889:8889"  # metrics, Prometheus format
     depends_on:
       - tempo
+      - loki
 
   tempo:
     image: grafana/tempo:2.7.1
@@ -104,10 +107,43 @@ services:
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
     ports:
       - "3001:3000"
     depends_on:
       - tempo
+      - prometheus
+      - loki
+
+  prometheus:
+    image: prom/prometheus:v3.15.1
+    profiles: [observability]
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+    ports:
+      - "9090:9090"
+    depends_on:
+      - otel-collector
+      - alertmanager
+
+  alertmanager:
+    image: prom/alertmanager:v0.34.2
+    profiles: [observability]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml"]
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "9093:9093"
+    depends_on:
+      - mailpit
+
+  loki:
+    image: grafana/loki:3.6.19
+    profiles: [observability]
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ./loki/loki.yaml:/etc/loki/loki.yaml:ro
 
   # Langfuse (ADR-010): the model calls, with their masked prompts and completions, by
   # conversation. Its own Postgres, Redis, ClickHouse, and object storage (MinIO), not

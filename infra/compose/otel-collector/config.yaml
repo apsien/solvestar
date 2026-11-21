@@ -1,7 +1,8 @@
 # The OpenTelemetry Collector (DESIGN.md §16): one endpoint for the services' telemetry.
 # - Traces go to Tempo without the model calls' prompts and completions, and the model
 #   calls (llm.call spans) go to Langfuse with them (masked by the gateway).
-# - Metrics are served in Prometheus format on :8889 (Prometheus itself is 4.2).
+# - Metrics are served in Prometheus format on :8889, which Prometheus scrapes.
+# - Logs go to Loki.
 # A customer can point its exporters at their own tools instead (ADR-010).
 receivers:
   otlp:
@@ -39,6 +40,8 @@ exporters:
       x-langfuse-ingestion-version: "4"
   prometheus:
     endpoint: 0.0.0.0:8889  # each series' job label is its service
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
 
 service:
   pipelines:
@@ -54,3 +57,7 @@ service:
       receivers: [otlp]
       processors: [batch]
       exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [otlphttp/loki]

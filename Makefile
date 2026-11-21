@@ -4,7 +4,7 @@ COMPOSE := docker compose -f infra/compose/docker-compose.yml
 TELEMETRY = $(if $(shell nc -z localhost 4318 2>/dev/null && echo up),OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 SOLVESTAR_LOG_FORMAT=json)
 
 .PHONY: install up up-observability down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
-	approvals approve reject \
+	check-rules approvals approve reject \
 	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live
 
 install: web-install
@@ -17,7 +17,9 @@ web-install:
 up:
 	$(COMPOSE) up -d
 
-# Also the OpenTelemetry Collector, Tempo, and Grafana (http://localhost:3001).
+# Also the OpenTelemetry Collector, Tempo, Loki, Prometheus (http://localhost:9090),
+# Alertmanager (http://localhost:9093), Grafana (http://localhost:3001), and Langfuse
+# (http://localhost:3002).
 up-observability:
 	$(COMPOSE) --profile observability up -d
 
@@ -84,7 +86,15 @@ typecheck:
 test:
 	uv run pytest
 
-check: lint typecheck test web-check
+check: lint typecheck test check-rules web-check
+
+# The SLO and alert rules: Prometheus's own checks and the tests in
+# infra/compose/prometheus/tests (with its container image; needs Docker).
+PROMTOOL = docker run --rm -v "$(CURDIR)/infra/compose/prometheus:/etc/prometheus:ro" \
+	-w /etc/prometheus --entrypoint promtool prom/prometheus:v3.15.1
+check-rules:
+	$(PROMTOOL) check config prometheus.yml
+	$(PROMTOOL) test rules tests/alerts_test.yml tests/anomalies_test.yml
 
 # The web app: lint, types, and the widget's Playwright tests against canned api responses.
 web-check:

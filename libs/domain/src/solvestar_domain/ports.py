@@ -6,6 +6,7 @@ the customer system cannot answer.
 """
 
 from datetime import datetime
+from email.message import EmailMessage
 from typing import Protocol
 
 from solvestar_domain.models import (
@@ -111,3 +112,12 @@ class NotificationService(Protocol):
     async def send_message(self, customer_id: str, subject: str, body: str) -> None:
         """A message about the customer's request, such as the outcome of an approval."""
         ...
+
+
+class EmailSender(Protocol):
+    """Sends the store's replies in an email conversation (item 3.2): SMTP to Mailpit
+    locally, SES in AWS. Raises UpstreamError when the email can't be handed over, so it's
+    tried again; the same email (its Message-ID) may then arrive twice, which mail clients
+    show once."""
+
+    async def send(self, email: EmailMessage) -> None: ...

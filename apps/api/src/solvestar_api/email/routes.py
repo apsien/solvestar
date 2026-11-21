@@ -10,12 +10,18 @@ In AWS, an adapter in front turns SES's notification into this call (item 4.4); 
 The email is parsed, its store found from the recipient (the tenants' `email.address`),
 and it's recorded once per Message-ID, as the customer's message in its thread's
 conversation: the thread of the email it replies to (In-Reply-To, then References), or a
-new one. 202 with what happened: stored, duplicate (a repeated delivery), or ignored (no
-store has that address). The agent answers it from item 3.2.
+new one. Then the conversation's workflow is woken to answer it (item 3.2). 202 with what
+happened: stored, duplicate (a repeated delivery), or ignored (no store has that address).
+
+If the workflow can't be woken, 503, so the mail service delivers it again: the repeat is
+a duplicate, which wakes the workflow too, so no email waits unanswered and none is
+answered twice.
 """
 
+import logging
+import uuid
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Protocol
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -27,7 +33,15 @@ from solvestar_api.webhooks import signed
 from solvestar_db.scope import tenant_scope
 from solvestar_pii.prohibited import redact
 
+logger = logging.getLogger(__name__)
+
 MAX_BYTES = 10 * 1024 * 1024  # SES accepts up to 40 MB; attachments aren't kept anyway
+
+
+class EmailWorkflows(Protocol):
+    async def email_arrived(self, conversation_id: uuid.UUID) -> None:
+        """Wakes the conversation's workflow. Raises if it can't."""
+        ...
 
 
 @dataclass
@@ -35,6 +49,7 @@ class EmailService:
     sessions: async_sessionmaker[AsyncSession]
     tenants: dict[str, TenantConfig]
     secret: str | None
+    workflows: EmailWorkflows
 
     def tenant_for(self, recipients: list[str]) -> str | None:
         addresses = {t.email.address: t.id for t in self.tenants.values() if t.email}
@@ -67,7 +82,9 @@ async def inbound(
         return {"status": "ignored"}
     with tenant_scope(tenant_id):
         store = AgentStore(service.sessions)
-        if await store.email_known(email.message_id):
+        known = await store.email_known(email.message_id)
+        if known is not None:
+            await _wake(service, known)
             return {"status": "duplicate"}
         replied_to = [i for i in [email.in_reply_to, *reversed(email.references)] if i]
         thread = await store.email_thread(replied_to) or email.message_id
@@ -82,11 +99,22 @@ async def inbound(
                 "references": email.references,
                 "subject": email.subject,
                 "sender": {"address": email.sender, "name": email.sender_name},
+                "body": redacted.text,
+                "removed": sorted(redacted.kinds),
                 "attachments": email.attachments,
             },
             redacted.text,
             sorted(redacted.kinds),
         )
+    await _wake(service, conversation.id)
     if not stored:  # delivered again at the same moment
         return {"status": "duplicate"}
     return {"status": "stored", "conversation_id": str(conversation.id)}
+
+
+async def _wake(service: EmailService, conversation_id: uuid.UUID) -> None:
+    try:
+        await service.workflows.email_arrived(conversation_id)
+    except Exception as exc:
+        logger.warning("Couldn't wake conversation %s for its email", conversation_id)
+        raise HTTPException(503, "Try again: the email is stored, but not yet queued") from exc

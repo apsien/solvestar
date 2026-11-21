@@ -7,22 +7,25 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 from temporalio import activity
-from temporalio.client import Client, WorkflowHandle
+from temporalio.client import Client, WorkflowHandle, WorkflowHistory
 from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import Worker
+from temporalio.worker import Replayer, Worker
 
 from solvestar_api.agent.lifecycle import ConversationState, TicketState
 from solvestar_api.agent.workflows import ConversationInput
+from solvestar_api.email.replies import EmailWork
 from solvestar_worker.workflows import ConversationWorkflow
 
 # "thread": a hang inside the Temporal SDK's native code is stopped too, with every
 # thread's stack printed.
 pytestmark = [pytest.mark.anyio, pytest.mark.timeout(60, method="thread")]
 
+HISTORIES = Path(__file__).parent / "histories"
 QUEUE = "test-conversations"
 IDLE = timedelta(hours=24).total_seconds()
 REOPEN = timedelta(days=7).total_seconds()
@@ -48,6 +51,10 @@ class Conversation:
     helpdesk: bool = True
     tickets: list[TicketState] = field(default_factory=list)  # what `ticket` returns, in turn
     calls: list[str] = field(default_factory=list)
+    # Emails to answer, by id, oldest first; an answered one's reply is then sent.
+    emails: list[EmailWork] = field(default_factory=list)
+    answer_failures: int = 0  # answer_email fails this often first
+    send_failures: int = 0  # send_email fails this often first
 
     def activities(self) -> list[Callable[..., Any]]:
         @activity.defn(name="state")
@@ -98,7 +105,42 @@ class Conversation:
             self.status = "closed"
             return True
 
+        @activity.defn(name="next_email")
+        async def next_email(conversation_id: str) -> EmailWork:
+            return self.emails[0] if self.emails else EmailWork("none")
+
+        @activity.defn(name="answer_email")
+        async def answer_email(email_id: str) -> None:
+            self.calls.append(f"answer:{email_id}")
+            if self.answer_failures:
+                self.answer_failures -= 1
+                raise RuntimeError("the gateway didn't answer")
+            self.emails[0] = EmailWork("send", f"{email_id}-reply")
+
+        @activity.defn(name="send_email")
+        async def send_email(email_id: str) -> None:
+            self.calls.append(f"send:{email_id}")
+            if self.send_failures:
+                self.send_failures -= 1
+                raise RuntimeError("SMTP didn't answer")
+            self.emails.pop(0)
+
+        @activity.defn(name="answer_failed")
+        async def answer_failed(email_id: str) -> None:
+            self.calls.append(f"answer_failed:{email_id}")
+            self.emails.pop(0)
+
+        @activity.defn(name="send_failed")
+        async def send_failed(email_id: str) -> None:
+            self.calls.append(f"send_failed:{email_id}")
+            self.emails.pop(0)
+
         return [
+            next_email,
+            answer_email,
+            send_email,
+            answer_failed,
+            send_failed,
             state,
             resolve_idle,
             file_resolved,
@@ -263,3 +305,90 @@ async def test_a_ticket_change_has_the_ticket_read_straight_away(
                 await asyncio.sleep(0.05)
 
         await handle.terminate()
+
+
+async def test_emails_are_answered_in_order_and_their_replies_sent(
+    env: WorkflowEnvironment,
+) -> None:
+    conversation = Conversation(emails=[EmailWork("answer", "e1"), EmailWork("answer", "e2")])
+    async with _worker(env.client, conversation):
+        handle = await _start(env.client, "email")
+
+        assert await handle.result() == "closed"
+    assert conversation.calls[:5] == [
+        "answer:e1",
+        "send:e1-reply",
+        "answer:e2",
+        "send:e2-reply",
+        "state:active",
+    ]
+
+
+async def test_sending_is_retried_until_it_works(env: WorkflowEnvironment) -> None:
+    conversation = Conversation(emails=[EmailWork("send", "r1")], send_failures=3)
+    async with _worker(env.client, conversation):
+        handle = await _start(env.client, "email")
+
+        assert await handle.result() == "closed"
+    assert conversation.calls[:5] == ["send:r1"] * 4 + ["state:active"]
+
+
+async def test_a_reply_that_cant_be_sent_for_a_day_goes_to_the_team(
+    env: WorkflowEnvironment,
+) -> None:
+    conversation = Conversation(emails=[EmailWork("send", "r1")], send_failures=10_000)
+    async with _worker(env.client, conversation):
+        handle = await _start(env.client, "email")
+
+        assert await handle.result() == "closed"
+    sends = conversation.calls.count("send:r1")
+    assert 20 < sends < 40  # every 30 s at first, then at most hourly
+    assert "send_failed:r1" in conversation.calls
+
+
+async def test_an_email_the_agent_cant_answer_goes_to_the_team(env: WorkflowEnvironment) -> None:
+    conversation = Conversation(emails=[EmailWork("answer", "e1")], answer_failures=5)
+    async with _worker(env.client, conversation):
+        handle = await _start(env.client, "email")
+
+        assert await handle.result() == "closed"
+    assert conversation.calls[:3] == ["answer:e1", "answer:e1", "answer_failed:e1"]
+
+
+async def test_an_email_while_escalated_is_answered_and_the_ticket_followed_again(
+    env: WorkflowEnvironment,
+) -> None:
+    conversation = Conversation(
+        status="escalated", tickets=[_open(replied=True, due_in=None), SOLVED]
+    )
+    async with _worker(env.client, conversation):
+        handle = await _start(env.client, "escalated")
+        while "ticket:open" not in conversation.calls:
+            await asyncio.sleep(0.05)
+
+        conversation.emails.append(EmailWork("answer", "e1"))
+        await handle.signal("email")
+        async with asyncio.timeout(10):
+            while "ticket_solved" not in conversation.calls:
+                await asyncio.sleep(0.05)
+
+        await handle.terminate()
+    answered = conversation.calls.index("answer:e1")
+    assert conversation.calls[answered : answered + 4] == [
+        "answer:e1",
+        "send:e1-reply",
+        "state:escalated",
+        "ensure_ticket",
+    ]
+
+
+async def test_a_workflow_from_before_email_replays_unchanged() -> None:
+    # Recorded with the workflow as it was before item 3.2: escalated, a ticket change, the
+    # ticket solved, then resolved and closed. Workflows running when the worker is
+    # upgraded continue from histories like it.
+    history = WorkflowHistory.from_json(
+        "conversation-before-email",
+        (HISTORIES / "conversation_before_email.json").read_text(),
+    )
+
+    await Replayer(workflows=[ConversationWorkflow]).replay_workflow(history)

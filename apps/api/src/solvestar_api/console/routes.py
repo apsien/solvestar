@@ -57,6 +57,8 @@ from solvestar_api.agent.approvals import Decision, describe
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.support_hours import first_response_due
 from solvestar_api.console.auth import ConsoleUser, InvalidToken, Role, TokenVerifier
+from solvestar_api.email.replies import queue_reply
+from solvestar_api.email.routes import EmailWorkflows
 from solvestar_api.policies import InvalidPolicy, Policies, StalePolicy
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_api.tenants.theme import Theme, get_theme, set_theme
@@ -87,6 +89,7 @@ class ConsoleService:
     helpdesk: Callable[[str], HelpdeskService | None]  # the tenant's, if it has one
     policies: Policies
     decisions: Decisions  # the approvals' workflows
+    emails: EmailWorkflows | None = None  # conversations' workflows, which send email replies
 
     @property
     def store(self) -> AgentStore:
@@ -338,7 +341,20 @@ async def reply(
             raise HTTPException(409, "Take over the conversation to reply")
         await console.store.add_message(conversation, "agent", text)
         await _add_to_ticket(console, conversation, text, access.user.username)
+        if conversation.channel == "email":
+            await _email(console, conversation, text)
     return {"status": "sent"}
+
+
+async def _email(console: ConsoleService, conversation: Conversation, text: str) -> None:
+    """In an email conversation, the reply is emailed to the customer."""
+    queued = await queue_reply(console.store, console.tenants, conversation, text)
+    if queued is None or console.emails is None:
+        return
+    try:
+        await console.emails.email_arrived(conversation.id)
+    except Exception:  # sent with the conversation's next email, or by the team's helpdesk
+        logger.warning("Couldn't wake conversation %s to send a reply", conversation.id)
 
 
 @router.post("/stores/{tenant}/conversations/{conversation_id}/release")

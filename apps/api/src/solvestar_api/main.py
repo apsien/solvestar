@@ -76,6 +76,7 @@ def create_app(
                 services.helpdesk,
                 Policies(sessions(services.engine), services.tenants, settings.tenants_dir),
                 services.workflows,
+                services.workflows,
             )
             app.state.webhooks = WebhookService(
                 sessions(services.engine),
@@ -87,6 +88,7 @@ def create_app(
                 sessions(services.engine),
                 services.tenants,
                 secret.get_secret_value() if secret else None,
+                services.workflows,
             )
             try:
                 yield

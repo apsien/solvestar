@@ -15,6 +15,7 @@ import hashlib
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from email.utils import make_msgid
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -42,6 +43,13 @@ from solvestar_pii.personal import mask, restore, tokenize
 
 # Phase 1 runs every conversation in production mode; rollout stages arrive in item 5.1.
 STAGE = "production"
+
+
+class AlreadyAnswered(Exception):
+    """The inbound email already has its reply (a retried step)."""
+
+    def __init__(self, email_id: uuid.UUID):
+        super().__init__(f"Email {email_id} is already answered")
 
 
 class AgentStore:
@@ -122,10 +130,11 @@ class AgentStore:
             threads = {message_id: thread for message_id, thread in await session.execute(query)}
         return next((threads[i] for i in message_ids if i in threads), None)
 
-    async def email_known(self, message_id: str) -> bool:
-        query = select(Email.id).where(Email.message_id == message_id)
+    async def email_known(self, message_id: str) -> uuid.UUID | None:
+        """The conversation of the email with this Message-ID, if SolveStar has it."""
+        query = select(Email.conversation_id).where(Email.message_id == message_id)
         async with self._sessions() as session:
-            return await session.scalar(query) is not None
+            return await session.scalar(query)
 
     async def add_email(
         self, conversation: Conversation, fields: dict[str, Any], body: str, removed: list[str]
@@ -153,6 +162,122 @@ class AgentStore:
             if removed:
                 session.add(_audit(conversation, "system", "pii.removed", {"kinds": removed}))
         return True
+
+    async def email_work(self, conversation_id: uuid.UUID) -> tuple[str, uuid.UUID] | None:
+        """The conversation's next email to deal with: ("send", id) for a reply not sent yet,
+        else ("answer", id) for the oldest inbound email not answered yet; None if neither."""
+        unsent = (
+            select(Email.id)
+            .where(Email.conversation_id == conversation_id, Email.status == "pending")
+            .order_by(Email.received_at)
+            .limit(1)
+        )
+        unanswered = (
+            select(Email.id)
+            .where(
+                Email.conversation_id == conversation_id,
+                Email.direction == "inbound",
+                Email.answered_at.is_(None),
+            )
+            .order_by(Email.received_at)
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            if (email_id := await session.scalar(unsent)) is not None:
+                return "send", email_id
+            if (email_id := await session.scalar(unanswered)) is not None:
+                return "answer", email_id
+        return None
+
+    async def email(self, email_id: uuid.UUID) -> Email:
+        async with self._sessions() as session:
+            email = await session.get(Email, email_id)
+        if email is None:
+            raise LookupError(f"No email {email_id}")
+        return email
+
+    async def email_by_message_id(self, message_id: str) -> Email | None:
+        async with self._sessions() as session:
+            return await session.scalar(select(Email).where(Email.message_id == message_id))
+
+    async def latest_inbound_email(self, conversation_id: uuid.UUID) -> Email | None:
+        query = (
+            select(Email)
+            .where(Email.conversation_id == conversation_id, Email.direction == "inbound")
+            .order_by(Email.received_at.desc())
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
+    async def add_reply_email(
+        self,
+        conversation: Conversation,
+        replying_to: Email,
+        body: str,
+        sender: dict[str, str],
+        answered: bool,
+    ) -> uuid.UUID:
+        """A reply to `replying_to` in its thread, waiting to be sent: the email the store
+        sends, from `sender` (its support address). `answered`: it answers that email, which
+        is marked answered with it, once."""
+        email_id = uuid.uuid4()
+        subject = replying_to.subject
+        if not subject.lower().startswith("re:"):
+            subject = f"Re: {subject}".strip()
+        domain = sender["address"].rsplit("@", 1)[-1]
+        async with self._sessions.begin() as session:
+            if answered:
+                marked = await session.execute(
+                    update(Email)
+                    .where(Email.id == replying_to.id, Email.answered_at.is_(None))
+                    .values(answered_at=func.now())
+                )
+                if not marked.rowcount:  # type: ignore[attr-defined]
+                    raise AlreadyAnswered(replying_to.id)
+            session.add(
+                Email(
+                    id=email_id,
+                    tenant_id=conversation.tenant_id,
+                    conversation_id=conversation.id,
+                    direction="outbound",
+                    message_id=make_msgid(domain=domain),
+                    thread_id=replying_to.thread_id,
+                    in_reply_to=replying_to.message_id,
+                    references=[*replying_to.references, replying_to.message_id][-20:],
+                    subject=subject,
+                    sender=sender,
+                    recipient=replying_to.sender,
+                    body=body,
+                    status="pending",
+                )
+            )
+        return email_id
+
+    async def mark_answered(self, email_id: uuid.UUID) -> None:
+        """Answered without a reply email (a person has the conversation's chat)."""
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Email)
+                .where(Email.id == email_id, Email.answered_at.is_(None))
+                .values(answered_at=func.now())
+            )
+
+    async def email_sent(self, email_id: uuid.UUID) -> None:
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Email).where(Email.id == email_id).values(status="sent", sent_at=func.now())
+            )
+
+    async def email_failed(self, email: Email) -> None:
+        """Sending gave up: recorded, for the support team."""
+        async with self._sessions.begin() as session:
+            await session.execute(update(Email).where(Email.id == email.id).values(status="failed"))
+            conversation = await session.get(Conversation, email.conversation_id)
+            assert conversation is not None
+            session.add(
+                _audit(conversation, "system", "email.failed", {"message_id": email.message_id})
+            )
 
     async def history(self, conversation_id: uuid.UUID) -> list[tuple[str, str]]:
         """(role, body) of every message, oldest first, as written."""
@@ -379,9 +504,12 @@ class AgentStore:
         assert action is not None and conversation is not None
         return approval, action, conversation
 
-    async def tenant_of(self, model: type[Conversation | Approval], record_id: uuid.UUID) -> str:
-        """The tenant a conversation or approval belongs to, looked up across tenants, so the
-        worker can work in that tenant's scope. Raises LookupError if there's none."""
+    async def tenant_of(
+        self, model: type[Conversation | Approval | Email], record_id: uuid.UUID
+    ) -> str:
+        """The tenant a conversation, approval, or email belongs to, looked up across
+        tenants, so the worker can work in that tenant's scope. Raises LookupError if there's
+        none."""
         with system_scope():
             async with self._sessions() as session:
                 tenant_id = await session.scalar(

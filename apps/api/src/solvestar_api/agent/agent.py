@@ -238,7 +238,7 @@ class Agent:
         self._systems = systems
         self._tenants = tenants
         self._settings = settings
-        self._prompts: dict[tuple[str, str, int], Prompt] = {}
+        self._prompts: dict[tuple[str, str, int, str], Prompt] = {}
 
     async def handle_message(self, message: InboundMessage) -> AsyncIterator[AgentEvent]:
         tenant_id = message.tenant_id
@@ -250,8 +250,9 @@ class Agent:
         conversation = await self._store.conversation(
             tenant_id, message.channel, message.conversation_ref
         )
-        await self._store.add_message(conversation, "customer", text)
-        if redacted.kinds:
+        if not message.recorded:  # an email was recorded when it arrived (email/routes.py)
+            await self._store.add_message(conversation, "customer", text)
+        if redacted.kinds and not message.recorded:
             notice = removed_notice(redacted.kinds)
             await self._store.add_message(conversation, "assistant", notice)
             kinds = sorted(redacted.kinds)
@@ -321,7 +322,7 @@ class Agent:
 
     async def _resolve(self, conversation: Conversation) -> AsyncIterator[AgentEvent]:
         tenant_id = conversation.tenant_id
-        prompt = await self._prompt("resolution", tenant_id)
+        prompt = await self._prompt("resolution", tenant_id, conversation.channel)
         answer: list[str] = []
         tool_calls = 0
         failed_tool_steps = 0
@@ -902,10 +903,14 @@ class Agent:
             await self._store.audit(conversation, "system", "ticket.failed", {"error": str(exc)})
 
     async def _customer_email(self, conversation: Conversation) -> str | None:
-        """The email on file for the customer verified in this conversation, if any."""
+        """The email on file for the customer verified in this conversation, if any; in an
+        email conversation, otherwise the address they wrote from."""
         customer_id = await self._store.customer_id(conversation.id)
         if customer_id is None:
-            return None
+            if conversation.channel != "email":
+                return None
+            latest = await self._store.latest_inbound_email(conversation.id)
+            return latest.sender["address"] if latest else None
         try:
             customer = await self._systems.commerce(conversation.tenant_id).get_customer(
                 customer_id
@@ -959,11 +964,11 @@ class Agent:
             "messages": transcript,
         }
 
-    async def _prompt(self, name: str, tenant_id: str) -> Prompt:
-        """Rendered once per policy version: a new version in the console shows in the next
-        turn's prompt."""
+    async def _prompt(self, name: str, tenant_id: str, channel: str = "chat") -> Prompt:
+        """Rendered once per policy version and channel: a new version in the console shows
+        in the next turn's prompt."""
         policy = await self._policies.current(tenant_id)
-        key = (name, tenant_id, policy.version)
+        key = (name, tenant_id, policy.version, channel)
         if key not in self._prompts:
             self._prompts[key] = load_prompt(
                 self._settings.prompts_dir,
@@ -971,6 +976,7 @@ class Agent:
                 self._tenants[tenant_id],
                 policy,
                 self._settings.prompt_overrides.get(name),
+                channel,
             )
         return self._prompts[key]
 

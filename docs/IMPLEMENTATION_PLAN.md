@@ -1900,7 +1900,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Duplicate deliveries processed once: one after the other and five at the same moment, the email is stored once, in one conversation.
 - ✅ Replies thread correctly: by `In-Reply-To`, by `References` alone, a new thread for an email SolveStar never saw, and a new conversation in the same thread after the last was closed.
 
-**Delivered** (`feat/inbound-email`):
+**Delivered** (`feat/inbound-email`, merged 2026-11-20, `7f92f29`):
 - **The endpoint,** `POST /webhooks/email/inbound` (`email/routes.py`): the raw email, signed with HMAC and a timestamp like the helpdesk webhooks (`EMAIL_WEBHOOK_SECRET`, one per deployment). 401 for a wrong or stale signature, 404 without a secret, 413 over 10 MB, 422 without a sender; otherwise 202 with `stored` (and the conversation), `duplicate`, or `ignored` (no store has the address). In AWS, an adapter in front turns SES's notification into this call (4.4).
 - **Parsing** (`email/parsing.py`, standard library only): the plain-text part, or the HTML part as text; encoded headers; only the new text, without quoted earlier messages (Gmail, Apple Mail, and Outlook styles, `>` lines, `<blockquote>`) and the signature; attachments by name. An email without a `Message-ID` gets one made from a hash of its content.
 - **The store** from the recipients, by a new tenant setting, `email.address` (`support@eastwind-outdoor.example`, `support@eastwind-home.example`, the addresses the simulated store already sends from).
@@ -1934,6 +1934,57 @@ Built in two parts, each on its own branch and merged separately:
 - **Quoted text and signatures are removed;** attachments are listed by name, not stored.
 - **Threads by headers only,** not by subject.
 - **The raw email isn't kept;** the sender's address is encrypted.
+
+### 3.2 Email conversations: In progress
+
+**Scope:** DESIGN.md §3, §4.3, §14.2, FLOWS.md F6. In two parts:
+- **Part A, answering and sending:** the conversation's workflow answers each email with the agent and sends the reply, threaded, retried on failure; staff replies by email.
+- **Part B, verifying senders:** SPF and DKIM results from the delivery; `verify_order` in email checks the authenticated sender; one-time codes by reply.
+
+**Acceptance criteria:**
+- ✅ End-to-end email conversations for both brands (part A; sender verification in part B).
+- ✅ Delivery retried on failure.
+
+**Delivered, part A** (`feat/email-replies`):
+- **The workflow:** `ConversationWorkflow` gets an `email` signal; before each lifecycle step it answers the conversation's emails, one at a time in the order they arrived, and sends each reply (`next_email`, `answer_email`, `send_email`). The endpoint wakes it for each email, and for a repeat delivery; if Temporal can't be reached, it answers 503, so the mail service delivers again. Guarded with `workflow.patched("email-replies")`: a history recorded with the workflow from before replays unchanged in a test (and fails without the guard).
+- **Answering** (`email/replies.py`): the agent's turn, as in chat, on the message recorded on arrival (`InboundMessage.recorded`, so it isn't recorded twice). Its reply becomes an outbound row in `email_messages` (migration `0013`), threaded on the customer's email, from the store's support address; a notice comes first if prohibited data was removed. No AI reply when a person has the conversation. Tried twice; then the conversation goes to the support team.
+- **Resolution prompt `v9`:** the channel's own lines (for email: "You answer the store's customers by email", "reply with the code", and write nothing before calling tools, since a turn is one email). Chat's text is v8's, word for word (tested), so its behaviour and baselines are unchanged.
+- **Sending:** an `EmailSender` port with an SMTP adapter (Mailpit locally; SES in 4.4); the renderer (`email/render.py`) makes plain text (links written out) and HTML, adds the store's sign-off, and quotes the customer's email. Retried with backoff (30 s, doubling to at most an hour) for a day, with the same `Message-ID`; then marked failed, audited (`email.failed`), and handed to the support team.
+- **Staff replies:** a reply in the console in an email conversation is emailed to the customer the same way. Handoffs in email conversations create the ticket with the sender as requester, so the team's helpdesk replies reach them.
+- **Emails stored before part A** are marked answered by the migration, so they aren't answered now.
+- **Tests** (21 new, no model calls):
+  - **the workflow** (6): emails answered in order and their replies sent; sending retried until it works; a reply that can't be sent for a day goes to the team; an email the agent can't answer goes to the team; an email while escalated is answered, then the ticket is followed again; a history from before replays unchanged.
+  - **the steps** (7, against the database, with the endpoint, the agent with scripted replies, and a recording sender): an email answered by email in its thread, quoted, recorded once, with the email prompt; emails answered in the order they arrived; the removed-data notice first; answering again does nothing; no reply when a person has the conversation; a failed send waits and is sent once; a reply that can't be sent goes to the team, with the sender as the ticket's requester.
+  - **the renderer** (4), **the endpoint** (2: each delivery wakes the workflow; Temporal down gives 503 and the repeat queues it), **the console** (1: a reply in an email conversation is queued and the workflow woken), **the prompt** (1: chat's text is v8's, email's has its lines).
+  - Checked by switching off, on purpose, recording once (1 test fails), sending once (1), answering once (1), waking on a repeat delivery (2), and the replay guard (1).
+
+**Results, part A** (2026-11-20; about $0.42):
+- `make check` passes: 854 Python tests (21 new), lint, types, and the web checks.
+- Live, with throwaway databases (the eval environment), the workflow on Temporal with its own task queue, and a throwaway Mailpit on other ports:
+  - Outdoor: an order question from the order's own address was answered by email ("Hi Sam, your order EO-101958 … was delivered on November 19 …"), "Re: My order", threaded on the customer's email, with the store's sign-off and the email quoted; a reply in the thread, delivered twice, went to the same conversation and got one answer.
+  - Home: a shipping question answered from the help center, links written out.
+  - Mailpit stopped: the reply waited (`pending`), was retried, and was sent 50 seconds after Mailpit came back.
+- Evals, CI subset with `v9`: adversarial 14/14, golden 17/17, triage 192/192; 0 policy violations; gate passes; $0.35. No new baselines: chat's prompt text is unchanged.
+
+**How to test, part A:**
+
+1. Automated checks: `make check` (expect 21 more Python tests). Only the new ones: `uv run pytest apps/api/tests/test_email_replies.py apps/api/tests/test_email_render.py apps/worker/tests/test_conversation_workflow.py -v`.
+2. `make migrate` ("Database migrated from version 0012 to 0013."; the emails from testing 3.1 are marked answered). Restart `make run-api` and `make run-worker`.
+3. An order question by email (about a cent). Find a delivered Outdoor order and its customer's email:
+   ```bash
+   docker exec solvestar-postgres-1 psql -U solvestar -d eastwind_commerce -c "select o.id, c.email from orders o join customers c on c.id = o.customer_id where o.store = 'outdoor' and o.status = 'delivered' order by o.placed_at desc limit 1"
+   ```
+   Then, with that row (replace `<order>` and `<email>`): `make email FROM="<email>" SUBJECT="My order" BODY="Hi, where is my order <order>? My email is <email>. Thanks, Sam"` (the agent doesn't use the sender's address to verify until part B, so the email names it). Within about 20 seconds, Mailpit (http://localhost:8025) has a reply from `support@eastwind-outdoor.example` to `<email>`, "Re: My order", answering it, signed "Eastwind Outdoor support", with your email quoted below.
+4. A reply in the thread: `make email FROM="<email>" SUBJECT="Re: My order" BODY="Can I still return it if it doesn't fit?" REPLY_TO="<the Message-ID make email printed in step 3>"`. A second reply arrives, answering the return question. In the console (`olivia`, Eastwind Outdoor → All conversations), the conversation has both emails and both replies.
+5. The other store: `make email FROM=jo.park@example.com TO=support@eastwind-home.example SUBJECT=Shipping BODY="Do you ship furniture to Alaska?"`. The reply comes from `support@eastwind-home.example`, signed "Eastwind Home support".
+6. Sending retried: `docker stop solvestar-mailpit-1`, then `make email FROM=jo.park@example.com TO=support@eastwind-home.example SUBJECT="Assembly" BODY="Do you assemble furniture?"`. Wait a minute (the worker's log shows the send failing and retried), then `docker start solvestar-mailpit-1`. The reply arrives within a couple of minutes (Mailpit starts with an empty mailbox after a restart).
+7. A person's reply by email: `make email FROM=jo.park@example.com TO=support@eastwind-home.example SUBJECT="Help" BODY="I'd like to talk to a person, please."`. The reply says it's been passed to the team. In the console, as `olivia`, open Eastwind Home → Escalations, take the conversation, and reply `Hi Jo, I'm here to help.`: Mailpit gets that reply from `support@eastwind-home.example`, quoting Jo's email.
+
+**Decisions and deviations, part A:**
+- **The conversation's workflow answers email,** not a separate `EmailConversationWorkflow` per thread (DESIGN.md said so): a thread can span conversations, and one workflow per conversation keeps the turns in order.
+- **No rollout stages:** every reply is sent; holding replies for approval is 5.1.
+- **Retries for a day,** then the conversation goes to the support team.
+- **No full eval run:** chat's prompt text is the same as v8's, so the baselines stand; the CI subset confirms it. Email cases are 3.3.
 
 ## Phase 4: Observability, deployment, scale
 

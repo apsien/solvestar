@@ -15,6 +15,7 @@ with workflow.unsafe.imports_passed_through():
     from solvestar_api.agent.approvals import DECIDE_SIGNAL, WORKFLOW, ApprovalInput, Decision
     from solvestar_api.agent.lifecycle import ConversationState, TicketState
     from solvestar_api.agent.workflows import CONVERSATION_WORKFLOW, ConversationInput
+    from solvestar_api.email.replies import EmailWork
     from solvestar_api.retrieval.ingest import (
         INGESTION_WORKFLOW,
         DocumentBuilt,
@@ -34,6 +35,17 @@ CHANGE_RETRY = RetryPolicy(
     non_retryable_error_types=["ActionRejected"],
 )
 REFUSED = "ActionRejected"
+# Email (item 3.2): the agent's turn on an email, tried twice; a reply's sending, retried
+# with backoff for a day.
+ANSWER_TIMEOUT = timedelta(minutes=5)
+ANSWER_RETRY = RetryPolicy(maximum_attempts=2)
+SEND_TIMEOUT = timedelta(days=1)
+SEND_RETRY = RetryPolicy(
+    initial_interval=timedelta(seconds=30),
+    backoff_coefficient=2,
+    maximum_interval=timedelta(hours=1),
+)
+EMAIL_PATCH = "email-replies"  # workflows started before item 3.2 replay without it
 
 
 @workflow.defn(name=WORKFLOW)
@@ -106,14 +118,22 @@ HELPDESK_RETRY = RetryPolicy(maximum_interval=timedelta(minutes=5), maximum_atte
 
 @workflow.defn(name=CONVERSATION_WORKFLOW)
 class ConversationWorkflow:
-    """One per conversation, from its first answered turn until it's closed. Its state is
-    the conversation's status in the database, read at each step; signals only wake it up:
-    `message` (the AI answered, so the idle timer starts again), `escalated` (handed to
-    the support team), and `ticket_changed` (the helpdesk says its ticket changed). Returns
-    why it ended."""
+    """One per conversation, from its first answered turn (or its first email) until it's
+    closed. Its state is the conversation's status in the database, read at each step;
+    signals only wake it up: `message` (the AI answered, so the idle timer starts again),
+    `escalated` (handed to the support team), `ticket_changed` (the helpdesk says its
+    ticket changed), and `email` (an email to answer or a reply to send). Before each
+    step, it answers the conversation's emails, one at a time in the order they arrived,
+    and sends the replies. Returns why it ended."""
 
     def __init__(self) -> None:
         self._events = 0
+        self._emails = 0
+
+    @workflow.signal(name="email")
+    def email(self) -> None:
+        self._events += 1
+        self._emails += 1
 
     @workflow.signal(name="message")
     def message(self) -> None:
@@ -133,6 +153,8 @@ class ConversationWorkflow:
         while True:
             if workflow.info().is_continue_as_new_suggested():
                 workflow.continue_as_new(request)
+            if workflow.patched(EMAIL_PATCH):
+                await self._answer_emails(conversation_id)
             state: ConversationState = await _call(
                 "state", conversation_id, result_type=ConversationState
             )
@@ -151,6 +173,31 @@ class ConversationWorkflow:
                         await _call("close", conversation_id)
                 case _:
                     return state.status  # closed
+
+    async def _answer_emails(self, conversation_id: str) -> None:
+        while True:
+            work: EmailWork = await _call("next_email", conversation_id, result_type=EmailWork)
+            if work.kind == "none":
+                return
+            try:
+                if work.kind == "answer":
+                    await workflow.execute_activity(
+                        "answer_email",
+                        work.email_id,
+                        start_to_close_timeout=ANSWER_TIMEOUT,
+                        retry_policy=ANSWER_RETRY,
+                    )
+                else:
+                    await workflow.execute_activity(
+                        "send_email",
+                        work.email_id,
+                        start_to_close_timeout=STEP_TIMEOUT,
+                        schedule_to_close_timeout=SEND_TIMEOUT,
+                        retry_policy=SEND_RETRY,
+                    )
+            except ActivityError:
+                failed = "answer_failed" if work.kind == "answer" else "send_failed"
+                await _call(failed, work.email_id)
 
     async def _quiet_for(self, seconds: float) -> bool:
         """Waits up to `seconds` for a signal; True if none came."""
@@ -178,7 +225,10 @@ class ConversationWorkflow:
             return "no_ticket"  # recorded as ticket.failed; the team can still find it
         if ticket_id is None:
             return "no_helpdesk"
+        emails = self._emails
         while not workflow.info().is_continue_as_new_suggested():
+            if self._emails != emails and workflow.patched(EMAIL_PATCH):
+                return None  # answer it first
             ticket: TicketState = await _call(
                 "ticket", conversation_id, retry=HELPDESK_RETRY, result_type=TicketState
             )

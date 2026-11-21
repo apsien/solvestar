@@ -1,7 +1,7 @@
 """Activities: the steps workflows run that touch the database and the tenant's systems.
 Each is safe to retry (DESIGN.md §11), and works in its record's tenant scope. The steps
-themselves are in solvestar_api.agent (approvals.py, lifecycle.py) and
-solvestar_api.retrieval (ingest.py)."""
+themselves are in solvestar_api.agent (approvals.py, lifecycle.py),
+solvestar_api.email (replies.py), and solvestar_api.retrieval (ingest.py)."""
 
 import uuid
 from collections.abc import Awaitable, Callable
@@ -14,6 +14,7 @@ from temporalio.exceptions import ApplicationError
 from solvestar_api.agent.approvals import ApprovalSteps
 from solvestar_api.agent.lifecycle import ConversationState, LifecycleSteps, TicketState
 from solvestar_api.agent.store import AgentStore
+from solvestar_api.email.replies import EmailSteps, EmailWork
 from solvestar_api.retrieval.ingest import (
     DocumentBuilt,
     IngestError,
@@ -21,7 +22,7 @@ from solvestar_api.retrieval.ingest import (
     IngestSteps,
     NewVersion,
 )
-from solvestar_db.models import Approval, Conversation
+from solvestar_db.models import Approval, Conversation, Email
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.errors import ActionRejected
 from solvestar_worker.workflows import REFUSED
@@ -119,6 +120,52 @@ class LifecycleActivities:
             self.sla_missed,
             self.ticket_solved,
             self.close,
+        ]
+
+
+class EmailActivities:
+    """Each works in its email's (or conversation's) tenant scope."""
+
+    def __init__(self, steps: EmailSteps, store: AgentStore):
+        self._steps = steps
+        self._store = store
+
+    async def _scope(self, email_id: str) -> AbstractContextManager[None]:
+        return tenant_scope(await self._store.tenant_of(Email, uuid.UUID(email_id)))
+
+    @activity.defn(name="next_email")
+    async def next_email(self, conversation_id: str) -> EmailWork:
+        tenant_id = await self._store.tenant_of(Conversation, uuid.UUID(conversation_id))
+        with tenant_scope(tenant_id):
+            return await self._steps.next_work(conversation_id)
+
+    @activity.defn(name="answer_email")
+    async def answer_email(self, email_id: str) -> None:
+        with await self._scope(email_id):
+            await self._steps.answer(email_id)
+
+    @activity.defn(name="send_email")
+    async def send_email(self, email_id: str) -> None:
+        with await self._scope(email_id):
+            await self._steps.send(email_id)
+
+    @activity.defn(name="answer_failed")
+    async def answer_failed(self, email_id: str) -> None:
+        with await self._scope(email_id):
+            await self._steps.answer_failed(email_id)
+
+    @activity.defn(name="send_failed")
+    async def send_failed(self, email_id: str) -> None:
+        with await self._scope(email_id):
+            await self._steps.send_failed(email_id)
+
+    def all(self) -> list[Callable[..., Any]]:
+        return [
+            self.next_email,
+            self.answer_email,
+            self.send_email,
+            self.answer_failed,
+            self.send_failed,
         ]
 
 

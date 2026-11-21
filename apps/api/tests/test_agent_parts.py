@@ -42,6 +42,21 @@ def test_other_links_are_removed() -> None:
     assert result.cited == [ARTICLE]
 
 
+def test_the_resolution_prompt_for_chat_is_v8s_and_email_has_its_own_lines() -> None:
+    tenant = load_tenant_configs(REPO_ROOT / "config" / "tenants")[0]
+    prompts = REPO_ROOT / "config" / "prompts"
+    v8 = load_prompt(prompts, "resolution", tenant, tenant.policy, prompts / "resolution/v8.md")
+
+    chat = load_prompt(prompts, "resolution", tenant, tenant.policy)
+    email = load_prompt(prompts, "resolution", tenant, tenant.policy, channel="email")
+
+    assert chat.text == v8.text  # so chat's behaviour and eval baselines are v8's
+    assert "You answer the store's customers by email." in email.text
+    assert "Ask them to reply with the code" in email.text
+    assert "everything you write in a turn is sent as one email" in email.text
+    assert "type the code here" not in email.text and "You chat" not in email.text
+
+
 @pytest.mark.parametrize("name", sorted(PROMPT_VERSIONS))
 def test_prompts_render_for_every_tenant(name: str) -> None:
     for tenant in load_tenant_configs(REPO_ROOT / "config" / "tenants"):

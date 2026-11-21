@@ -9,6 +9,7 @@ import httpx2
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_adapters.eastwind import EastwindAdapter
+from solvestar_adapters.smtp import SmtpSender
 from solvestar_api.agent.workflows import TemporalWorkflows
 from solvestar_api.gateway import GatewayClient
 from solvestar_api.retrieval.search import Retriever
@@ -26,6 +27,10 @@ class Services:
     retriever: Retriever
     eastwind: httpx2.AsyncClient
     workflows: TemporalWorkflows
+
+    @property
+    def email_sender(self) -> SmtpSender:
+        return SmtpSender(self.settings.smtp_host, self.settings.smtp_port)
 
     def help_center(self, tenant_id: str) -> EastwindAdapter:
         source = self.tenants[tenant_id].help_center

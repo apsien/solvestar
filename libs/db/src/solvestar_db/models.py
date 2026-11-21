@@ -174,9 +174,9 @@ class Message(Base):
 
 class Email(Base):
     """An email in a conversation's thread (DESIGN.md §4.3), one row per Message-ID per
-    tenant, so a repeated delivery is stored once. Its text is the conversation's message;
-    this keeps what threading and replies need. The raw email isn't kept (in AWS it stays in
-    S3).
+    tenant, so a repeated delivery is stored once: the customer's (inbound) and the store's
+    replies (outbound, item 3.2). Its text is also the conversation's message; this keeps
+    what threading and sending need. The raw email isn't kept (in AWS it stays in S3).
     """
 
     __tablename__ = "email_messages"
@@ -185,17 +185,28 @@ class Email(Base):
     id: Mapped[uuid.UUID] = _uuid_pk()
     tenant_id: Mapped[str] = _tenant_fk()
     conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
-    direction: Mapped[str]  # inbound
+    direction: Mapped[str]  # inbound, outbound
     message_id: Mapped[str]
     # The Message-ID of the thread's first email: the conversation's external_ref.
     thread_id: Mapped[str]
     in_reply_to: Mapped[str | None]
     references: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
     subject: Mapped[str]
-    # {"address": …, "name": …}, encrypted: personal data (§15).
+    # {"address": …, "name": …}, encrypted: personal data (§15). An outbound email's
+    # sender is the store's support address; its recipient, the customer.
     sender: Mapped[dict[str, str]] = mapped_column(EncryptedJSON)
+    recipient: Mapped[dict[str, str] | None] = mapped_column(EncryptedJSON)
+    # The text: inbound, what the customer wrote (quoted in the reply); outbound, what's
+    # sent. Encrypted, as JSON text. Empty for inbound emails stored before item 3.2.
+    body: Mapped[str | None] = mapped_column(EncryptedJSON)
+    # Inbound: the kinds of prohibited data removed from it, for the reply's notice.
+    removed: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
     attachments: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")  # file names
-    received_at: Mapped[datetime] = _created_at()
+    received_at: Mapped[datetime] = _created_at()  # outbound: when it was written
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # inbound
+    # Outbound: pending until sent, then sent; failed when sending gave up.
+    status: Mapped[str | None]
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OrderVerification(Base):

@@ -44,6 +44,37 @@ const CONVERSATION = {
 };
 const codes = new Map(); // code -> { user, challenge, redirectUri }
 
+// The business dashboard: the last `days` days to 2026-11-20, with the same counts each day.
+function dashboard(days) {
+  const daily = Array.from({ length: days }, (_, i) => ({
+    date: new Date(Date.UTC(2026, 10, 20 - (days - 1 - i))).toISOString().slice(0, 10),
+    conversations: 4,
+    escalations: 1,
+    resolved_by_ai: 2,
+    resolved_by_team: 1,
+    model_cost_usd: "0.0400",
+  }));
+  return {
+    from: daily[0].date,
+    to: daily.at(-1).date,
+    totals: {
+      conversations: 4 * days,
+      by_channel: { chat: 3 * days, email: days },
+      by_intent: { order_status: 2 * days, returns_refunds: days, unknown: days },
+      outcomes: 3 * days,
+      automated: 2 * days,
+      automated_resolution_rate: 2 / 3,
+      escalations: days,
+      escalations_by_reason: { customer_asked: days, abusive: 0, high_risk: 0, model: 0, system: 0 },
+      resolved_by_ai: 2 * days,
+      resolved_by_team: days,
+      model_cost_usd: (0.04 * days).toFixed(4),
+      cost_per_resolution_usd: (0.04 / 3).toFixed(4),
+    },
+    daily,
+  };
+}
+
 function json(response, status, body) {
   response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
 }
@@ -159,9 +190,12 @@ async function console_(request, response, url) {
   if (!user.stores.some((s) => s.id === store)) return json(response, 403, { detail: "Not your store" });
   const outdoor = store === OUTDOOR.id;
   const rank = { agent: 0, supervisor: 1, admin: 2 }[user.role];
-  if (view === "approvals" || view === "policy" || view === "theme") {
-    if (rank < (view === "approvals" ? 1 : 2)) return json(response, 403, { detail: "Not allowed" });
+  if (view === "approvals" || view === "dashboard" || view === "policy" || view === "theme") {
+    if (rank < (view === "approvals" || view === "dashboard" ? 1 : 2)) {
+      return json(response, 403, { detail: "Not allowed" });
+    }
   }
+  if (view === "dashboard") return json(response, 200, dashboard(Number(url.searchParams.get("days"))));
   if (view === "approvals" && id) {
     const { approved, note } = JSON.parse(await read(request));
     if (!approved && !note) return json(response, 422, { detail: "A rejection needs a note for the customer" });

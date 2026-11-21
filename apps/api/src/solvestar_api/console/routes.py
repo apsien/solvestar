@@ -12,6 +12,9 @@ POST /console/stores/{tenant}/conversations/{id}/takeover  take over the chat of
                                                          escalated conversation
 POST /console/stores/{tenant}/conversations/{id}/messages  reply in a chat you took over
 POST /console/stores/{tenant}/conversations/{id}/release   back to the team's queue
+GET  /console/stores/{tenant}/dashboard?days=30          the business dashboard: volume,
+                                                         automated resolution, escalations,
+                                                         cost (supervisor; dashboard.py)
 GET  /console/stores/{tenant}/approvals                  pending approvals (supervisor)
 POST /console/stores/{tenant}/approvals/{id}/decision    approve or reject (supervisor)
 GET  /console/stores/{tenant}/policy                     the policy in use, as written,
@@ -57,6 +60,7 @@ from solvestar_api.agent.approvals import Decision, describe
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.support_hours import first_response_due
 from solvestar_api.console.auth import ConsoleUser, InvalidToken, Role, TokenVerifier
+from solvestar_api.console.dashboard import dashboard
 from solvestar_api.email.replies import queue_reply
 from solvestar_api.email.routes import EmailWorkflows
 from solvestar_api.policies import InvalidPolicy, Policies, StalePolicy
@@ -371,6 +375,16 @@ async def release(
             raise HTTPException(403, f"{current.assigned_to} has this conversation")
         released = await store.release(conversation_id, user.username)
     return _summary(released)
+
+
+@router.get("/stores/{tenant}/dashboard")
+async def business_dashboard(
+    request: Request,
+    access: Annotated[StoreAccess, Depends(store_needs("supervisor"))],
+    days: Annotated[int, Query(ge=1, le=90)] = 30,
+) -> Any:
+    today = datetime.now(UTC).date()
+    return await dashboard(_console(request).sessions, access.tenant.id, days, today)
 
 
 @router.get("/stores/{tenant}/approvals")

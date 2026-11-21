@@ -29,6 +29,8 @@ from solvestar_domain.errors import UpstreamError
 from solvestar_telemetry import METER
 
 logger = logging.getLogger(__name__)
+# The reason recorded when the team's solved ticket resolves a conversation.
+TEAM_SOLVED = "the support team solved the ticket."
 _RESOLUTIONS = METER.create_counter(
     "resolutions", description="Conversations resolved: by the AI (idle) or by the team"
 )
@@ -147,9 +149,8 @@ class LifecycleSteps:
         await self._email(conversation)
 
     async def ticket_solved(self, conversation_id: str) -> bool:
-        reason = "the support team solved the ticket."
         resolved = await self._store.resolve(
-            uuid.UUID(conversation_id), "escalated", "system", reason
+            uuid.UUID(conversation_id), "escalated", "system", TEAM_SOLVED
         )
         if resolved is None:
             return False

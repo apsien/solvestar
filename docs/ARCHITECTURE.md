@@ -138,7 +138,7 @@ flowchart LR
 | `api` | Channel endpoints (chat SSE, email webhook), conversations, agent orchestrator, verification, policy and action execution, console and admin APIs. A modular monolith (§3) | ✅ `/healthz`, schema, tenant sync, retrieval (1.4), agent with order tools, verification, tickets, and a terminal chat (1.5); chat endpoints with SSE (1.6 part A); account verification (2.1); the action executor and write tools (2.3) |
 | `gateway` | Every LLM and embedding call: route resolution, retries, fallbacks, circuit breakers, caching, budgets, metering (DESIGN.md §6, ADR-002) | ✅ generate, stream, retries, fallbacks, circuit breakers, metering (1.3); embed, rerank, embedding cache (1.4); service key, known tenants, route overrides, budgets, and rate limits per tenant (2.5) |
 | `worker` | Temporal workflows: approvals, escalation timers, email conversations, KB ingestion, retention (DESIGN.md §11, ADR-004) | ✅ approvals, escalations, the conversation lifecycle, and KB ingestion (2.4); ⏳ the others |
-| `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ✅ chat widget, `widget.js` loader, demo storefronts (1.6); console sign-in and read-only conversations (2.6 part A); escalation queue, live takeover, widget checks for replies (2.6 part B); approvals, widget theme, policy editing (2.6 part C) |
+| `web` | Chat widget bundle, demo storefronts, agent console, admin console, business dashboards | ✅ chat widget, `widget.js` loader, demo storefronts (1.6); console sign-in and read-only conversations (2.6 part A); escalation queue, live takeover, widget checks for replies (2.6 part B); approvals, widget theme, policy editing (2.6 part C); the business dashboard (4.2 part B) |
 | `simulator` | Synthetic customer traffic with human-baseline labels, for shadow mode and demos | ⏳ 5.3 |
 | `eastwind-mock` | **Not part of SolveStar.** Stands in for the customer's commerce system in development and demos | ✅ |
 
@@ -307,5 +307,6 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Tracing: OpenTelemetry across the services, one trace per conversation turn, JSON logs with trace ids | ✅ | 4.1 part A |
 | Metrics (DESIGN.md §16.2) and LLM traces in Langfuse, self-hosted | ✅ | 4.1 part B |
 | Dashboards, SLOs, alerts with runbooks, logs in Loki | ✅ | 4.2 part A |
+| Business dashboard in the console | ✅ | 4.2 part B |
 | Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

@@ -116,13 +116,41 @@ test("an agent takes over a chat, replies, and releases it", async ({ page, requ
   await expect(page.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
 });
 
-test("an agent sees no approvals or settings", async ({ page }) => {
+test("an agent sees no approvals, dashboard, or settings", async ({ page }) => {
   await signIn(page, "olivia", "/console/eastwind-outdoor/escalations");
 
   await expect(page.getByRole("link", { name: "Escalations" })).toBeVisible();
   await expect(page.getByRole("link", { name: "Approvals" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Dashboard" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Settings" })).toHaveCount(0);
   expect((await page.goto("/console/eastwind-outdoor/approvals"))?.status()).toBe(404);
+  expect((await page.goto("/console/eastwind-outdoor/dashboard"))?.status()).toBe(404);
+});
+
+test("a supervisor sees the store's dashboard and changes its period", async ({ page }) => {
+  await signIn(page, "sam", "/console/eastwind-outdoor");
+  await page.getByRole("link", { name: "Dashboard" }).click();
+
+  await expect(page).toHaveURL("/console/eastwind-outdoor/dashboard");
+  await expect(page.getByRole("link", { name: "30 days" })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator('[data-slot="conversations"] dd').first()).toHaveText("120");
+  await expect(page.locator('[data-slot="automated"]')).toContainText("66.7%");
+  await expect(page.locator('[data-slot="automated"]')).toContainText("60 of 90 with an outcome");
+  await expect(page.locator('[data-slot="escalations"]')).toContainText("60 resolved by the AI, 30 by the team");
+  await expect(page.locator('[data-slot="cost"] dd')).toHaveText("$1.20");
+  await expect(page.locator('[data-slot="cost-per-resolution"] dd').first()).toHaveText("$0.01");
+  await expect(page.locator('[data-slot="by-intent"]')).toContainText("order_status60");
+  await expect(page.locator('[data-slot="by-reason"]')).toContainText("The customer asked for a person30");
+  const charts = page.locator('[data-slot="chart"]');
+  await expect(charts).toHaveCount(3);
+  await expect(charts.first().locator("svg[role=img] g")).toHaveCount(30); // a bar a day
+  await expect(charts.nth(1)).toContainText("Resolved by the team");
+
+  await page.getByRole("link", { name: "7 days" }).click();
+  await expect(page).toHaveURL("/console/eastwind-outdoor/dashboard?days=7");
+  await expect(page.locator('[data-slot="conversations"] dd').first()).toHaveText("28");
+  await expect(charts.first().locator("svg[role=img] g")).toHaveCount(7);
+  await expect(page.getByText("Nov 14 to Nov 20 (UTC)")).toBeVisible();
 });
 
 test("a supervisor decides an approval, with a note to reject", async ({ page, request }) => {

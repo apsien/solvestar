@@ -67,7 +67,7 @@ class EmailSteps:
             return
         conversation = await self._store.get(email.conversation_id)
         kinds = frozenset(cast(list[Kind], email.removed))
-        notice = removed_notice(kinds) if kinds else None
+        notice = removed_notice(kinds, "email") if kinds else None
         # The model sees who wrote: it verifies with that address (DESIGN.md §14.2).
         sender = email.sender
         named = (

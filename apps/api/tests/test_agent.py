@@ -44,7 +44,6 @@ from solvestar_api.agent.agent import (
     ASK_FOR_EMAIL,
     CODE_LOCKED,
     ESCALATED_REPLY,
-    HANDOFF_LEADS,
     HANDOFF_REPLY,
     ORDER_LOCKED,
     TOO_MANY_CODES,
@@ -55,6 +54,7 @@ from solvestar_api.agent.agent import (
     TextDelta,
     ToolFinished,
     TurnDone,
+    handoff_lead,
 )
 from solvestar_api.agent.orders import NOT_VERIFIED
 from solvestar_api.agent.store import AgentStore
@@ -657,7 +657,7 @@ async def test_third_failed_verification_hands_over(engine: AsyncEngine) -> None
     done = _done(await _turn(_agent(engine, gateway), _ref(), "Look up EO-101734"))
 
     assert done.escalated
-    assert done.text == f"{HANDOFF_LEADS[VERIFICATION_LOCKED]} {UNVERIFIED_HANDOFF}"
+    assert done.text == f"{handoff_lead(VERIFICATION_LOCKED, 'chat')} {UNVERIFIED_HANDOFF}"
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert audit[-2].details["reason"] == "Repeated failed order verification."
 
@@ -700,7 +700,7 @@ async def test_repeated_failures_for_one_order_lock_it_across_conversations(
     done = _done(events)
     assert ToolFinished("verify_order", False, "locked") in events
     assert done.escalated
-    assert done.text == f"{HANDOFF_LEADS[ORDER_LOCKED]} {UNVERIFIED_HANDOFF}"
+    assert done.text == f"{handoff_lead(ORDER_LOCKED, 'chat')} {UNVERIFIED_HANDOFF}"
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert audit[0].details["reason"] == ORDER_LOCKED
 
@@ -895,7 +895,7 @@ async def test_fifth_wrong_code_hands_over(engine: AsyncEngine) -> None:
     assert summaries == ["not verified"] * 4 + ["locked"]
     done = _done(events)
     assert done.escalated
-    assert done.text == f"{HANDOFF_LEADS[CODE_LOCKED]} {UNVERIFIED_HANDOFF}"
+    assert done.text == f"{handoff_lead(CODE_LOCKED, 'chat')} {UNVERIFIED_HANDOFF}"
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert audit[-2].details["reason"] == CODE_LOCKED
 

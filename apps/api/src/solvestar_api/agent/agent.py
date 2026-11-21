@@ -136,22 +136,24 @@ OUTCOME_NOTICE = (
 VERIFICATION_LOCKED = "Repeated failed order verification."
 ORDER_LOCKED = "Repeated failed verification of this order, across conversations."
 CODE_LOCKED = "Repeated wrong one-time codes."
-# What the customer is told first when code hands the conversation over for these reasons.
+# What the customer is told first when code hands the conversation over for these reasons;
+# {here} is where they're talking to the store (HERE).
 HANDOFF_LEADS = {
     VERIFICATION_LOCKED: (
         "Those details still don't match our records, and that was the last attempt, so I "
-        "can't look up the order in this chat."
+        "can't look up the order {here}."
     ),
     # Doesn't say whether the details matched: the order was locked before they were checked.
     ORDER_LOCKED: (
-        "I can't look up that order in this chat, because there have been too many failed "
+        "I can't look up that order {here}, because there have been too many failed "
         "attempts to verify it."
     ),
     CODE_LOCKED: (
         "That code doesn't match either, and that was the last of the 5 attempts, so I can't "
-        "verify your account in this chat."
+        "verify your account {here}."
     ),
 }
+HERE = {"chat": "in this chat", "email": "by email"}
 IDENTITY_TOOLS = {"verify_order", "send_verification_code", "check_verification_code"}
 # Order verification by email (DESIGN.md §14.2): the order's email must be the sender's.
 SENDER_NOT_AUTHENTICATED = (
@@ -264,7 +266,7 @@ class Agent:
         if not message.recorded:  # an email was recorded when it arrived (email/routes.py)
             await self._store.add_message(conversation, "customer", text)
         if redacted.kinds and not message.recorded:
-            notice = removed_notice(redacted.kinds)
+            notice = removed_notice(redacted.kinds, conversation.channel)
             await self._store.add_message(conversation, "assistant", notice)
             kinds = sorted(redacted.kinds)
             await self._store.audit(conversation, "system", "pii.removed", {"kinds": kinds})
@@ -766,7 +768,7 @@ class Agent:
         handoff = " ".join(
             part
             for part in (
-                HANDOFF_LEADS.get(reason),
+                handoff_lead(reason, conversation.channel),
                 HANDOFF_REPLY,
                 REPLY_BY_EMAIL if email else ASK_FOR_EMAIL,
             )
@@ -1012,14 +1014,19 @@ _SPEAKERS = {"customer": "Customer", "assistant": "Assistant", "system": "Notice
 _REMOVED = {"card": "a card number", "id": "an ID number", "password": "a password"}
 
 
-def removed_notice(kinds: frozenset[Kind]) -> str:
+def removed_notice(kinds: frozenset[Kind], channel: str) -> str:
     """ "…I removed a card number and a password from your message…" """
     names = [_REMOVED[kind] for kind in ("card", "id", "password") if kind in kinds]
     removed = names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
     return (
         f"For your security, I removed {removed} from your message. Please don't share card "
-        "numbers, passwords, or ID numbers in this chat."
+        f"numbers, passwords, or ID numbers {HERE[channel]}."
     )
+
+
+def handoff_lead(reason: str, channel: str) -> str | None:
+    lead = HANDOFF_LEADS.get(reason)
+    return lead.format(here=HERE[channel]) if lead else None
 
 
 def _tool_result(tool_use_id: str, content: str, is_error: bool = False) -> dict[str, Any]:

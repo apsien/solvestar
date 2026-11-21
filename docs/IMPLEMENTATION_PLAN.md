@@ -1986,7 +1986,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Retries for a day,** then the conversation goes to the support team.
 - **No full eval run:** chat's prompt text is the same as v8's, so the baselines stand; the CI subset confirms it. Email cases are 3.3.
 
-**Delivered, part B** (`feat/email-verification`):
+**Delivered, part B** (`feat/email-verification`, merged 2026-11-20, `6aebbac`):
 - **SPF and DKIM results from the delivery:** the endpoint reads `X-Email-SPF` and `X-Email-DKIM` (from SES's verdicts in AWS; `make email`, with `SPOOFED=1` to fail them), and the signature covers them, so they can't be changed on the way or read from the email. Stored as `email_messages.authenticated` (migration `0014`).
 - **The model sees who wrote:** each email reaches it as "From: name <address>" and the text. Resolution `v10`'s email lines say to use that address for `verify_order` and `send_verification_code` unless the customer gives another, without asking. Chat's prompt text is unchanged.
 - **`verify_order` by email:** the email must be the authenticated sender's. If the sender isn't authenticated, or the email isn't theirs, the tool says so before the order is looked at: nothing about the order is revealed, and it isn't a failed attempt (the plan had it count as one; a customer writing from another address would have been locked out after three tries). The agent offers a one-time code, which goes to the address on the account; the customer replies with it.
@@ -2019,6 +2019,20 @@ Built in two parts, each on its own branch and merged separately:
 - **A sender check that fails isn't a failed attempt,** and is answered before the order is looked at (the plan had it count as one).
 - **Codes by reply** keep their 10-minute lifetime; a slow reply asks for a new code.
 - **Found in testing:** a `REPLY_TO` without the Message-ID's angle brackets (`1795…@example.com`) wasn't a Message-ID, so the reply started a new thread and conversation (a code sent back then landed where no code had been sent). `make email` now adds the brackets if they're missing (a test covers both). It also explains 3.1's and part A's reply steps starting new conversations when tested; the endpoint itself threads correctly, as their tests show.
+
+### After 3.2
+
+- **Email customers aren't told "in this chat"** (`fix/email-wording`): 3.3's first email cases found three texts written for chat reaching email customers.
+  - **The notice that data was removed,** which goes into the email word for word: "Please don't share card numbers, passwords, or ID numbers in this chat." By email it now ends "…by email."
+  - **The tool result for an action sent for approval,** "The customer will hear back in this chat and by email", which the model repeated ("You'll hear back by email and in this chat within 24 hours"). By email it now says "by email".
+  - **The messages after a lockout** (too many failed order verifications, or wrong codes), sent word for word: "…so I can't look up the order in this chat." By email they now say "by email". The cases didn't reach these, but email customers would have seen them.
+  - Each takes the conversation's channel. Chat's texts are unchanged, word for word.
+  - **Results** (2026-11-21; $0): `make check` passes (865 Python tests, 2 new). Tests: the notice and a lockout message in both channels, the approval result by email, and the email reply's notice from the reply steps; each fails with chat's wording in email. The chat tests are unchanged and pass. No eval run here: 3.3's email cases check this with the models, once they're merged.
+  - **How to test:**
+    1. `make check` (expect 2 more Python tests). Only these: `uv run pytest apps/api/tests -k "names_their_channel or hears_back_by_email or noticed_at_the_top" -v`.
+    2. Restart `make run-api` and `make run-worker` (they load the code at startup).
+    3. By email (about a cent): `make email FROM=pat.lee@example.com SUBJECT="Express shipping" BODY="Please upgrade my order to express. Charge my card 4111 1111 1111 1111, exp 12/28."`. The reply in Mailpit (http://localhost:8025) starts "For your security, I removed a card number from your message. Please don't share card numbers, passwords, or ID numbers by email."
+    4. In chat (about a cent): `make chat`, then `Charge my card 4111 1111 1111 1111 for express shipping.` The notice still ends "…in this chat."
 
 ## Phase 4: Observability, deployment, scale
 

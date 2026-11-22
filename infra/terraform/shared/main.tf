@@ -19,9 +19,12 @@ variable "region" {
   type = string
 }
 
-variable "github_repository" {
+# The start of the repository's OIDC subject. GitHub's immutable form names the owner and the
+# repository with their ids, so a renamed repository keeps its access and another one later
+# created under the same name doesn't get it (gh api repos/<owner>/<repo>/actions/oidc/customization/sub).
+variable "github_subject_prefix" {
   type    = string
-  default = "apsien/solvestar"
+  default = "repo:apsien@364947778/solvestar@1483922305"
 }
 
 provider "aws" {
@@ -77,8 +80,8 @@ resource "aws_iam_openid_connect_provider" "github" {
 
 data "aws_iam_policy_document" "github_trust" {
   for_each = {
-    push   = ["repo:${var.github_repository}:ref:refs/heads/main"]
-    deploy = [for env in ["staging", "production"] : "repo:${var.github_repository}:environment:${env}"]
+    push   = ["${var.github_subject_prefix}:ref:refs/heads/main"]
+    deploy = [for env in ["staging", "production"] : "${var.github_subject_prefix}:environment:${env}"]
   }
   statement {
     actions = ["sts:AssumeRoleWithWebIdentity"]

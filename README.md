@@ -115,18 +115,27 @@ The data generator plants scenarios that the agent, policies, and evals rely on:
 
 ## AWS
 
-Environments (profiles `demo`, `staging`, `production`; `infra/terraform/environments/`) are created on demand and destroyed after. They need the AWS CLI signed in (`aws login --profile solvestar --region us-east-2`), Terraform, and Docker; the commands use the `solvestar` profile unless `AWS_PROFILE` says otherwise.
+Environments (profiles `demo`, `staging`, `production`; `infra/terraform/environments/`) are created on demand and destroyed after. They need the AWS CLI, Terraform, and Docker; the commands use the `solvestar` profile unless `AWS_PROFILE` says otherwise.
+
+Once per account (done for this one):
 
 ```bash
-make aws-bootstrap            # once per account: the S3 bucket for Terraform's state
-make aws-shared               # once per account: image repositories (ECR), API-keys secret, GitHub's roles
-make aws-api-keys             # once (and when a key changes): the model API keys from .env into that secret
-make aws-push                 # build the five images for ARM and push them, tagged with the commit
-make aws-up PROFILE=demo      # create it, migrate, seed, start, build the knowledge base (15 to 25 minutes)
-make aws-smoke PROFILE=demo   # check it: health and version, sign-in page, a chat, an email answered
+make aws-bootstrap            # the S3 bucket for Terraform's state
+make aws-shared               # image repositories (ECR), the API-keys secret, GitHub's roles
+make aws-api-keys             # the model API keys from .env into that secret (again when a key changes)
+```
+
+Bring an environment up, use it, take it down:
+
+```bash
+aws login --profile solvestar --region us-east-2   # first; the sign-in lasts several hours
+make aws-up PROFILE=demo      # create or update it, migrate, seed, start, build the knowledge base (15 to 25 minutes)
 make aws-status PROFILE=demo  # its addresses, services, and how to read the demo users' password
+make aws-smoke PROFILE=demo   # check it: health and version, sign-in page, a chat, an email answered
 make aws-down PROFILE=demo    # destroy it, then check nothing billable is left
 ```
+
+`make aws-up` deploys the images tagged with your checkout's commit. For a commit on `main` that's been pushed, CI has already put them in ECR (check its run has finished). Only for uncommitted changes run `make aws-push` first: it builds the five images for ARM on this machine and pushes them, tagged with the commit plus a hash of the changes (for a commit CI has pushed, it fails: ECR's tags can't be overwritten). `IMAGE_TAG=<commit> make aws-up PROFILE=…` deploys another commit's images. The same commands work with `PROFILE=staging` and `PROFILE=production`; production needs AWS's paid plan (the free plan refuses its database), and from GitHub it goes through Promote to production instead (below).
 
 The demo costs about $0.15 an hour while it's up. The console's demo users are the local ones, with a password generated for each environment.
 

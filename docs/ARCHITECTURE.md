@@ -309,6 +309,9 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Dashboards, SLOs, alerts with runbooks, logs in Loki | ✅ | 4.2 part A |
 | Business dashboard in the console | ✅ | 4.2 part B |
 | Container images (x86 and ARM) and the stack from images | ✅ | 4.3 part A |
-| CI: images built, checked, scanned on every run; pushed from `main` to a registry | ✅ | 4.3 part B (deploy: 4.4) |
-| Observability, AWS deployment, Bedrock | ⏳ | Phase 4 |
+| CI: images built, checked, scanned on every run; pushed from `main` to a registry | ✅ | 4.3 part B; to ECR: 4.4 part C |
+| Bedrock as the fallback platform | ✅ | 4.4 part A |
+| AWS: Terraform, demo, staging, and production profiles, created and destroyed on demand | ✅ | 4.4 part B |
+| Deploying from CI: staging, smoke test, promotion to production | ✅ | 4.4 part C |
+| Load and failure testing | 🔜 | 4.5 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

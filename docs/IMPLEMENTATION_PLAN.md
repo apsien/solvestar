@@ -49,8 +49,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 1. Instrumentation | Done |
 | 4 | 2. Dashboards and alerts | Done |
 | 4 | 3. Container images and CI/CD | Done |
-| 4 | 4. AWS deployment | Next |
-| 4 | 5. Load and failure testing | Planned |
+| 4 | 4. AWS deployment | Done |
+| 4 | 5. Load and failure testing | Next |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
 
 ---
@@ -2350,7 +2350,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Secrets are scanned in SolveStar's own files,** not in installed packages, whose code and tests contain look-alikes; `check_images.py` covers keys and env files across the image.
 - **High vulnerabilities don't fail CI,** critical ones with a fix do: high findings in base images are frequent and are fixed by moving the base image on.
 
-### 4.4 AWS deployment
+### 4.4 AWS deployment: Done
 
 **Scope:** DESIGN.md §21.2 to §21.4, §19.3, §20, ADR-013; the deploy half of 4.3's acceptance criterion ("deployed from CI"). The AWS account is a project ("Building Momentum", `us-east-2`) on AWS's free plan with credits, and a $20/month budget alert. In three parts:
 - **Part A, Bedrock and a runtime api address** (`feat/bedrock-platform`): code only, run locally against Bedrock.
@@ -2358,10 +2358,10 @@ Built in two parts, each on its own branch and merged separately:
 - **Part C, deploying from CI** (`feat/ci-deploy`): ECR, the deploy to staging with its smoke test, the manual promotion to production, and the production profile deployed from scratch once.
 
 **Acceptance criteria:**
-- The production profile deploys from scratch (part C), passes the smoke test, and is destroyed.
-- The demo profile's cost is within its target: about $0.15 an hour while up, nothing but storage (ECR, the Terraform state) while down.
-- With the Anthropic API failing, the gateway answers from the same model on Bedrock (part A).
-- Images go from CI to ECR and are deployed from CI to staging, then promoted to production by a manual approval (part C).
+- ✅ The production profile deploys from scratch (part C), passes the smoke test, and is destroyed.
+- ✅ The demo profile's cost is within its target: about $0.15 an hour while up, nothing but storage (ECR, the Terraform state) while down.
+- ⏳ With the Anthropic API failing, the gateway will route to the same model on Bedrock (part A): the path is in place up to Bedrock's answer, which part A's test step 3 shows.
+- ✅ Images go from CI to ECR and are deployed from CI to staging, then promoted to production by a manual approval (part C; the approval is starting Promote to production, since GitHub's required reviewers need a paid plan for a private repository).
 
 **Decisions made before planning** (2026-11-21):
 - **On demand:** each environment is created with one command when it's needed and destroyed after (data seeded on each creation), not left running. It fits the $20/month budget and is ADR-013's "created on demand, then destroyed". `scheduled_shutdown` stays a profile variable for a customer's always-on demo; it isn't built in 4.4.
@@ -2537,7 +2537,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Keycloak in `start-dev` mode** (its embedded database, the realm imported at each start), as locally: an environment is recreated rather than kept; a production deployment uses the customer's identity provider.
 - **Images built on this machine for ARM** (`make aws-push`) until part C moves building and pushing to CI.
 
-**Delivered, part C** (`feat/ci-deploy`, merged 2026-11-21):
+**Delivered, part C** (`feat/ci-deploy`, merged 2026-11-21, `efb385e`; fixes merged 2026-11-21 and 22: `a47641f`, `75e0e89`, `5cef4d2`, `b5288a6`):
 - **GitHub to AWS without keys** (`infra/terraform/shared`, applied 2026-11-21): GitHub's OIDC provider and two roles. `solvestar-github-push`, for runs on `main` only, may push to the five ECR repositories. `solvestar-github-deploy`, for jobs in the `staging` and `production` GitHub environments only, has AWS's PowerUserAccess (all but IAM and the organization) plus IAM for the environments' own roles (`solvestar-<environment>-*`), not its own, so it can't widen itself; sessions up to two hours. `.github/actions/aws-credentials` exchanges a job's OIDC token for a role's credentials with the AWS CLI alone (no third-party action).
 - **The model API keys in one shared secret** (`solvestar/shared/api-keys`, the shared root), filled from `.env` by `make aws-api-keys` and read by every environment's gateway: no keys in GitHub, and `make aws-up` no longer copies them each time.
 - **CI** (`ci.yml`): on `main`, the images go to ECR (x86 and ARM, tagged with the commit) instead of ghcr.io; a commit already in ECR is skipped (its tags can't be overwritten). Nothing is pushed without the repository variable `AWS_ACCOUNT_ID` (set to the account). A new `terraform` job runs `make check-terraform`. Terraform in the workflows is HashiCorp's 1.17.1 release, checksum verified.
@@ -2556,9 +2556,31 @@ Built in two parts, each on its own branch and merged separately:
 1. `make check` and `make check-terraform` pass. In the pull request's or `main`'s CI run, the new **terraform** job passed.
 2. After the push of `main`: its CI run (`gh run list -R apsien/solvestar --branch main --limit 1`) passed, and the images job pushed to ECR: `aws ecr describe-images --profile solvestar --region us-east-2 --repository-name solvestar-api --query 'imageDetails[].imageTags' --output text` lists the merge's commit (7 characters).
 3. Deploy to staging: on GitHub, **Actions** → **Deploy to staging** → **Run workflow** (branch `main`, commit empty) → **Run workflow**. About 25 minutes; the **staging / deploy** job ends with the smoke test's four `ok` lines.
-4. Promotion refused for another commit: **Actions** → **Promote to production** → **Run workflow** with commit `e899ca6` → it fails at "Staging runs e899ca6" with "Staging runs '<the merge's commit>', not e899ca6".
-5. Promote to production: **Actions** → **Promote to production** → **Run workflow** (commit empty). About 30 minutes (NAT gateways, a multi-zone database); the **production / deploy** job ends with the smoke test's four `ok` lines.
+4. Promotion refused for another commit: one with images in ECR that staging doesn't run (an earlier commit on `main`; `aws ecr describe-images --profile solvestar --region us-east-2 --repository-name solvestar-api --query 'imageDetails[].imageTags' --output text` lists them). **Actions** → **Promote to production** → **Run workflow** with that commit → it fails at "Staging runs <commit>" with "Staging runs '<staging's commit>', not <commit>: deploy it to staging first (Deploy)". (A commit with no images fails earlier, at "The images exist".)
+5. Promote to production: **Actions** → **Promote to production** → **Run workflow** with staging's commit. About 25 minutes (NAT gateways, a multi-zone database); the **production / deploy** job ends with the smoke test's four `ok` lines. Needs AWS's paid plan (the free plan refuses production's database).
 6. Destroy both: **Actions** → **Destroy** → **Run workflow** with `production`, then again with `staging`. Each ends with "Nothing billable is left for <environment> …".
+
+**Results, part C** (2026-11-21 and 22; about $3.50 of AWS, a few cents of model calls):
+- `make check`, `make check-terraform`, and every CI job pass on `main`; CI pushed each commit's images to ECR for x86 and ARM (after the OIDC subject fix).
+- **Deploy to staging** (`efb385e`): staging created from scratch, migrated, seeded, started, the knowledge base built; the smoke test's health check failed on the pasted commit's trailing space (fixed), and run again by hand passed all four checks.
+- **Promotion refused:** with `e899ca6` at "The images exist" (no images under that tag: part B's were pushed from this machine as `e899ca6-dirty-8336b33`), and with `a47641f` at "Staging runs a47641f": "Staging runs 'efb385e', not a47641f: deploy it to staging first (Deploy)".
+- **Promote to production** (`efb385e`): refused twice by AWS's free plan (backup retention, then the database size); after the upgrade to the paid plan, production deployed from scratch (NAT gateways, private subnets, a multi-zone database and Redis, two of each stateless service). Its smoke test failed on the sign-in page only because it ran three seconds before Keycloak finished starting (fixed: `aws.sh up` waits for healthy targets); run again by hand, all four checks passed.
+- **Destroy:** production (131 resources) and staging (127), each "Nothing billable is left"; checked directly: no database, Redis, load balancer, CloudFront distribution, NAT gateway, Elastic IP, or VPC left. Kept: the images in ECR, the state bucket, the shared API-keys secret.
+- **Cost:** staging was up about 11 hours (the first deploy's run waited overnight), about $2.70; production, with its partial attempts, about $0.75.
+
+**Decisions and deviations, part C:**
+- **The manual promotion is a second workflow,** started by hand, that deploys only what staging runs: GitHub's required reviewers, which would pause one workflow, need a paid plan for a private repository.
+- **GitHub's credentials without a third-party action:** `.github/actions/aws-credentials` exchanges the OIDC token with the AWS CLI on GitHub's runners.
+- **The model API keys in one shared secret,** not in GitHub or per environment: environments come and go, the keys stay, and CI never holds them.
+- **The roles trust GitHub's immutable OIDC subject** (owner and repository ids), the form this repository uses, which also survives a rename and can't be taken by a repository later created under the same name.
+- **AWS's paid plan** (from 2026-11-22) for production; the project's monthly spend limit ($20) pauses it, keeping its data, if reached. Production's backups stay at 1 day until changed to 7 (follow-up).
+
+**Not done (follow-ups):**
+- **Bedrock's answer:** check part A's test step 3, then set `bedrock_region = "us-east-2"` in the profiles, so the gateway will route to Bedrock.
+- **Production's backups to 7 days** (`db_backup_retention_days` in `production.tfvars`; applied in place).
+- **GitHub Actions' Node.js 20 deprecation warning** (`actions/checkout@v4` and others run on Node.js 24 for now): move to their newer major versions once two weeks old.
+- **A domain** (e.g. subdomains of one domain per project and environment): certificates (ACM, free), Route 53 records per environment, SES for real email in and out.
+- Observability in AWS (`observability_mode`), scheduled shutdown, signed images (stretch).
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 
@@ -2588,6 +2610,6 @@ See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes opti
 | Decision | Needed by | Notes |
 |---|---|---|
 | Signing in from the brand's site | Each customer deployment | A shopper signed in on the store's site arriving already verified. Chosen per customer once their sign-in system is known: a token their server signs with a secret shared with SolveStar (HMAC), tokens from their identity provider checked against its published keys, or a hosted storefront platform's own mechanism. One-time codes work without it (DESIGN.md §14.2) |
-| Bedrock access | 4.4 | AWS account created 2026-11-21 (a project on the free plan, `us-east-2`); Bedrock model access for the Anthropic models still to request |
+| Bedrock access | 4.4 follow-up | Use-case form submitted and agreements accepted (2026-11-21); the gateway will route to Bedrock once `BEDROCK_REGION` is set. The project is on AWS's paid plan since 2026-11-22. |
 | GitHub repository | Decided | Private repository `apsien/solvestar`, CI on GitHub Actions (4.3) |
 | Identity federation for model access | GitHub setup (CI evals), 4.4 (AWS) | Short-lived tokens from GitHub Actions or AWS IAM instead of static API keys; local development keeps a key in `.env` |

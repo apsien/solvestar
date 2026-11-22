@@ -1,7 +1,8 @@
-"""Copies the model API keys from .env into an environment's Secrets Manager entry, without
-printing them or passing them through Terraform's state (make aws-up runs it after applying).
+"""Copies the model API keys from .env into the account's shared Secrets Manager entry, which
+every environment reads, without printing them or passing them through Terraform's state
+(make aws-api-keys; again whenever a key changes).
 
-    uv run python infra/terraform/put_api_keys.py <environment>
+    uv run python infra/terraform/put_api_keys.py
 """
 
 import json
@@ -14,7 +15,6 @@ KEYS = {"ANTHROPIC_API_KEY": "anthropic_api_key", "VOYAGE_API_KEY": "voyage_api_
 
 
 def main() -> None:
-    environment = sys.argv[1]
     values = dotenv_values(".env")
     missing = [name for name in KEYS if not values.get(name)]
     if missing:
@@ -26,7 +26,7 @@ def main() -> None:
             "secretsmanager",
             "put-secret-value",
             "--secret-id",
-            f"solvestar/{environment}/api-keys",
+            "solvestar/shared/api-keys",
             "--secret-string",
             "file:///dev/stdin",
             "--query",

@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Creates, checks, and destroys SolveStar environments on AWS (make aws-*). Uses the AWS CLI
-# profile `aws login` signed in (AWS_PROFILE, default solvestar), which Terraform reads too.
+# Creates, checks, and destroys SolveStar environments on AWS (make aws-*, and the deploy
+# workflow). Locally it uses the AWS CLI profile `aws login` signed in (AWS_PROFILE, default
+# solvestar), which Terraform reads too; in GitHub Actions, the credentials the job was given.
 #
-#   aws.sh shared                 the image repositories, once per account
+#   aws.sh shared                 the image repositories, API-keys secret, GitHub's roles; once per account
+#   aws.sh api-keys               copy the model API keys from .env into the shared secret
 #   aws.sh push                   build the images for ARM and push them to ECR, tagged with the commit
 #   aws.sh up <profile>           create or update an environment, migrate, seed, start, ingest
+#   aws.sh smoke <profile>        check it works (infra/smoke_test.py)
+#   aws.sh version <profile>      the image tag its api is running (empty if it isn't up)
 #   aws.sh status <profile>       its addresses and services
 #   aws.sh down <profile>         destroy it, then check nothing billable is left
 #
 # AUTO_APPROVE=1 applies and destroys without Terraform's prompt.
 set -euo pipefail
 
-# Credentials exported into the shell (e.g. for the gateway's Bedrock fallback) would win over
-# the profile, and expire after about 15 minutes.
-unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
-export AWS_PROFILE="${AWS_PROFILE:-solvestar}"
+if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+  # Credentials exported into the shell (e.g. for the gateway's Bedrock fallback) would win
+  # over the profile, and expire after about 15 minutes.
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION
+  export AWS_PROFILE="${AWS_PROFILE:-solvestar}"
+fi
 export AWS_REGION="${AWS_REGION:-us-east-2}"
 cd "$(dirname "$0")"
 
@@ -102,6 +108,9 @@ case "${1:-}" in
     init shared shared.tfstate
     terraform -chdir=shared apply -input=false -var="region=$AWS_REGION" "${approve[@]}"
     ;;
+  api-keys)
+    (cd ../.. && uv run python infra/terraform/put_api_keys.py)
+    ;;
   push)
     aws ecr get-login-password | docker login --username AWS --password-stdin \
       "$account.dkr.ecr.$AWS_REGION.amazonaws.com" >/dev/null
@@ -120,7 +129,6 @@ case "${1:-}" in
     init env "env/$profile.tfstate"
     # shellcheck disable=SC2046
     terraform -chdir=env apply -input=false $(env_vars "$profile") -var=running=false "${approve[@]}"
-    (cd ../.. && uv run python infra/terraform/put_api_keys.py "$profile" >/dev/null)
     run_task "$profile" api "Migrating the database" alembic -c apps/api/alembic.ini upgrade head
     run_task "$profile" api "Loading the tenants" python -m solvestar_api.tenants.sync
     run_task "$profile" eastwind "Seeding the simulated store" python -m eastwind_mock.seed
@@ -130,6 +138,17 @@ case "${1:-}" in
     run_task "$profile" api "Building the knowledge base" python -m solvestar_api.retrieval ingest --direct
     echo "Environment $profile is up:"
     status "$profile"
+    ;;
+  smoke)
+    profile="${2:?profile: demo, staging, or production}"
+    init env "env/$profile.tfstate"
+    (cd ../.. && uv run python infra/smoke_test.py "$profile" "$tag" "$(terraform -chdir=infra/terraform/env output -json urls)")
+    ;;
+  version)
+    profile="${2:?profile: demo, staging, or production}"
+    init env "env/$profile.tfstate"
+    api="$(output "$profile" urls 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["api"])' 2>/dev/null || true)"
+    [[ -n "$api" ]] && curl -sf "$api/healthz" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])' || true
     ;;
   status)
     profile="${2:?profile: demo, staging, or production}"
@@ -161,7 +180,7 @@ case "${1:-}" in
     fi
     ;;
   *)
-    sed -n '2,11p' "$0"
+    sed -n '2,15p' "$0"
     exit 1
     ;;
 esac

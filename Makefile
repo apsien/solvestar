@@ -6,7 +6,7 @@ TELEMETRY = $(if $(shell nc -z localhost 4318 2>/dev/null && echo up),OTEL_EXPOR
 .PHONY: install up up-observability up-app images images-multiarch check-images down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
 	check-rules approvals approve reject \
 	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live \
-	aws-bootstrap aws-shared aws-push aws-up aws-status aws-down check-terraform
+	aws-bootstrap aws-shared aws-api-keys aws-push aws-up aws-smoke aws-status aws-down check-terraform
 
 install: web-install
 	uv sync
@@ -56,8 +56,9 @@ check-images:
 
 # AWS (DESIGN.md §21.2, item 4.4), with the AWS CLI profile `aws login` signed in
 # (AWS_PROFILE, default solvestar). Once per account: aws-bootstrap (Terraform's state bucket),
-# then aws-shared (the image repositories). Then per environment, on demand:
-# make aws-push; make aws-up PROFILE=demo; ...; make aws-down PROFILE=demo.
+# aws-shared (the image repositories, the API-keys secret, GitHub's roles), aws-api-keys (the
+# model keys from .env). Then per environment, on demand:
+# make aws-push; make aws-up PROFILE=demo; make aws-smoke PROFILE=demo; ...; make aws-down PROFILE=demo.
 PROFILE ?= demo
 
 aws-bootstrap:
@@ -66,11 +67,17 @@ aws-bootstrap:
 aws-shared:
 	infra/terraform/aws.sh shared
 
+aws-api-keys:
+	infra/terraform/aws.sh api-keys
+
 aws-push:
 	infra/terraform/aws.sh push
 
 aws-up:
 	infra/terraform/aws.sh up $(PROFILE)
+
+aws-smoke:
+	infra/terraform/aws.sh smoke $(PROFILE)
 
 aws-status:
 	infra/terraform/aws.sh status $(PROFILE)

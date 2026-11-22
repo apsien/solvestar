@@ -1,0 +1,78 @@
+# One environment of SolveStar. The profiles (environments/*.tfvars) differ only in these
+# variables (ADR-013).
+
+variable "environment" {
+  type = string # demo, staging, production
+}
+
+variable "region" {
+  type = string
+}
+
+variable "image_tag" {
+  type        = string
+  description = "The images' tag in ECR: a commit."
+}
+
+variable "use_nat_gateway" {
+  type = bool # services in private subnets behind NAT gateways (production)
+}
+
+variable "multi_az" {
+  type = bool # the database's standby in a second zone
+}
+
+variable "fargate_spot" {
+  type = bool
+}
+
+variable "cpu_architecture" {
+  type = string # ARM64 or X86_64
+}
+
+variable "running" {
+  type        = bool
+  default     = true
+  description = "false: every service at zero tasks (make aws-up migrates and seeds before starting them)."
+}
+
+variable "replicas" {
+  type = number # tasks per service (the worker, Temporal, Keycloak, and Mailpit run one)
+}
+
+variable "db_instance_class" {
+  type = string
+}
+
+variable "db_backup_retention_days" {
+  type = number
+}
+
+variable "redis_node_type" {
+  type = string
+}
+
+variable "log_retention_days" {
+  type = number
+}
+
+variable "bedrock_region" {
+  type        = string
+  default     = ""
+  description = "Empty: the gateway skips its Bedrock fallbacks (until the account may call Bedrock)."
+}
+
+# Service sizes: Fargate CPU units and MiB.
+variable "sizes" {
+  type = map(object({ cpu = number, memory = number }))
+  default = {
+    api      = { cpu = 512, memory = 1024 }
+    gateway  = { cpu = 256, memory = 512 }
+    worker   = { cpu = 512, memory = 1024 }
+    eastwind = { cpu = 256, memory = 512 }
+    web      = { cpu = 256, memory = 512 }
+    temporal = { cpu = 512, memory = 1024 }
+    keycloak = { cpu = 512, memory = 1024 }
+    mailpit  = { cpu = 256, memory = 512 }
+  }
+}

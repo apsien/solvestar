@@ -1,6 +1,7 @@
 // Runs before two kinds of page:
-// - /widget: only the sites a store lists (tenant.yaml chat.allowed_origins) may frame its
-//   widget, so the page gets a Content-Security-Policy frame-ancestors header for its key.
+// - /widget: only the sites a store lists (tenant.yaml chat.allowed_origins), and this app's
+//   own demo storefronts, may frame its widget, so the page gets a Content-Security-Policy
+//   frame-ancestors header for its key.
 // - /console: the user must be signed in (otherwise off to sign in), and an access token
 //   about to expire is refreshed here, since pages can read cookies but not set them.
 
@@ -49,7 +50,7 @@ async function widget(request: NextRequest) {
   const response = NextResponse.next();
   response.headers.set(
     "Content-Security-Policy",
-    `frame-ancestors ${allowed.length ? allowed.join(" ") : "'none'"}`,
+    `frame-ancestors ${allowed.length ? ["'self'", ...allowed].join(" ") : "'none'"}`,
   );
   return response;
 }

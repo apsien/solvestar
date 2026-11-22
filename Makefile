@@ -5,7 +5,8 @@ TELEMETRY = $(if $(shell nc -z localhost 4318 2>/dev/null && echo up),OTEL_EXPOR
 
 .PHONY: install up up-observability up-app images images-multiarch check-images down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
 	check-rules approvals approve reject \
-	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live
+	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live \
+	aws-bootstrap aws-shared aws-push aws-up aws-status aws-down check-terraform
 
 install: web-install
 	uv sync
@@ -52,6 +53,39 @@ images-multiarch:
 # secrets, and starts its code (needs `make images`).
 check-images:
 	uv run python infra/docker/check_images.py $(PYTHON_IMAGES) web
+
+# AWS (DESIGN.md §21.2, item 4.4), with the AWS CLI profile `aws login` signed in
+# (AWS_PROFILE, default solvestar). Once per account: aws-bootstrap (Terraform's state bucket),
+# then aws-shared (the image repositories). Then per environment, on demand:
+# make aws-push; make aws-up PROFILE=demo; ...; make aws-down PROFILE=demo.
+PROFILE ?= demo
+
+aws-bootstrap:
+	AWS_PROFILE=$${AWS_PROFILE:-solvestar} AWS_REGION=$${AWS_REGION:-us-east-2} infra/terraform/bootstrap.sh
+
+aws-shared:
+	infra/terraform/aws.sh shared
+
+aws-push:
+	infra/terraform/aws.sh push
+
+aws-up:
+	infra/terraform/aws.sh up $(PROFILE)
+
+aws-status:
+	infra/terraform/aws.sh status $(PROFILE)
+
+aws-down:
+	infra/terraform/aws.sh down $(PROFILE)
+
+# Formatting and validity of the Terraform (no AWS calls; its own data folder, apart from the
+# one make aws-* initialises with the state in S3).
+check-terraform:
+	terraform fmt -check -recursive infra/terraform
+	for dir in shared env; do \
+		TF_DATA_DIR=.terraform/check terraform -chdir=infra/terraform/$$dir init -backend=false -input=false >/dev/null && \
+		TF_DATA_DIR=.terraform/check terraform -chdir=infra/terraform/$$dir validate -no-color || exit 1; \
+	done
 
 # The whole stack from the images (needs `make up`; stop `make run-*` first): the
 # migrations, then the api, gateway, simulated store, worker, and web app, on the usual ports.

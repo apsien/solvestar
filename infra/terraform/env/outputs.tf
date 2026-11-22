@@ -1,0 +1,29 @@
+output "urls" {
+  description = "The public addresses: the web app (storefronts, console), the api, sign-in."
+  value       = module.ingress.urls
+}
+
+# What make aws-up needs to run one-off tasks (migrations, seeding) with a service's
+# task definition and network.
+output "cluster" {
+  value = aws_ecs_cluster.this.name
+}
+
+output "task_definitions" {
+  value = {
+    api      = module.api.task_definition_arn
+    eastwind = module.eastwind.task_definition_arn
+  }
+}
+
+output "task_network" {
+  value = {
+    subnets          = module.network.service_subnet_ids
+    security_groups  = [aws_security_group.services.id]
+    assign_public_ip = module.network.services_need_public_ip ? "ENABLED" : "DISABLED"
+  }
+}
+
+output "services" {
+  value = ["api", "worker", "gateway", "eastwind", "web", "temporal", "keycloak", "mailpit"]
+}

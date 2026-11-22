@@ -22,3 +22,9 @@ dist/
 
 # Eval run reports (make eval)
 evals/reports/
+
+# Terraform: providers and state stay local (the state lives in S3); the lock file is kept
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan

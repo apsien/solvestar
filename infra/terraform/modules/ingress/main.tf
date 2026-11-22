@@ -1,0 +1,209 @@
+# HTTPS without a domain: a CloudFront distribution per public address (web, api, sign-in),
+# each on its own *.cloudfront.net name, in front of one load balancer. CloudFront passes the
+# viewer's Host header on, so the load balancer routes by it; it accepts traffic only from
+# CloudFront's addresses. Nothing is cached (the api and the console are dynamic); chat's
+# Server-Sent Events stream through.
+
+variable "name" {
+  type = string
+}
+
+variable "vpc_id" {
+  type = string
+}
+
+variable "subnet_ids" {
+  type = list(string)
+}
+
+# Name -> port and health check path of the services behind the load balancer.
+variable "targets" {
+  type = map(object({
+    port         = number
+    health_path  = string
+    health_codes = optional(string, "200")
+  }))
+}
+
+data "aws_ec2_managed_prefix_list" "cloudfront" {
+  name = "com.amazonaws.global.cloudfront.origin-facing"
+}
+
+data "aws_cloudfront_cache_policy" "disabled" {
+  name = "Managed-CachingDisabled"
+}
+
+data "aws_cloudfront_origin_request_policy" "all" {
+  name = "Managed-AllViewerAndCloudFrontHeaders-2022-06"
+}
+
+resource "aws_security_group" "alb" {
+  name   = "${var.name}-alb"
+  vpc_id = var.vpc_id
+  ingress {
+    description     = "HTTP from CloudFront only"
+    from_port       = 80
+    to_port         = 80
+    protocol        = "tcp"
+    prefix_list_ids = [data.aws_ec2_managed_prefix_list.cloudfront.id]
+  }
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_lb" "this" {
+  name               = var.name
+  load_balancer_type = "application"
+  security_groups    = [aws_security_group.alb.id]
+  subnets            = var.subnet_ids
+  idle_timeout       = 120 # chat streams
+}
+
+resource "aws_lb_target_group" "this" {
+  for_each             = var.targets
+  name                 = "${var.name}-${each.key}"
+  port                 = each.value.port
+  protocol             = "HTTP"
+  target_type          = "ip"
+  vpc_id               = var.vpc_id
+  deregistration_delay = 25 # the services finish in-flight requests within 20 s (4.3)
+  health_check {
+    path                = each.value.health_path
+    matcher             = each.value.health_codes
+    interval            = 15
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+}
+
+resource "aws_lb_listener" "http" {
+  load_balancer_arn = aws_lb.this.arn
+  port              = 80
+  protocol          = "HTTP"
+  default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Not found"
+      status_code  = "404"
+    }
+  }
+}
+
+locals {
+  # Public address -> the target its requests go to.
+  addresses = { web = "web", api = "api", auth = "keycloak" }
+}
+
+resource "aws_cloudfront_distribution" "this" {
+  for_each        = local.addresses
+  enabled         = true
+  comment         = "${var.name} ${each.key}"
+  price_class     = "PriceClass_100"
+  is_ipv6_enabled = true
+  origin {
+    origin_id   = "alb"
+    domain_name = aws_lb.this.dns_name
+    custom_origin_config {
+      http_port                = 80
+      https_port               = 443
+      origin_protocol_policy   = "http-only" # no certificate for the load balancer without a domain
+      origin_ssl_protocols     = ["TLSv1.2"]
+      origin_read_timeout      = 60
+      origin_keepalive_timeout = 60
+    }
+  }
+  default_cache_behavior {
+    target_origin_id         = "alb"
+    viewer_protocol_policy   = "redirect-to-https"
+    allowed_methods          = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+    cached_methods           = ["GET", "HEAD"]
+    cache_policy_id          = data.aws_cloudfront_cache_policy.disabled.id
+    origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all.id
+    compress                 = false # compressing would hold back streamed events
+  }
+  restrictions {
+    geo_restriction {
+      restriction_type = "none"
+    }
+  }
+  viewer_certificate {
+    cloudfront_default_certificate = true
+  }
+}
+
+resource "aws_lb_listener_rule" "address" {
+  for_each     = local.addresses
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 100 + index(keys(local.addresses), each.key)
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.this[each.value].arn
+  }
+  condition {
+    host_header {
+      values = [aws_cloudfront_distribution.this[each.key].domain_name]
+    }
+  }
+}
+
+# Keycloak's admin console is not public.
+resource "aws_lb_listener_rule" "no_keycloak_admin" {
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 10
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Not found"
+      status_code  = "404"
+    }
+  }
+  condition {
+    host_header {
+      values = [aws_cloudfront_distribution.this["auth"].domain_name]
+    }
+  }
+  condition {
+    path_pattern {
+      values = ["/admin*"]
+    }
+  }
+}
+
+# Mailpit's inbox (demo and staging), behind the api's address and its own password.
+resource "aws_lb_listener_rule" "mailpit" {
+  count        = contains(keys(var.targets), "mailpit") ? 1 : 0
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 20
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.this["mailpit"].arn
+  }
+  condition {
+    host_header {
+      values = [aws_cloudfront_distribution.this["api"].domain_name]
+    }
+  }
+  condition {
+    path_pattern {
+      values = ["/mailpit", "/mailpit/*"]
+    }
+  }
+}
+
+output "alb_security_group_id" {
+  value = aws_security_group.alb.id
+}
+
+output "target_group_arns" {
+  value = { for name, tg in aws_lb_target_group.this : name => tg.arn }
+}
+
+output "urls" {
+  value = { for name, d in aws_cloudfront_distribution.this : name => "https://${d.domain_name}" }
+}

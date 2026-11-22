@@ -727,7 +727,7 @@ Tenant-ready, not full multi-tenant SaaS (ADR-007):
 ## 14. Identity and Access
 
 ### 14.1 Console users (agents, supervisors, admins)
-- OIDC login: Keycloak (local), Cognito (demo), customer IdP (production).
+- OIDC login: Keycloak (local, and on ECS in AWS: the same realm with each environment's addresses and generated passwords, 4.4), customer IdP (production).
 - Roles via IdP groups → `agent`, `supervisor`, `admin`. Authorization checked in `api` per endpoint and per tenant.
 
 **As built (2.6 part A):**
@@ -963,7 +963,7 @@ As built in 4.3 part A: images for `api`, `gateway`, `worker`, the simulated sto
 | Ingress | ALB + ACM; CloudFront optional for static assets |
 | Secrets / keys | Secrets Manager, KMS |
 | Observability | Self-hosted Grafana stack on ECS, or managed (profile option) |
-| Identity | Cognito (demo) or customer IdP |
+| Identity | Keycloak on ECS (demo, staging; 4.4) or customer IdP |
 | LLM | Anthropic API and/or Amazon Bedrock |
 
 ### 21.3 Terraform
@@ -975,6 +975,8 @@ infra/terraform/
 ```
 
 Profile variables (from day one): `multi_az`, `use_nat_gateway`, `fargate_spot`, `cpu_architecture`, `observability_mode`, `scheduled_shutdown`, instance sizes, replica counts.
+
+As built (4.4 part B): `infra/terraform/` has a `shared` root (the ECR repositories, kept between environments) and an `env` root (one environment, its state per profile in an S3 bucket created by `bootstrap.sh`), with the modules `network`, `ecs-service`, and `ingress`; the database, Redis, and secrets are in `env` itself. The profiles set `use_nat_gateway`, `multi_az`, `fargate_spot`, `cpu_architecture`, replicas, and sizes; `observability_mode` and `scheduled_shutdown` aren't built (environments are created on demand and destroyed after). Without a domain, HTTPS is CloudFront's own addresses (web, api, sign-in) in front of one load balancer that only CloudFront can reach and that routes by host name; the services find each other by name in a private DNS namespace (Cloud Map). Keycloak and Mailpit (outgoing email, until SES with a domain) run in every profile. `make aws-up` creates an environment with the services stopped, copies the model API keys from `.env` into Secrets Manager (never through Terraform's state), migrates, seeds, starts the services, and builds the knowledge base; `make aws-down` destroys it and checks nothing tagged for it is left.
 
 ### 21.4 CI/CD (GitHub Actions)
 PR: checks + eval subset. Main: build multi-arch images → push to ECR → deploy to staging → smoke tests → manual promotion to production (customer-controlled in customer deployments).

@@ -80,10 +80,10 @@ The users, their roles (groups `/roles/…`) and stores (groups `/stores/…`) a
 
 In the console, a store's Escalations list the conversations handed to the team. Open one and "Take over" to chat with the customer live: your replies appear in their chat widget within a few seconds and are added to the helpdesk ticket. "Release" puts it back in the queue. Supervisors (`sam`) also see Approvals, the changes the store's policy sends for a decision, and the Dashboard: the store's conversations, automated resolution rate, escalations by reason, and model cost over the last 7, 30, or 90 days; admins (`ada`) also see Settings, the chat widget's colour and logo, and the store's policy for the agent's actions, where each save is a new version the agent uses from its next message.
 
-The gateway can fall back to the same Claude model on Amazon Bedrock when the Anthropic API fails. Locally this is off (the Bedrock fallbacks are skipped). To turn it on, sign in with the AWS CLI (`aws login --profile solvestar --region us-east-2`), set `BEDROCK_REGION=us-east-2` in `.env`, and start the gateway with the sign-in's temporary credentials in its environment. They expire after about 15 minutes; after that the Bedrock fallbacks fail and the next fallback is used, until the gateway is started again this way:
+The gateway can fall back to the same Claude model on Amazon Bedrock when the Anthropic API fails. Locally this is off (the Bedrock fallbacks are skipped). To turn it on, sign in with the AWS CLI (`aws login --profile solvestar --region us-east-2`), set `BEDROCK_REGION=us-east-2` in `.env`, and start the gateway with the sign-in's temporary credentials in its environment. They expire after about 15 minutes; after that the Bedrock fallbacks fail and the next fallback is used, until the gateway is started again this way (the parentheses keep the credentials out of your terminal, where they'd outlive their 15 minutes and hide the profile from other `aws` commands):
 
 ```bash
-eval "$(aws configure export-credentials --profile solvestar --format env)" && make run-gateway
+(eval "$(aws configure export-credentials --profile solvestar --format env)" && make run-gateway)
 ```
 
 The helpdesk can tell SolveStar when a ticket changes, so a solved ticket resolves its conversation straight away rather than at the next 15-minute check. To turn this on locally, add a signing secret per store for both sides to `.env`, then restart `make run-api` and `make run-eastwind`:
@@ -113,6 +113,21 @@ SolveStar reaches a customer's systems (orders, customers, products, helpdesk) o
 
 The data generator plants scenarios that the agent, policies, and evals rely on: lost and delayed shipments, partial shipments, orders inside and outside the 30-day return window, final-sale items, and customers with frequent refunds. Fault injection (`EASTWIND_FAULT_LATENCY_MS`, `EASTWIND_FAULT_ERROR_RATE`) simulates an unreliable customer system.
 
+## AWS
+
+Environments (profiles `demo`, `staging`, `production`; `infra/terraform/environments/`) are created on demand and destroyed after. They need the AWS CLI signed in (`aws login --profile solvestar --region us-east-2`), Terraform, and Docker; the commands use the `solvestar` profile unless `AWS_PROFILE` says otherwise.
+
+```bash
+make aws-bootstrap            # once per account: the S3 bucket for Terraform's state
+make aws-shared               # once per account: the image repositories (ECR)
+make aws-push                 # build the five images for ARM and push them, tagged with the commit
+make aws-up PROFILE=demo      # create it, migrate, seed, start, build the knowledge base (15 to 25 minutes)
+make aws-status PROFILE=demo  # its addresses, services, and how to read the demo users' password
+make aws-down PROFILE=demo    # destroy it, then check nothing tagged for it is left
+```
+
+The demo costs about $0.15 an hour while it's up. The console's demo users are the local ones, with a password generated for each environment.
+
 ## Repository layout
 
 ```
@@ -137,6 +152,8 @@ evals/            evaluation framework (make eval): runner, checks, judge, repor
   baselines/      scores the CI gate compares against
 infra/
   compose/        local infrastructure (Keycloak's realm in compose/keycloak)
+  docker/         the services' images
+  terraform/      AWS: modules, the shared and per-environment roots, profiles (make aws-*)
 docs/             plan, design, ADRs
 ```
 

@@ -2419,7 +2419,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Tools:** AWS CLI 2.39.6 (installed for the user in `~/aws-cli`, linked from `~/.local/bin`; Amazon's signed package) and Terraform 1.17.1 (`~/.local/bin`; HashiCorp's checksum), the newest releases at least two weeks old. The CLI signs in with `aws login --profile solvestar --region us-east-2` (the console sign-in; no IAM users or access keys).
 - **Bedrock:** the Anthropic use-case form submitted and the model agreements accepted for `claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-sonnet-5`. The gateway will route to Bedrock once `BEDROCK_REGION` is set; until then it runs without it and skips the Bedrock fallbacks. Nothing else depends on Bedrock.
 
-**Delivered, part A** (`feat/bedrock-platform`, merged 2026-11-21):
+**Delivered, part A** (`feat/bedrock-platform`, merged 2026-11-21, `e899ca6`):
 - **Bedrock platform** (`platforms/bedrock.py`): the Anthropic SDK's Bedrock client (the `bedrock` extra: `boto3` and `botocore` 1.43.126) behind the same interface. Models are called through Bedrock's global cross-Region inference profiles (`global.anthropic.<model>`), priced like the Anthropic API; the `us.` profiles cost 10% more. The request id is Bedrock's (`x-amzn-requestid`); errors map as the Anthropic API's, plus Bedrock's model error (424) as retryable.
 - **Routes** (`config/gateway/routes.yaml`): the first fallback of each generate route (triage, resolution, handoff summary, judge, contextualize) is the same model, with the same effort, on Bedrock.
 - **Only where set up:** the gateway creates the Bedrock platform when `BEDROCK_REGION` is set (`.env.example`); the executor skips targets on a platform it wasn't given, so local development and CI work as before. Credentials come from the AWS chain: the ECS task's role in AWS (part B); locally, the `aws login` session's temporary credentials exported into the gateway's environment (README).
@@ -2437,7 +2437,7 @@ Built in two parts, each on its own branch and merged separately:
 2. Nothing changes without Bedrock: start the services as usual (`make run-api`, `make run-gateway`, `make run-eastwind`, `make run-worker`, `make run-web`, each in its own terminal), open http://localhost:3000/demo/outdoor, open the chat widget, and type `How long do I have to return something?`. The answer appears (about a cent).
 3. The Bedrock path, against AWS ($0 while Bedrock answers 403; a fraction of a cent once it answers). Sign in if the last sign-in has expired: `aws login --profile solvestar --region us-east-2`. Then run:
    ```bash
-   eval "$(aws configure export-credentials --profile solvestar --format env)" && uv run python - <<'EOF'
+   (eval "$(aws configure export-credentials --profile solvestar --format env)" && uv run python - <<'EOF'
    import asyncio
    from pathlib import Path
 
@@ -2474,6 +2474,7 @@ Built in two parts, each on its own branch and merged separately:
 
    asyncio.run(main())
    EOF
+   )
    ```
    While Bedrock answers 403 it prints `failed: …` and three steps: `anthropic` `authentication` 401, `bedrock` `permission` 403, `anthropic` `authentication` 401. Once Bedrock answers, it prints `answered by bedrock claude-haiku-5-5` and the one `anthropic` 401 step (a fraction of a cent).
 4. The web image takes the api's address at run time (a throwaway tag, so your `solvestar-web:local` stays as it is; the build takes a few minutes):
@@ -2488,6 +2489,53 @@ Built in two parts, each on its own branch and merged separately:
 - **No `AWS_PROFILE` setting:** botocore reads `aws login`'s session only with an extra package (`botocore[crt]`); exporting the session's credentials into the gateway's environment needs nothing new. In AWS the task's role is used.
 - **The live check without a Bedrock reply:** the check stops at Bedrock's 403. The reply is checked before part B's deployment turns Bedrock on.
 - **Found:** Bedrock's Claude Sonnet 5 agreement lists cache reads at $0.20 per million tokens, while `pricing.yaml` has $0.10 (from the model notes). Not changed: to check against Anthropic's pricing page.
+
+**Delivered, part B** (`feat/terraform`, merged 2026-11-21):
+- **Once per account:** `make aws-bootstrap` (`infra/terraform/bootstrap.sh`): the S3 bucket for Terraform's state (`solvestar-tfstate-<account>`), versioned, encrypted, never public, locked by S3 itself. `make aws-shared` (`infra/terraform/shared`): an ECR repository per image, tags immutable (a commit's tag always means that image), scanned on push, the last 10 images kept.
+- **One environment** (`infra/terraform/env`, its state per profile in the bucket): Terraform 1.17.1, AWS provider 6.72.0, random 3.9.1.
+  - `modules/network`: a VPC in two zones (the load balancer and the database's subnet group need two). With `use_nat_gateway` (production), the services in private subnets behind a NAT gateway per zone; without (demo, staging), in the public subnets with public IPs, closed to all but the load balancer. The database and Redis are in private subnets either way.
+  - The database: RDS PostgreSQL 17, encrypted, TLS required, backups and point-in-time recovery (`multi_az` in production), destroyed without a final snapshot; the migrations create pgvector, the store's seed its own database, Temporal its two. Redis: ElastiCache, encrypted at rest and in transit (`rediss://`), a replica and failover with `multi_az`.
+  - `modules/ingress`: without a domain, HTTPS on CloudFront's own addresses, one each for the web app, the api, and sign-in, in front of one load balancer that accepts only CloudFront's addresses and routes by host name (CloudFront passes the viewer's `Host` on). Nothing cached, no compression, so chat's events stream. Keycloak's admin console is 404; Mailpit's inbox is at `<api address>/mailpit` behind its own password.
+  - `modules/ecs-service`, for every service: the task definition (ARM or x86, sizes), an execution role that reads only that service's secrets, a task role (only the gateway's may do anything: call Claude on Bedrock), logs in CloudWatch (JSON lines), a name in a private DNS namespace (Cloud Map: `gateway.demo.solvestar.internal`, …), Fargate or Fargate Spot, rolling deploys that roll back on failure.
+  - **Services:** the five SolveStar images from ECR; Temporal (`temporalio/auto-setup`, its schema on the RDS instance, over TLS); Keycloak (the local realm with this environment's console address, client secret, and a generated password for the demo users, imported at each start; `start-dev`); Mailpit (outgoing email until SES).
+  - **Secrets** (Secrets Manager, deleted at once with the environment): all generated (database password and URLs, the gateway's key, the PII key, the email webhook secret, the console's session and client secrets, Keycloak's admin password and realm, the demo users' and Mailpit's passwords), except the model API keys, which `put_api_keys.py` copies from `.env` after each apply, without printing them or passing them through Terraform's state.
+  - **Profiles** (`environments/`): demo (Fargate Spot, ARM, single-zone `db.t4g.micro` and `cache.t4g.micro`, one of each, logs 3 days), staging (as demo on regular Fargate, logs 7 days), production (NAT gateways, multi-zone `db.t4g.small` and `cache.t4g.small`, two of each stateless service, 7 days of point-in-time recovery, logs 30 days). Bedrock stays off (`bedrock_region` empty) until the account may call it.
+- **Commands** (`infra/terraform/aws.sh`, with the `aws login` profile, which Terraform reads too): `make aws-push` (the five images for ARM, tagged with the commit, plus a hash of uncommitted changes if any); `make aws-up PROFILE=…` (apply with the services stopped, copy the API keys, migrate, load the tenants, seed the store, start the services, wait until they're healthy, build the knowledge base, print the addresses); `make aws-status`; `make aws-down` (destroy, then check directly that no database, Redis, load balancer, CloudFront distribution, VPC, or Elastic IP of the environment is left); `make check-terraform` (formatting and validity, no AWS calls).
+- **The web app behind CloudFront:** the console's sign-in redirects use CloudFront's `CloudFront-Forwarded-Proto` before `X-Forwarded-Proto` (the load balancer is reached over HTTP and says so), so they stay HTTPS; the widget may be framed by the app's own demo storefronts (`'self'`) as well as the store's sites.
+- **Tests:** behind CloudFront, sign-in comes back to the HTTPS address (fails without the change: `http://`); the widget's frame-ancestors include `'self'`.
+
+**Results, part B** (2026-11-21; about $0.27):
+- `make check` passes: 921 Python tests, lint, types, the alert rules, and 30 web tests (1 new); `make check-terraform` passes. The flaky takeover test failed once more and passed when run again.
+- **Live, the demo profile** (`e899ca6-dirty-8336b33`): `make aws-up PROFILE=demo` created 128 resources and migrated, seeded, started, and built the knowledge base without errors; no free-plan upgrade was asked for. Through the public addresses: `/healthz` with the version; a chat answered, streamed through CloudFront (54 events, then `done`); CORS for the storefront's address; the widget's `frame-ancestors 'self' …` and the AWS api's address in its page; the storefront; an email delivered to the AWS api with the environment's secret, answered by the worker (Temporal), and the reply "Re: Returns" in the AWS Mailpit (401 without its password); the console's sign-in through Keycloak as `sam` with the generated password, back on the console as Sam Rivera over HTTPS; the password `solvestar` refused; Keycloak's admin console 404; the load balancer unreachable except through CloudFront.
+- **Found in the live run, fixed:** Keycloak took 51 seconds to start on half a vCPU, so with the load balancer's 60-second grace one starting task was replaced as unhealthy; its grace is now 180 seconds (`health_check_grace_seconds`).
+- **Destroyed:** `make aws-down PROFILE=demo` removed all 128 resources; direct checks found no database, Redis, load balancer, CloudFront distribution, VPC, Elastic IP, secret, or log group left. Left on purpose: the images in ECR (about $0.20 a month) and the state bucket (pennies).
+- **Found in the teardown, fixed:** the first leftover check used AWS's tag listing, which still listed the deleted cluster, services, and subnets minutes later (deleted ECS resources stay listed as inactive); it now checks the billable resources directly.
+- **Found in testing, fixed:** credentials exported into a terminal for the gateway's Bedrock fallback (part A's test step 3, the README) outlived their 15 minutes and hid the `aws login` profile from later `aws` commands ("the refreshed credentials are still expired"). `aws.sh` now clears them before anything else, and the README and part A's step 3 export them inside parentheses, for that one command only.
+- **Cost:** the demo was up about 1 hour 10 minutes: about $0.20 of AWS (from the credits) and about $0.07 of model calls (the knowledge base, a few chats and emails).
+
+**How to test, part B** (the AWS CLI signed in: `aws login --profile solvestar --region us-east-2`):
+1. `make check` (expect 921 Python tests and 30 web tests) and `make check-terraform` (both roots: "Success! The configuration is valid.").
+2. Create the demo (15 to 25 minutes; about $0.15 an hour while it's up): `make aws-push`, then `make aws-up PROFILE=demo` and type `yes` at Terraform's prompt. It ends with "Environment demo is up:", the web, api, and auth addresses, the inbox, and every service "1 of 1 running". `make aws-status PROFILE=demo` prints the same again.
+3. The demo users' password (for `olivia`, `hiro`, `sam`, and `ada`): `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text`.
+4. Chat (about a cent): open `<web address>/demo/outdoor`, open the chat widget, and type `How long do I have to return something?`; the answer streams in. Then type `I want to talk to a person`; the chat is handed to the team.
+5. Console: open `<web address>/console` and sign in as `sam` with the password from step 3. Open Eastwind Outdoor, then Escalations: your chat is there. Take over, send a reply (it appears in the chat widget within a few seconds), then Release.
+6. Email (about a cent), with the demo's signing secret, not printed:
+   ```bash
+   EMAIL_WEBHOOK_SECRET="$(aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/email-webhook --query SecretString --output text | python3 -c 'import json,sys; print(json.load(sys.stdin)["value"])')" uv run python -m solvestar_api.email.send --from pat.lee@example.com --subject "Exchange" --body "Can I exchange boots for a bigger size?" --api-url <api address> --smtp localhost:1
+   ```
+   It prints `202 {"status":"stored", ...}` (after a note that no local Mailpit copy was made).
+7. The reply: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/mailpit --query SecretString --output text` shows `mailpit:<password>`; open `<api address>/mailpit/` and sign in as user `mailpit` with that password: "Re: Exchange" arrives within a minute.
+8. Destroy it: `make aws-down PROFILE=demo` and type `yes` (about 15 minutes; CloudFront is the slowest). It ends with "Destroy complete! Resources: 128 destroyed." and "Nothing billable is left for demo (the database, Redis, load balancer, CloudFront, network)."
+
+**Decisions and deviations, part B:**
+- **ECR repositories in their own root** (`shared`), so destroying an environment keeps the images; the state bucket is made by a script, not Terraform, so no root has to store its state in a bucket it creates.
+- **Two zones in every profile:** the plan's "one zone" for the demo means a single-zone database and Redis and one task per service; the load balancer and the database's subnet group need two zones' subnets (which cost nothing).
+- **Keycloak and Mailpit in every profile,** production included, until a customer's identity provider and a domain for SES; the plan had them in demo and staging only.
+- **No budgets module:** the account's $20/month budget alert (set in the console) covers the environments; budgets per environment would need cost allocation tags activated.
+- **Routing by host name** rather than by a header CloudFront adds: CloudFront passes the viewer's `Host` on (`AllViewerAndCloudFrontHeaders`), which Keycloak and the console also need for their own addresses.
+- **The api's address for the console's server is the public one** (through CloudFront), as for browsers: one setting (`SOLVESTAR_API_URL`).
+- **Keycloak in `start-dev` mode** (its embedded database, the realm imported at each start), as locally: an environment is recreated rather than kept; a production deployment uses the customer's identity provider.
+- **Images built on this machine for ARM** (`make aws-push`) until part C moves building and pushing to CI.
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

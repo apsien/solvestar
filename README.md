@@ -119,14 +119,18 @@ Environments (profiles `demo`, `staging`, `production`; `infra/terraform/environ
 
 ```bash
 make aws-bootstrap            # once per account: the S3 bucket for Terraform's state
-make aws-shared               # once per account: the image repositories (ECR)
+make aws-shared               # once per account: image repositories (ECR), API-keys secret, GitHub's roles
+make aws-api-keys             # once (and when a key changes): the model API keys from .env into that secret
 make aws-push                 # build the five images for ARM and push them, tagged with the commit
 make aws-up PROFILE=demo      # create it, migrate, seed, start, build the knowledge base (15 to 25 minutes)
+make aws-smoke PROFILE=demo   # check it: health and version, sign-in page, a chat, an email answered
 make aws-status PROFILE=demo  # its addresses, services, and how to read the demo users' password
-make aws-down PROFILE=demo    # destroy it, then check nothing tagged for it is left
+make aws-down PROFILE=demo    # destroy it, then check nothing billable is left
 ```
 
 The demo costs about $0.15 an hour while it's up. The console's demo users are the local ones, with a password generated for each environment.
+
+From GitHub (Actions tab, each started by hand): CI on `main` pushes the images to ECR (x86 and ARM, tagged with the commit). **Deploy to staging** deploys a commit to staging and smoke-tests it; **Promote to production** deploys the commit staging runs to production and smoke-tests it; **Destroy** takes either down. They get short-lived AWS credentials from GitHub's OIDC token (no AWS keys in GitHub); they need the repository variable `AWS_ACCOUNT_ID`.
 
 ## Repository layout
 

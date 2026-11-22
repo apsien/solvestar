@@ -2490,7 +2490,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The live check without a Bedrock reply:** the check stops at Bedrock's 403. The reply is checked before part B's deployment turns Bedrock on.
 - **Found:** Bedrock's Claude Sonnet 5 agreement lists cache reads at $0.20 per million tokens, while `pricing.yaml` has $0.10 (from the model notes). Not changed: to check against Anthropic's pricing page.
 
-**Delivered, part B** (`feat/terraform`, merged 2026-11-21):
+**Delivered, part B** (`feat/terraform`, merged 2026-11-21, `60bdf84`):
 - **Once per account:** `make aws-bootstrap` (`infra/terraform/bootstrap.sh`): the S3 bucket for Terraform's state (`solvestar-tfstate-<account>`), versioned, encrypted, never public, locked by S3 itself. `make aws-shared` (`infra/terraform/shared`): an ECR repository per image, tags immutable (a commit's tag always means that image), scanned on push, the last 10 images kept.
 - **One environment** (`infra/terraform/env`, its state per profile in the bucket): Terraform 1.17.1, AWS provider 6.72.0, random 3.9.1.
   - `modules/network`: a VPC in two zones (the load balancer and the database's subnet group need two). With `use_nat_gateway` (production), the services in private subnets behind a NAT gateway per zone; without (demo, staging), in the public subnets with public IPs, closed to all but the load balancer. The database and Redis are in private subnets either way.
@@ -2536,6 +2536,24 @@ Built in two parts, each on its own branch and merged separately:
 - **The api's address for the console's server is the public one** (through CloudFront), as for browsers: one setting (`SOLVESTAR_API_URL`).
 - **Keycloak in `start-dev` mode** (its embedded database, the realm imported at each start), as locally: an environment is recreated rather than kept; a production deployment uses the customer's identity provider.
 - **Images built on this machine for ARM** (`make aws-push`) until part C moves building and pushing to CI.
+
+**Delivered, part C** (`feat/ci-deploy`, merged 2026-11-21):
+- **GitHub to AWS without keys** (`infra/terraform/shared`, applied 2026-11-21): GitHub's OIDC provider and two roles. `solvestar-github-push`, for runs on `main` only, may push to the five ECR repositories. `solvestar-github-deploy`, for jobs in the `staging` and `production` GitHub environments only, has AWS's PowerUserAccess (all but IAM and the organization) plus IAM for the environments' own roles (`solvestar-<environment>-*`), not its own, so it can't widen itself; sessions up to two hours. `.github/actions/aws-credentials` exchanges a job's OIDC token for a role's credentials with the AWS CLI alone (no third-party action).
+- **The model API keys in one shared secret** (`solvestar/shared/api-keys`, the shared root), filled from `.env` by `make aws-api-keys` and read by every environment's gateway: no keys in GitHub, and `make aws-up` no longer copies them each time.
+- **CI** (`ci.yml`): on `main`, the images go to ECR (x86 and ARM, tagged with the commit) instead of ghcr.io; a commit already in ECR is skipped (its tags can't be overwritten). Nothing is pushed without the repository variable `AWS_ACCOUNT_ID` (set to the account). A new `terraform` job runs `make check-terraform`. Terraform in the workflows is HashiCorp's 1.17.1 release, checksum verified.
+- **Deploy to staging** (`deploy.yml`, by hand, with a commit or the branch's latest): the images exist in ECR, `aws.sh up staging` creates or updates staging, `aws.sh smoke staging` checks it (`deploy-environment.yml`, shared with promotion).
+- **Promote to production** (`promote.yml`, by hand: starting it is the approval): refuses unless staging runs that commit (`aws.sh version staging`), then does the same for production.
+- **Destroy** (`destroy.yml`, by hand): staging or production, then the check that nothing billable is left.
+- **Smoke test** (`infra/smoke_test.py`, `make aws-smoke PROFILE=…`): `/healthz` with the expected version, the web app and a storefront, the console's sign-in page on the sign-in address, a chat answered (its events to `done`), an email delivered and the worker's reply in Mailpit; secrets read from Secrets Manager, never printed. About two cents.
+- **GitHub settings** (set with `gh`): the variable `AWS_ACCOUNT_ID`, the environments `staging` and `production`.
+
+**How to test, part C** (after the merge into `main` and its push; about $1):
+1. `make check` and `make check-terraform` pass. In the pull request's or `main`'s CI run, the new **terraform** job passed.
+2. After the push of `main`: its CI run (`gh run list -R apsien/solvestar --branch main --limit 1`) passed, and the images job pushed to ECR: `aws ecr describe-images --profile solvestar --region us-east-2 --repository-name solvestar-api --query 'imageDetails[].imageTags' --output text` lists the merge's commit (7 characters).
+3. Deploy to staging: on GitHub, **Actions** → **Deploy to staging** → **Run workflow** (branch `main`, commit empty) → **Run workflow**. About 25 minutes; the **staging / deploy** job ends with the smoke test's four `ok` lines.
+4. Promotion refused for another commit: **Actions** → **Promote to production** → **Run workflow** with commit `e899ca6` → it fails at "Staging runs e899ca6" with "Staging runs '<the merge's commit>', not e899ca6".
+5. Promote to production: **Actions** → **Promote to production** → **Run workflow** (commit empty). About 30 minutes (NAT gateways, a multi-zone database); the **production / deploy** job ends with the smoke test's four `ok` lines.
+6. Destroy both: **Actions** → **Destroy** → **Run workflow** with `production`, then again with `staging`. Each ends with "Nothing billable is left for <environment> …".
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

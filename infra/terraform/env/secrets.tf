@@ -1,7 +1,8 @@
-# The environment's secrets in Secrets Manager, generated here, except the model API keys:
-# put_api_keys.py writes those from .env after each apply, so they never pass through
-# Terraform's state. Each service's execution role reads only the secrets it uses
-# (services.tf). Deleted at once with the environment, so a new one can reuse the names.
+# The environment's secrets in Secrets Manager, all generated here. The model API keys are the
+# account's shared secret (solvestar/shared/api-keys, the shared root), filled from .env by
+# put_api_keys.py, so they never pass through Terraform's state. Each service's execution role
+# reads only the secrets it uses (services.tf). Deleted at once with the environment, so a new
+# one can reuse the names.
 
 resource "random_password" "db" {
   length  = 32
@@ -105,16 +106,14 @@ resource "aws_secretsmanager_secret_version" "this" {
   secret_string = jsonencode(each.value)
 }
 
-# Filled by put_api_keys.py from .env: {"anthropic_api_key": ..., "voyage_api_key": ...}.
-resource "aws_secretsmanager_secret" "api_keys" {
-  name                    = "solvestar/${var.environment}/api-keys"
-  recovery_window_in_days = 0
+data "aws_secretsmanager_secret" "api_keys" {
+  name = "solvestar/shared/api-keys"
 }
 
 locals {
   # "<secret>:<key>" -> the reference ECS resolves to that value.
   secret_ref = merge(
     { for name, values in local.secrets : name => aws_secretsmanager_secret.this[name].arn },
-    { api-keys = aws_secretsmanager_secret.api_keys.arn },
+    { api-keys = data.aws_secretsmanager_secret.api_keys.arn },
   )
 }

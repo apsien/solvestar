@@ -983,6 +983,8 @@ PR: checks + eval subset. Main: build multi-arch images → push to ECR → depl
 
 As built in 4.3 part B: every run checks (lint, types, tests, the alert rules, the web app), runs the eval subset when the API keys are secrets, and builds each image for x86, checks it, and scans it (Trivy: fails on a critical vulnerability with a fix, and on a secret in SolveStar's own files). On `main` the images are built for x86 and ARM and pushed to GitHub's container registry, tagged with the commit and `main`. ECR and the deploy steps come with AWS (4.4).
 
+As built in 4.4 part C: on `main` the images go to ECR instead (x86 and ARM, tagged with the commit; ECR's tags are immutable, so a re-run pushes nothing), and every run checks the Terraform. Workflows get short-lived AWS credentials by exchanging the job's GitHub OIDC token (`.github/actions/aws-credentials`): a push role for runs on `main`, and a deploy role for jobs in the `staging` and `production` GitHub environments (PowerUserAccess, plus IAM for the environments' own roles only). **Deploy to staging** (by hand, with a commit) creates or updates staging and runs the smoke test (`infra/smoke_test.py`: health and version, the sign-in page, a chat answered, an email answered by the worker); **Promote to production** is the manual promotion: it refuses unless staging runs that commit, then does the same for production; **Destroy** takes either down. GitHub's required reviewers would gate one workflow instead, but need a paid plan for a private repository.
+
 ---
 
 ## 22. Repository Layout

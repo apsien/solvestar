@@ -46,6 +46,24 @@ jobs:
       # The SLO and alert rules: Prometheus's checks and rule tests, in its container.
       - run: make check-rules
 
+  # The Terraform's formatting and validity (make check-terraform; no AWS calls).
+  terraform:
+    runs-on: ubuntu-latest
+    env:
+      TERRAFORM_VERSION: 1.17.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Terraform ${{ env.TERRAFORM_VERSION }} (HashiCorp's release, checksum verified)
+        run: |
+          cd "$RUNNER_TEMP"
+          base="https://releases.hashicorp.com/terraform/$TERRAFORM_VERSION"
+          curl -sSfO "$base/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
+          curl -sSfO "$base/terraform_${TERRAFORM_VERSION}_SHA256SUMS"
+          grep linux_amd64 "terraform_${TERRAFORM_VERSION}_SHA256SUMS" | sha256sum -c
+          unzip -q "terraform_${TERRAFORM_VERSION}_linux_amd64.zip" -d "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: make check-terraform
+
   web:
     runs-on: ubuntu-latest
     defaults:
@@ -71,20 +89,24 @@ jobs:
   # runner), checked (make check-images), and scanned with Trivy: vulnerabilities (fails on a
   # critical one that has a fix, lists the high ones) and secrets in SolveStar's own files
   # (installed packages and the base system are left out: third-party code ships test keys
-  # and look-alikes). On main also: built for x86 and ARM and pushed to GitHub's container
-  # registry, tagged with the commit (for rollback) and main.
+  # and look-alikes). On main also: built for x86 and ARM and pushed to ECR, tagged with the
+  # commit (for rollback and the deploy workflow), with credentials from GitHub's OIDC token
+  # (the push role, infra/terraform/shared). Needs the repository variable AWS_ACCOUNT_ID;
+  # without it, nothing is pushed.
   images:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+      id-token: write  # the OIDC token for AWS (pushing on main)
     strategy:
       fail-fast: false
       matrix:
         image: [api, gateway, worker, eastwind, web]
     env:
       DOCKERFILE: ${{ matrix.image == 'web' && 'infra/docker/web.Dockerfile' || 'infra/docker/python.Dockerfile' }}
-      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ACCOUNT_ID != '' }}
+      AWS_REGION: us-east-2
+      REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-2.amazonaws.com
     steps:
       - uses: actions/checkout@v4
       - id: version
@@ -127,15 +149,23 @@ jobs:
           exit-code: "1"
           skip-setup-trivy: true
       - if: env.PUSH == 'true'
-        uses: docker/setup-qemu-action@v4
-      - if: env.PUSH == 'true'
-        uses: docker/login-action@v4
+        uses: ./.github/actions/aws-credentials
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build for x86 and ARM, and push
+          role-arn: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/solvestar-github-push
+          region: ${{ env.AWS_REGION }}
+      # ECR's tags can't be overwritten: a re-run of the same commit pushes nothing.
+      - id: pushed
         if: env.PUSH == 'true'
+        run: |
+          if aws ecr describe-images --repository-name "solvestar-${{ matrix.image }}" \
+              --image-ids "imageTag=${{ steps.version.outputs.short }}" >/dev/null 2>&1; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+          fi
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+      - if: env.PUSH == 'true' && steps.pushed.outputs.already != 'true'
+        uses: docker/setup-qemu-action@v4
+      - name: Build for x86 and ARM, and push
+        if: env.PUSH == 'true' && steps.pushed.outputs.already != 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -144,9 +174,7 @@ jobs:
           build-args: VERSION=${{ steps.version.outputs.short }}
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/solvestar-${{ matrix.image }}:${{ steps.version.outputs.short }}
-            ghcr.io/${{ github.repository_owner }}/solvestar-${{ matrix.image }}:main
+          tags: ${{ env.REGISTRY }}/solvestar-${{ matrix.image }}:${{ steps.version.outputs.short }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 

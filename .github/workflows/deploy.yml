@@ -1,0 +1,40 @@
+# Deploys a commit's images (pushed to ECR by CI on main) to staging and smoke-tests it
+# (DESIGN.md §21.4); Promote to production then takes the same commit to production. Started
+# by hand: environments are created on demand (make aws-up does the same locally), so the
+# first run creates staging and later runs update it; the Destroy workflow takes it down.
+# Needs the repository variable AWS_ACCOUNT_ID and the deploy role (infra/terraform/shared).
+name: Deploy to staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Image tag: a commit on main, 7 characters (empty: the branch's latest)"
+        required: false
+        default: ""
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.tag.outputs.value }}
+    steps:
+      - id: tag
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: echo "value=${COMMIT:-${GITHUB_SHA::7}}" >> "$GITHUB_OUTPUT"
+
+  staging:
+    needs: tag
+    uses: ./.github/workflows/deploy-environment.yml
+    with:
+      environment: staging
+      tag: ${{ needs.tag.outputs.value }}

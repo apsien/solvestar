@@ -24,6 +24,11 @@ output "task_network" {
   }
 }
 
+output "target_groups" {
+  description = "The load balancer's target groups, which make aws-up waits on until healthy."
+  value       = values(module.ingress.target_group_arns)
+}
+
 output "services" {
   value = ["api", "worker", "gateway", "eastwind", "web", "temporal", "keycloak", "mailpit"]
 }

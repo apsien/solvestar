@@ -2546,6 +2546,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Destroy** (`destroy.yml`, by hand): staging or production, then the check that nothing billable is left.
 - **Smoke test** (`infra/smoke_test.py`, `make aws-smoke PROFILE=…`): `/healthz` with the expected version, the web app and a storefront, the console's sign-in page on the sign-in address, a chat answered (its events to `done`), an email delivered and the worker's reply in Mailpit; secrets read from Secrets Manager, never printed. About two cents.
 - **GitHub settings** (set with `gh`): the variable `AWS_ACCOUNT_ID`, the environments `staging` and `production`.
+- **Found in the first run on `main`, fixed** (`fix/oidc-subject`): AWS refused the push role ("Not authorized to perform sts:AssumeRoleWithWebIdentity"). The repository uses GitHub's immutable OIDC subject, which names the owner and the repository with their ids (`repo:apsien@364947778/solvestar@1483922305:…`), not the classic `repo:apsien/solvestar:…` the roles trusted. The roles now trust the immutable form (`github_subject_prefix`), which is also safer: a renamed repository keeps its access, and another one later created under the same name doesn't get it.
 
 **How to test, part C** (after the merge into `main` and its push; about $1):
 1. `make check` and `make check-terraform` pass. In the pull request's or `main`'s CI run, the new **terraform** job passed.

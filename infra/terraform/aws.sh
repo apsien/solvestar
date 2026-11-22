@@ -84,6 +84,11 @@ wait_stable() { # <profile>
   echo "Waiting for the services to be running and healthy..."
   # shellcheck disable=SC2086
   aws ecs wait services-stable --cluster "$cluster" --services $services
+  # Stable counts a task still in its health check grace (Keycloak takes up to 90 s to start),
+  # so also wait until the load balancer has every target healthy.
+  for group in $(output "$1" target_groups | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)))'); do
+    aws elbv2 wait target-in-service --target-group-arn "$group"
+  done
 }
 
 status() { # <profile>

@@ -30,7 +30,9 @@ jobs:
       - id: tag
         env:
           COMMIT: ${{ inputs.commit }}
-        run: echo "value=${COMMIT:-${GITHUB_SHA::7}}" >> "$GITHUB_OUTPUT"
+        run: |
+          commit="$(tr -d '[:space:]' <<<"$COMMIT")"  # a pasted commit can bring a space along
+          echo "value=${commit:-${GITHUB_SHA::7}}" >> "$GITHUB_OUTPUT"
 
   production:
     needs: tag

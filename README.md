@@ -132,6 +132,13 @@ The demo costs about $0.15 an hour while it's up. The console's demo users are t
 
 From GitHub (Actions tab, each started by hand): CI on `main` pushes the images to ECR (x86 and ARM, tagged with the commit). **Deploy to staging** deploys a commit to staging and smoke-tests it; **Promote to production** deploys the commit staging runs to production and smoke-tests it; **Destroy** takes either down. They get short-lived AWS credentials from GitHub's OIDC token (no AWS keys in GitHub); they need the repository variable `AWS_ACCOUNT_ID`.
 
+How the environments relate:
+
+- **They're independent.** demo, staging, and production each have their own Terraform state, network, database, and services; none uses another's. Create or destroy them in any order, or only one (production costs the most per hour, so destroy it first when stopping both).
+- **One at a time.** Deploy to staging, Promote to production, and Destroy share one queue: a second run waits until the first finishes. `make aws-*` from your machine isn't in that queue, but Terraform's lock on each environment's state still stops two runs changing the same environment at once.
+- **Promotion needs staging.** Promote to production deploys only the commit staging is running. Production keeps running without staging, but its next update means deploying that commit to staging first (or `make aws-up PROFILE=production` from your machine, which doesn't check).
+- **Nothing stops by itself.** An environment costs money until it's destroyed (demo about $0.15 an hour, staging $0.24, production $0.43). The project's monthly spend limit pauses everything if reached (data kept; raise the limit to resume, then `make aws-up` again).
+
 ## Repository layout
 
 ```

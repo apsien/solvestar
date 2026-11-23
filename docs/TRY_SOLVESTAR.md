@@ -229,10 +229,11 @@ What should happen: one chat message, step by step: the triage call, each step o
 
 ### 10.4 Health and alerts
 
-1. Open the **Service health** and **SLOs** dashboards: requests, errors, and latency per service, and how much of each objective's error budget is left.
+1. Open the **Service health** and **SLOs** dashboards: requests, errors, and latency per service, and how much of each objective's error budget is left. The SLOs dashboard's **Alerts firing** panel lists any alert firing now.
 2. In the menu (**☰**), open **Alerting → Alert rules**.
+3. Then **Alerting → Active notifications**, and choose **Alertmanager** in the list at the top (**Choose Alertmanager**).
 
-What should happen: the rules that watch the objectives and the services (fast-burning error budgets, a model provider failing over, emails waiting too long). When one fires, it's emailed to the team: in this demo, to the [demo's email inbox](https://api.demo.solvestar.appliedaieng.com/mailpit/).
+What should happen: the alert rules are the ones that watch the objectives and the services (fast-burning error budgets, a model provider failing over, emails waiting too long), each with its state: **Normal**, **Pending** (the condition holds, but not yet for long enough), or **Firing**. **Active notifications** lists the alerts that have fired and been sent to the team, which are emailed: in this demo, to the [demo's email inbox](https://api.demo.solvestar.appliedaieng.com/mailpit/). On the demo, the **Alerts firing** panel and **Active notifications** are usually empty: nothing is failing.
 
 ## 11. What's behind it
 

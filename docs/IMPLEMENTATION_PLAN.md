@@ -50,7 +50,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 2. Dashboards and alerts | Done |
 | 4 | 3. Container images and CI/CD | Done |
 | 4 | 4. AWS deployment | Done |
-| 4 | 5. Load and failure testing | Next |
+| 4 | 5. Domain and email | Next |
+| 4 | 6. Load and failure testing | Planned |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
 
 ---
@@ -328,7 +329,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - Fallbacks stay on the Anthropic API until Bedrock arrives (4.4): `resolution` → `claude-sonnet-5`; `triage` and `handoff_summary` → `claude-sonnet-5-5` at low effort; `judge` and `contextualize` have none. When a fallback model cannot read earlier thinking blocks, the API drops them and the request still succeeds; the gateway never edits message history.
 - Payloads stay in the Messages API format (every planned platform serves Claude); `model` and `stream` are reserved for the gateway.
 - Each target gets up to 2 attempts (retryable errors only). A `retry-after` above 10 seconds falls back instead of waiting. Non-retryable errors other than a malformed request (bad key, unknown model) skip straight to the next target; a malformed request returns 400 without trying others.
-- Timeouts apply per attempt. `resolution` waits up to 10 seconds for the first token rather than DESIGN.md's 3-second example, because adaptive thinking can precede the first text; to be tuned under load (4.5).
+- Timeouts apply per attempt. `resolution` waits up to 10 seconds for the first token rather than DESIGN.md's 3-second example, because adaptive thinking can precede the first text; to be tuned under load (4.6).
 - Streams are retried or fall back only before the first content delta; after that a failure ends the stream with `gateway.error` rather than splicing in a second answer. A client that disconnects mid-stream is still metered (outcome `error`).
 - The circuit breaker is per gateway process (5 consecutive failures open it for 30 seconds, then one probe). Sharing state across instances can follow if load tests need it.
 - `metering` is not yet partitioned by month (a later migration can add it once volume warrants); `conversation_id` has no foreign key because the gateway also serves calls outside conversations. Requests to unknown routes are rejected before any model call and are not metered.
@@ -704,7 +705,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Redis down: the limits and locks let requests through** (logged), rather than the conservative in-process limits DESIGN.md §19.1 proposes: one api process runs locally, and in-process limits matter only with several instances (phase 4).
 - **Per-tenant rate limits** (FLOWS.md F1) move to 2.5 with the other per-tenant budgets and limits; part A limits per IP and per conversation.
 - **"Talk to a person" skips triage,** so its ticket has no intent tag; the handoff summary still describes the conversation.
-- **Time to first words** is about 2.8 seconds against the Project Plan's target (p95 under 1.5 seconds), because triage runs before the resolution call. Measuring and fixing it (for example, starting the resolution call while triage runs) belongs to 4.5, load and latency testing.
+- **Time to first words** is about 2.8 seconds against the Project Plan's target (p95 under 1.5 seconds), because triage runs before the resolution call. Measuring and fixing it (for example, starting the resolution call while triage runs) belongs to 4.6, load and failure testing.
 
 **Flagged for later phases:**
 - Human replies appearing in the widget: 2.6 (agent console); built as the widget checking the history every 5 seconds while escalated, not a separate SSE subscription (ADR-012).
@@ -2102,7 +2103,8 @@ Built in two parts, each on its own branch and merged separately:
 | 4.2 Dashboards and alerts | Local Grafana, Prometheus, Loki, Tempo; dashboards and alert rules as code; SLOs; runbooks linked from alerts; business dashboards in `web` | Every alert has a runbook; dashboards load from code |
 | 4.3 Container images and CI/CD | Multi-arch images for all services; build, push, deploy pipeline | Images built and deployed from CI |
 | 4.4 AWS deployment | Terraform modules and profiles (production, staging, demo); Bedrock platform in the gateway (DESIGN.md §21, ADR-013) | Production profile deploys from scratch; demo profile cost within target |
-| 4.5 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
+| 4.5 Domain and email | SolveStar's own addresses under appliedaieng.com (Route 53, ACM, CloudFront); email in and out through SES | Each environment on its fixed HTTPS addresses; an email sent to a demo store is answered |
+| 4.6 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
 
 ### 4.1 Instrumentation: Done
 
@@ -2581,6 +2583,55 @@ Built in two parts, each on its own branch and merged separately:
 - **GitHub Actions' Node.js 20 deprecation warning** (`actions/checkout@v4` and others run on Node.js 24 for now): move to their newer major versions once two weeks old.
 - **A domain** (e.g. subdomains of one domain per project and environment): certificates (ACM, free), Route 53 records per environment, SES for real email in and out.
 - Observability in AWS (`observability_mode`), scheduled shutdown, signed images (stretch).
+
+### 4.5 Domain and email
+
+**Scope:** SolveStar's own HTTPS addresses under the domain `appliedaieng.com` (registered at Namecheap, 2026-11-22) instead of CloudFront's changing ones, and real email in and out through SES (DESIGN.md §21.2: "SES (inbound to S3 + SNS, outbound)"), both left out of 4.4 for want of a domain. In two parts:
+- **Part A, the domain** (`feat/domain`): addresses, certificates, DNS. No service code changes.
+- **Part B, email through SES** (`feat/ses-email`): receiving, sending, each environment's store addresses.
+
+**Acceptance criteria:**
+- Each environment answers on its fixed HTTPS addresses, the same after it's destroyed and created again (part A).
+- An email sent from an ordinary mailbox to a demo store's address is answered, and the reply arrives in that mailbox (part B).
+
+**Checked before planning** (read-only, 2026-11-22): the account can create certificates in `us-east-1` (where CloudFront needs them), so CloudFront stays in front; SES can receive mail in `us-east-2`; SES sending is in its sandbox (only to verified addresses, 200 a day) until AWS grants production access.
+
+**Part A, the domain:**
+- **DNS:** `appliedaieng.com` stays at Namecheap with its email forwarding; only `solvestar.appliedaieng.com` is delegated to a Route 53 zone (the shared root, kept between environments; $0.50 a month). One-time, on your side: four `NS` records for the host `solvestar` in Namecheap's Advanced DNS, from the zone's name servers (in the report).
+- **Addresses** (a `domain` variable per profile; empty keeps CloudFront's addresses):
+
+  | Environment | Web app (storefronts, console) | API | Sign-in |
+  |---|---|---|---|
+  | production | `solvestar.appliedaieng.com` | `api.solvestar.appliedaieng.com` | `auth.solvestar.appliedaieng.com` |
+  | staging | `staging.solvestar.appliedaieng.com` | `api.staging.solvestar.appliedaieng.com` | `auth.staging.solvestar.appliedaieng.com` |
+  | demo | `demo.solvestar.appliedaieng.com` | `api.demo.solvestar.appliedaieng.com` | `auth.demo.solvestar.appliedaieng.com` |
+- **Certificates:** one per environment for its three names, from ACM in `us-east-1` (free), validated through the zone by Terraform and renewed by AWS.
+- **Ingress:** the CloudFront distributions get the names and the certificate; Route 53 alias records point the names at them; the load balancer routes by these host names. Everything that takes its addresses from the ingress (Keycloak's hostname, the console's sign-in, CORS, the widget, the smoke test) follows without changes.
+- **Live check:** `make aws-up PROFILE=demo`, the smoke test, a chat and the console on the new addresses, then destroyed and created again on the same addresses; `make aws-down`. About $0.60 (two creations).
+
+**Results, part A** (2026-11-22 and 23; the demo at about $0.15 an hour while it was up):
+- `make check-terraform` passes (both roots).
+- **The zone:** `solvestar.appliedaieng.com` in Route 53 (the shared root), delegated by four `NS` records in Namecheap; the delegation answered through a public resolver (1.1.1.1).
+- **Live, the demo profile** (`IMAGE_TAG=4a89a4d`): `make aws-up PROFILE=demo` validated the certificate for its three names through the zone (ACM, `us-east-1`, valid until 2027-06-08) and answered on https://demo.solvestar.appliedaieng.com, `api.` and `auth.` (with the inbox at `/mailpit/`); the smoke test passed all four checks and all 8 services were running.
+- **The tour:** the new guide for trying the demo, `docs/TRY_SOLVESTAR.md`, walked through on the demo: questions, order lookups, a cancellation with a code, a refund sent for approval and approved by `sam`, a chat taken over by `olivia`, and the settings as `ada`. The guide was corrected along the way to what the AI actually asks. `docs/AWS_RESOURCES.md` lists every resource the environments create.
+- **Found in the tour, for a console fix** (`fix/console-…`): signing out lands on the home page instead of the console's sign-in; the approvals list shows when a request is due but not when it was made; a second refund request for an order already waiting for approval makes a second approval; a page the role can't use (Settings for a supervisor) is a bare 404.
+- **Recreated on the same addresses:** checked by you when you destroy and create the demo again.
+
+**Part B, email through SES:**
+- **Each environment's store addresses** under its domain, e.g. `support-outdoor@demo.solvestar.appliedaieng.com` and `support-home@…`: a deployment setting (`TENANT_EMAIL_ADDRESSES`, store → address) overrides `tenant.yaml`'s `email.address`, which stays as it is locally.
+- **Receiving:** an MX record for each environment's domain to SES; the account's one active receipt rule set (shared root) gets a rule per environment that stores the raw email in an encrypted S3 bucket (kept 30 days) and starts a small function (AWS Lambda, Python, no extra packages) that signs it with the environment's webhook secret and delivers it to the api's `/webhooks/email/inbound` with SES's SPF and DKIM verdicts: the adapter 3.1 left for AWS.
+- **Sending:** an SES sender next to the SMTP one (`libs/adapters`), using the task's role (no SMTP passwords), chosen by a setting; the domain verified in SES with DKIM records in the zone; replies come from the store's address. The simulated store's own emails (verification codes, notifications) get the same option.
+- **The sandbox:** decision below.
+- **Tests:** the address override (lookup by the deployment's address, duplicates refused); the SES sender with a stubbed client; the function's handler (signing, delivery, a failed delivery retried by Lambda).
+- **New dependency:** `boto3` for the api and the simulated store (already in the lock file from 4.4, pinned there); approval asked before adding it.
+- **Live check:** from your own mailbox to `support-outdoor@demo.solvestar.appliedaieng.com`, about returns: the reply arrives in your mailbox. About $0.40 (the demo for about two hours, model calls).
+
+**Decisions for you:**
+1. **The addresses** in the table above, or other names.
+2. **Sending while SES is in its sandbox:** (a) request SES production access (a form you submit; AWS answers within about a day), so replies reach any address; or (b) stay in the sandbox and verify the mailboxes you test from (a confirmation email each), so replies reach only those; Mailpit then stays for the simulated store's emails. I'd suggest (b) for now and (a) when the demo is shown to others.
+3. **The Lambda function** for receiving (a new kind of AWS resource), or SES → SNS → the api, which needs SNS's subscription handshake and signature checks in the api. I'd suggest the function: the api keeps one signed webhook for all email.
+
+**Cost:** $0.50 a month for the zone; certificates free; SES $0.10 per thousand emails; Lambda and S3 within pennies. Live checks about $1 in all.
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

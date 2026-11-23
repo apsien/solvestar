@@ -1,5 +1,6 @@
-# HTTPS without a domain: a CloudFront distribution per public address (web, api, sign-in),
-# each on its own *.cloudfront.net name, in front of one load balancer. CloudFront passes the
+# A CloudFront distribution per public address (web, api, sign-in) in front of one load
+# balancer: on the environment's own names with their certificate (4.5), or without a domain
+# on CloudFront's *.cloudfront.net names. CloudFront passes the
 # viewer's Host header on, so the load balancer routes by it; it accepts traffic only from
 # CloudFront's addresses. Nothing is cached (the api and the console are dynamic); chat's
 # Server-Sent Events stream through.
@@ -23,6 +24,19 @@ variable "targets" {
     health_path  = string
     health_codes = optional(string, "200")
   }))
+}
+
+# Address (web, api, auth) -> its name, e.g. api.demo.solvestar.appliedaieng.com. Empty: the
+# distributions' own *.cloudfront.net names.
+variable "names" {
+  type    = map(string)
+  default = {}
+}
+
+variable "certificate_arn" {
+  type        = string
+  default     = null
+  description = "The ACM certificate (us-east-1) for the names."
 }
 
 data "aws_ec2_managed_prefix_list" "cloudfront" {
@@ -97,6 +111,11 @@ resource "aws_lb_listener" "http" {
 locals {
   # Public address -> the target its requests go to.
   addresses = { web = "web", api = "api", auth = "keycloak" }
+  # The Host header each address's requests arrive with.
+  host = {
+    for address in keys(local.addresses) : address =>
+    lookup(var.names, address, aws_cloudfront_distribution.this[address].domain_name)
+  }
 }
 
 resource "aws_cloudfront_distribution" "this" {
@@ -105,6 +124,7 @@ resource "aws_cloudfront_distribution" "this" {
   comment         = "${var.name} ${each.key}"
   price_class     = "PriceClass_100"
   is_ipv6_enabled = true
+  aliases         = contains(keys(var.names), each.key) ? [var.names[each.key]] : []
   origin {
     origin_id   = "alb"
     domain_name = aws_lb.this.dns_name
@@ -132,7 +152,10 @@ resource "aws_cloudfront_distribution" "this" {
     }
   }
   viewer_certificate {
-    cloudfront_default_certificate = true
+    cloudfront_default_certificate = var.certificate_arn == null
+    acm_certificate_arn            = var.certificate_arn
+    ssl_support_method             = var.certificate_arn != null ? "sni-only" : null
+    minimum_protocol_version       = var.certificate_arn != null ? "TLSv1.2_2021" : null
   }
 }
 
@@ -146,7 +169,7 @@ resource "aws_lb_listener_rule" "address" {
   }
   condition {
     host_header {
-      values = [aws_cloudfront_distribution.this[each.key].domain_name]
+      values = [local.host[each.key]]
     }
   }
 }
@@ -165,7 +188,7 @@ resource "aws_lb_listener_rule" "no_keycloak_admin" {
   }
   condition {
     host_header {
-      values = [aws_cloudfront_distribution.this["auth"].domain_name]
+      values = [local.host["auth"]]
     }
   }
   condition {
@@ -186,7 +209,7 @@ resource "aws_lb_listener_rule" "mailpit" {
   }
   condition {
     host_header {
-      values = [aws_cloudfront_distribution.this["api"].domain_name]
+      values = [local.host["api"]]
     }
   }
   condition {
@@ -205,5 +228,13 @@ output "target_group_arns" {
 }
 
 output "urls" {
-  value = { for name, d in aws_cloudfront_distribution.this : name => "https://${d.domain_name}" }
+  value = { for address, host in local.host : address => "https://${host}" }
+}
+
+# For the names' alias records: each distribution's own name and CloudFront's zone.
+output "distributions" {
+  value = {
+    for address, d in aws_cloudfront_distribution.this :
+    address => { domain_name = d.domain_name, zone_id = d.hosted_zone_id }
+  }
 }

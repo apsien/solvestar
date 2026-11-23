@@ -27,7 +27,7 @@ routes:
       - { platform: anthropic, model: claude-sonnet-5, effort: medium }
     timeout_s: 30
     # Adaptive thinking can precede the first text, so this is looser than DESIGN.md's
-    # 3 s example; tuned under load in item 4.6.
+    # 3 s example; tuned under load in item 4.7.
     ttft_timeout_s: 10
     max_tokens: 4096
 

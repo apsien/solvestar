@@ -176,6 +176,7 @@ module "web" {
   target_group_arn = module.ingress.target_group_arns.web
   environment = {
     SOLVESTAR_API_URL      = local.urls.api
+    SOLVESTAR_INBOX_URL    = "${local.urls.api}/mailpit/" # the tour's links (/try)
     CONSOLE_OIDC_ISSUER    = "${local.urls.auth}/realms/solvestar"
     CONSOLE_OIDC_CLIENT_ID = "solvestar-console"
   }

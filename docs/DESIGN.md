@@ -216,6 +216,8 @@ sequenceDiagram
 5. The workflow resumes: executes the action (idempotent), notifies the customer on their channel, writes the audit record.
 6. If no decision within the SLA, the workflow escalates (reminder, then reassignment) and informs the customer.
 
+While a request waits, the same action on the same order isn't sent for approval again, from any conversation: the agent tells the customer it's already being reviewed (the action executor, before the policy).
+
 ### 4.3 Email
 
 1. SES receives mail → stores raw MIME in S3 → SNS notifies `api`.

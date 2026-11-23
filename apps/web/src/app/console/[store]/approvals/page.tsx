@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 
 import { ApprovalDecision } from "@/components/console/approval-decision";
 import { AutoRefresh } from "@/components/console/auto-refresh";
-import { StoreNav } from "@/components/console/store-nav";
+import { RoleNeeded, StoreNav } from "@/components/console/store-nav";
 import { type Me, type PendingApproval, consoleApi, formatTime } from "@/lib/console/api";
 
 // Changes the store's policy sends for a supervisor's decision (FLOWS.md F5). A decision
@@ -17,8 +17,11 @@ export default async function Approvals({ params }: { params: Promise<{ store: s
         `/stores/${encodeURIComponent(store.id)}/approvals`,
       )
     : "forbidden";
-  if (!store || me === "forbidden" || result === "forbidden") {
+  if (!store || me === "forbidden") {
     notFound();
+  }
+  if (result === "forbidden") {
+    return <RoleNeeded store={store} current="/approvals" role={me.role} />;
   }
 
   return (
@@ -35,7 +38,7 @@ export default async function Approvals({ params }: { params: Promise<{ store: s
               <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
                 <p className="font-medium first-letter:uppercase">{a.change}</p>
                 <p className="text-sm text-muted-foreground">
-                  Due {formatTime(a.due_at)} ·{" "}
+                  Requested {formatTime(a.requested_at)} · Due {formatTime(a.due_at)} ·{" "}
                   <Link
                     className="underline"
                     href={`/console/${store.id}/conversations/${a.conversation_id}`}

@@ -1,6 +1,6 @@
 import Link from "next/link";
 
-import type { Role } from "@/lib/console/api";
+import type { Role, Store } from "@/lib/console/api";
 import { cn } from "@/lib/utils";
 
 type View = "" | "/escalations" | "/approvals" | "/dashboard" | "/settings";
@@ -33,4 +33,32 @@ export function StoreNav({ store, current, role }: { store: string; current: Vie
       ))}
     </nav>
   );
+}
+
+// A view of a store the user is in but their role doesn't include: said plainly, with the
+// views they have. A store they aren't in stays a 404.
+export function RoleNeeded({
+  store,
+  current,
+  role,
+}: {
+  store: Store;
+  current: View;
+  role: Role;
+}) {
+  const view = VIEWS.find((v) => v.path === current)!;
+  const roles = view.roles.map((r) => `${r}s`).join(" and ");
+  return (
+    <>
+      <h1 className="mb-4 text-2xl font-semibold">{store.name}</h1>
+      <StoreNav store={store.id} current={current} role={role} />
+      <p role="alert" data-slot="role-needed" className="text-muted-foreground">
+        {view.label} is only for {roles}. You&apos;re signed in as {article(role)} {role}.
+      </p>
+    </>
+  );
+}
+
+function article(word: string) {
+  return /^[aeiou]/.test(word) ? "an" : "a";
 }

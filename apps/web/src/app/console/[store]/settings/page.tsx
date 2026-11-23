@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 
-import { StoreNav } from "@/components/console/store-nav";
+import { RoleNeeded, StoreNav } from "@/components/console/store-nav";
 import { PolicyEditor, ThemeForm } from "@/components/console/store-settings";
 import { type Me, type PolicySource, type Theme, consoleApi, formatTime } from "@/lib/console/api";
 
@@ -11,8 +11,11 @@ export default async function Settings({ params }: { params: Promise<{ store: st
   const path = store ? `/stores/${encodeURIComponent(store.id)}` : "";
   const theme = store ? await consoleApi<Theme>(`${path}/theme`) : "forbidden";
   const policy = store ? await consoleApi<PolicySource>(`${path}/policy`) : "forbidden";
-  if (!store || me === "forbidden" || theme === "forbidden" || policy === "forbidden") {
+  if (!store || me === "forbidden") {
     notFound();
+  }
+  if (theme === "forbidden" || policy === "forbidden") {
+    return <RoleNeeded store={store} current="/settings" role={me.role} />;
   }
 
   return (

@@ -77,16 +77,15 @@ test("a user without a console role is told so", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("no console role");
 });
 
-test("signing out ends the session", async ({ page }) => {
+test("signing out ends the session and asks to sign in again", async ({ page }) => {
   await signIn(page, "ada");
   await expect(page.getByRole("link", { name: /Eastwind Home/ })).toBeVisible();
 
   await page.getByRole("button", { name: "Sign out" }).click();
 
-  await expect(page).toHaveURL("/");
-  expect((await page.context().cookies()).map((c) => c.name)).not.toContain("solvestar_console");
-  await page.goto("/console");
+  // Back to the console, which sends the signed-out user on to sign in: ready for the next.
   await expect(page.locator("#username")).toBeVisible();
+  expect((await page.context().cookies()).map((c) => c.name)).not.toContain("solvestar_console");
 });
 
 test("an altered session cookie means signing in again", async ({ page, context }) => {
@@ -138,8 +137,25 @@ test("an agent sees no approvals, dashboard, or settings", async ({ page }) => {
   await expect(page.getByRole("link", { name: "Approvals" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Dashboard" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Settings" })).toHaveCount(0);
-  expect((await page.goto("/console/eastwind-outdoor/approvals"))?.status()).toBe(404);
-  expect((await page.goto("/console/eastwind-outdoor/dashboard"))?.status()).toBe(404);
+  // Opened by their address: said plainly, with the views the agent has.
+  await page.goto("/console/eastwind-outdoor/approvals");
+  await expect(page.locator('[data-slot="role-needed"]')).toHaveText(
+    "Approvals is only for supervisors and admins. You're signed in as an agent.",
+  );
+  await expect(page.getByRole("link", { name: "Escalations" })).toBeVisible();
+  await page.goto("/console/eastwind-outdoor/dashboard");
+  await expect(page.locator('[data-slot="role-needed"]')).toHaveText(
+    "Dashboard is only for supervisors and admins. You're signed in as an agent.",
+  );
+});
+
+test("a supervisor is told the settings are for admins", async ({ page }) => {
+  await signIn(page, "sam", "/console/eastwind-outdoor/settings");
+
+  await expect(page.locator('[data-slot="role-needed"]')).toHaveText(
+    "Settings is only for admins. You're signed in as a supervisor.",
+  );
+  await expect(page.getByRole("link", { name: "Approvals" })).toBeVisible();
 });
 
 test("a supervisor sees the store's dashboard and changes its period", async ({ page }) => {
@@ -174,6 +190,7 @@ test("a supervisor decides an approval, with a note to reject", async ({ page, r
   const approval = page.locator('[data-slot="approval"]');
   await expect(approval).toContainText("refund $120.00 on order EO-200002"); // capitalised in CSS
   await expect(approval).toContainText("refund-approval-amount: Refunds over $100");
+  await expect(approval).toContainText(/Requested Nov 20, 2026, .+ · Due Nov 21, 2026, /);
   await expect(page.getByRole("link", { name: "Settings" })).toHaveCount(0);
   await page.waitForLoadState("networkidle"); // the page's scripts have taken over its forms
 

@@ -495,6 +495,24 @@ class AgentStore:
         async with self._sessions() as session:
             return await session.scalar(query)
 
+    async def pending_approval_for_order(
+        self, tenant_id: str, order_id: str, tool: str
+    ) -> Approval | None:
+        """A pending approval for the same action on this order, from any conversation."""
+        query = (
+            select(Approval)
+            .join(Action, Action.id == Approval.action_id)
+            .where(
+                Approval.tenant_id == tenant_id,
+                Approval.status == "pending",
+                Action.order_id == order_id,
+                Action.tool == tool,
+            )
+            .limit(1)
+        )
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
     async def approval(self, approval_id: uuid.UUID) -> tuple[Approval, Action, Conversation]:
         async with self._sessions() as session:
             approval = await session.get(Approval, approval_id)

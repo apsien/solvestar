@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import { BarChart } from "@/components/console/bar-chart";
-import { StoreNav } from "@/components/console/store-nav";
+import { RoleNeeded, StoreNav } from "@/components/console/store-nav";
 import { type Dashboard, type EscalationReason, type Me, consoleApi } from "@/lib/console/api";
 import { cn } from "@/lib/utils";
 
@@ -35,8 +35,11 @@ export default async function DashboardPage({
   const result = store
     ? await consoleApi<Dashboard>(`/stores/${encodeURIComponent(store.id)}/dashboard?days=${days}`)
     : "forbidden";
-  if (!store || me === "forbidden" || result === "forbidden") {
+  if (!store || me === "forbidden") {
     notFound();
+  }
+  if (result === "forbidden") {
+    return <RoleNeeded store={store} current="/dashboard" role={me.role} />;
   }
 
   const { totals, daily } = result;

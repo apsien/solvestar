@@ -26,7 +26,7 @@ from agent_fakes import (
 )
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy import text as sql
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
@@ -95,6 +95,16 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
     engine = create_async_engine(database_url)
     yield engine
     await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def no_approvals_waiting(database_url: str) -> None:
+    # The tests share order ids: an approval another test left pending would hold up the same
+    # action on the same order here.
+    engine = create_engine(database_url)
+    with engine.begin() as conn:
+        conn.execute(update(Approval).where(Approval.status == "pending").values(status="expired"))
+    engine.dispose()
 
 
 @pytest.fixture(autouse=True)
@@ -736,6 +746,29 @@ async def test_an_action_needing_approval_waits_for_a_decision(engine: AsyncEngi
     assert approval.workflow_id == f"approval-{approval.id}"
     ((started, sla),) = approvals.started
     assert (started.id, sla) == (approval.id, timedelta(hours=24))
+
+
+async def test_a_request_already_waiting_for_approval_isnt_sent_again(engine: AsyncEngine) -> None:
+    # The same refund asked for in a second conversation while the first still waits.
+    shop = _shop(delivered(), processing())
+    approvals = FakeApprovals()
+    agent, gateway, _, _ = await _waiting_for_approval(engine, shop, approvals)
+    ref = _ref()
+    await _sign_in(agent, gateway, shop, ref)
+    gateway.replies += [_check(shop), calls(_refund("120")), answer("It's already being reviewed.")]
+
+    done = await _turn(agent, ref, "123456. Refund $120 please")
+
+    assert _results(gateway)[-1]["content"].startswith(
+        "Not done: a request to refund 120.00 on order EO-200002 is already waiting for approval"
+    )
+    assert await _rows(engine, Approval, done.conversation_id) == []
+    assert len(approvals.started) == 1
+    assert await _status(engine, done.conversation_id) == "active"
+    # A different action on the same order isn't held up by it.
+    gateway.replies += [calls(_cancel("EO-200002", tool_id="toolu_b")), answer("Can't cancel.")]
+    await _turn(agent, ref, "Then cancel it")
+    assert "already waiting" not in _results(gateway)[-1]["content"]
 
 
 async def test_without_temporal_an_approval_goes_to_the_team(engine: AsyncEngine) -> None:

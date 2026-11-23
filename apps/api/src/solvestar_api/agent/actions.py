@@ -17,7 +17,8 @@ The model proposes; code decides. For each action tool call:
    while it doesn't answer.
 6. Audit: the outcome is recorded in `actions`, and every attempt in `audit_events`.
 
-While an approval is pending, the conversation's other changes are refused. Once a person
+While an approval is pending, the conversation's other changes are refused, and so is the
+same action on the same order from another conversation. Once a person
 approves, the workflow calls `execute_approved`, which makes the change with the action's
 original key, so it happens once however often it's retried.
 """
@@ -68,6 +69,11 @@ WITH_THE_TEAM = (
 WAITING_FOR_APPROVAL = (
     "Not done: another request in this conversation is waiting for approval from the "
     "store's team. Make no other changes until the customer hears back."
+)
+ALREADY_WAITING = (
+    "Not done: a request to {what} is already waiting for approval from the store's team "
+    "(asked for in an earlier conversation). It doesn't need asking again: the customer will "
+    "hear back by email once the team decides. Tell the customer this."
 )
 UNKNOWN_OUTCOME = (
     "The store didn't answer, so it isn't known whether this was done. Don't tell the "
@@ -180,6 +186,9 @@ class ActionExecutor:
         own = order is not None and account is not None and order.customer_id == account
         if order is None or not (verified or own):
             return ActionOutcome(NOT_VERIFIED, True, NOT_VERIFIED)
+        if await self._store.pending_approval_for_order(tenant.id, order.id, tool):
+            what = DESCRIPTIONS[tool].format(**request.args)
+            return ActionOutcome(ALREADY_WAITING.format(what=what), False, "already waiting")
         now = datetime.now(UTC)
         try:
             facts = compute_facts(

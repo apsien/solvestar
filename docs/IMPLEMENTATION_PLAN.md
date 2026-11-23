@@ -50,9 +50,9 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 2. Dashboards and alerts | Done |
 | 4 | 3. Container images and CI/CD | Done |
 | 4 | 4. AWS deployment | Done |
-| 4 | 5. Domain and email | Part A done; part B after 4.6 |
-| 4 | 6. Observability on AWS | Next |
-| 4 | 7. Load and failure testing | Planned |
+| 4 | 5. Domain and email | Part A done; part B (SES email) last, after Phase 5 |
+| 4 | 6. Observability on AWS | Done |
+| 4 | 7. Load and failure testing | Next |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
 
 ---
@@ -2590,7 +2590,7 @@ Built in two parts, each on its own branch and merged separately:
 
 **Scope:** SolveStar's own HTTPS addresses under the domain `appliedaieng.com` (registered at Namecheap, 2026-11-22) instead of CloudFront's changing ones, and real email in and out through SES (DESIGN.md §21.2: "SES (inbound to S3 + SNS, outbound)"), both left out of 4.4 for want of a domain. In two parts:
 - **Part A, the domain** (`feat/domain`): addresses, certificates, DNS. No service code changes.
-- **Part B, email through SES** (`feat/ses-email`): receiving, sending, each environment's store addresses.
+- **Part B, email through SES** (`feat/ses-email`): receiving, sending, each environment's store addresses. Moved to the very end, after Phase 5 (decided 2026-11-23): email already works without it (Mailpit, and test emails sent in), and nothing else needs it.
 
 **Acceptance criteria:**
 - Each environment answers on its fixed HTTPS addresses, the same after it's destroyed and created again (part A).

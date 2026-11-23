@@ -1,21 +1,22 @@
 # The services on ECS: SolveStar's five images from ECR, and Temporal, Keycloak, and Mailpit
-# from their public images. Settings come from the environment and secrets, as locally (.env).
+# from their public images (observability: observability.tf). Settings come from the environment and secrets, as locally (.env).
 
 data "aws_ecr_repository" "image" {
-  for_each = toset(["api", "gateway", "worker", "eastwind", "web"])
+  for_each = toset(["api", "gateway", "worker", "eastwind", "web", "observability"])
   name     = "solvestar-${each.key}"
 }
 
 locals {
   image = { for name, repo in data.aws_ecr_repository.image : name => "${repo.repository_url}:${var.image_tag}" }
-  host  = { for name in ["gateway", "eastwind", "temporal", "mailpit"] : name => "${name}.${local.namespace}" }
+  host  = { for name in ["gateway", "eastwind", "temporal", "mailpit", "observability"] : name => "${name}.${local.namespace}" }
   urls  = module.ingress.urls
 
-  # What every SolveStar service shares: Redis, logs as JSON lines for CloudWatch. Telemetry
-  # (traces, metrics) is off: there is no collector in AWS yet (observability_mode, later).
+  # What every SolveStar service shares: Redis, logs as JSON lines for CloudWatch, and traces,
+  # metrics, and logs to the observability task's collector (4.6), as locally.
   common_env = {
-    REDIS_URL            = "rediss://${aws_elasticache_replication_group.this.primary_endpoint_address}:6379/0"
-    SOLVESTAR_LOG_FORMAT = "json"
+    REDIS_URL                   = "rediss://${aws_elasticache_replication_group.this.primary_endpoint_address}:6379/0"
+    SOLVESTAR_LOG_FORMAT        = "json"
+    OTEL_EXPORTER_OTLP_ENDPOINT = "http://${local.host.observability}:4318"
   }
 
   # The api and the worker read the same settings (solvestar_api.settings).
@@ -177,6 +178,7 @@ module "web" {
   environment = {
     SOLVESTAR_API_URL      = local.urls.api
     SOLVESTAR_INBOX_URL    = "${local.urls.api}/mailpit/" # the tour's links (/try)
+    SOLVESTAR_GRAFANA_URL  = "${local.urls.api}/grafana/"
     CONSOLE_OIDC_ISSUER    = "${local.urls.auth}/realms/solvestar"
     CONSOLE_OIDC_CLIENT_ID = "solvestar-console"
   }

@@ -127,7 +127,9 @@ case "${1:-}" in
     done
     docker buildx build --platform linux/arm64 -f infra/docker/web.Dockerfile \
       --build-arg VERSION="$tag" -t "$registry/solvestar-web:$tag" --push -q .
-    echo "Pushed the five images, tagged $tag"
+    docker buildx build --platform linux/arm64 -f infra/docker/observability.Dockerfile \
+      --build-arg VERSION="$tag" -t "$registry/solvestar-observability:$tag" --push -q .
+    echo "Pushed the six images, tagged $tag"
     ;;
   up)
     profile="${2:?profile: demo, staging, or production}"

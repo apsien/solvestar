@@ -38,6 +38,8 @@ images:
 	done
 	docker build -f infra/docker/web.Dockerfile --build-arg VERSION=$(VERSION) \
 		-t solvestar-web:local -t solvestar-web:$(VERSION) .
+	docker build -f infra/docker/observability.Dockerfile --build-arg VERSION=$(VERSION) \
+		-t solvestar-observability:local -t solvestar-observability:$(VERSION) .
 
 images-multiarch:
 	for target in $(PYTHON_IMAGES); do \
@@ -48,11 +50,14 @@ images-multiarch:
 	docker buildx build --platform linux/amd64,linux/arm64 --output type=cacheonly \
 		-f infra/docker/web.Dockerfile \
 		--build-arg VERSION=$(VERSION) .
+	docker buildx build --platform linux/amd64,linux/arm64 --output type=cacheonly \
+		-f infra/docker/observability.Dockerfile \
+		--build-arg VERSION=$(VERSION) .
 
 # Each image runs as a non-root user, has its health check and version, holds no .env or
 # secrets, and starts its code (needs `make images`).
 check-images:
-	uv run python infra/docker/check_images.py $(PYTHON_IMAGES) web
+	uv run python infra/docker/check_images.py $(PYTHON_IMAGES) web observability
 
 # AWS (DESIGN.md §21.2, item 4.4), with the AWS CLI profile `aws login` signed in
 # (AWS_PROFILE, default solvestar). Once per account: aws-bootstrap (Terraform's state bucket),

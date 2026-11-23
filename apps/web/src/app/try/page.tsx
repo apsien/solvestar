@@ -1,6 +1,6 @@
 // "Try SolveStar": the guided tour of the demo (docs/TRY_SOLVESTAR.md), shown on the site.
 // The guide is written with the demo's addresses; they're replaced with this environment's
-// own (the site's address, the api's, and the inbox's), so staging and production link to
+// own (the site's address, the api's, the inbox's, and Grafana's), so staging and production link to
 // themselves. Read at request time: the image carries the file next to the app.
 
 import { readFile } from "node:fs/promises";
@@ -19,6 +19,7 @@ export const metadata = { title: "Try SolveStar" };
 const GUIDE = path.join(process.cwd(), "..", "..", "docs", "TRY_SOLVESTAR.md");
 const DEMO_WEB = "https://demo.solvestar.appliedaieng.com";
 const DEMO_INBOX = "https://api.demo.solvestar.appliedaieng.com/mailpit/";
+const DEMO_GRAFANA = "https://api.demo.solvestar.appliedaieng.com/grafana/";
 const DEMO_API = "https://api.demo.solvestar.appliedaieng.com";
 
 const COMPONENTS: Components = {
@@ -54,8 +55,10 @@ export default async function TrySolveStar() {
   const web = originOf(await headers(), "http://localhost:3000");
   const api = apiUrl();
   const inbox = process.env.SOLVESTAR_INBOX_URL ?? "http://localhost:8025/";
+  const grafana = process.env.SOLVESTAR_GRAFANA_URL ?? "http://localhost:3001/";
   const guide = (await readFile(GUIDE, "utf8"))
     .replaceAll(DEMO_INBOX, inbox)
+    .replaceAll(DEMO_GRAFANA, grafana)
     .replaceAll(DEMO_API, api)
     .replaceAll(DEMO_WEB, web);
 

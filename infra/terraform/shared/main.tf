@@ -35,7 +35,7 @@ provider "aws" {
 }
 
 locals {
-  images = ["api", "gateway", "worker", "eastwind", "web"]
+  images = ["api", "gateway", "worker", "eastwind", "web", "observability"]
 }
 
 resource "aws_ecr_repository" "image" {

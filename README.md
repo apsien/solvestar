@@ -137,7 +137,7 @@ make aws-down PROFILE=demo    # destroy it, then check nothing billable is left
 
 `make aws-up` deploys the images tagged with your checkout's commit. For a commit on `main` that's been pushed, CI has already put them in ECR (check its run has finished). Only for uncommitted changes run `make aws-push` first: it builds the five images for ARM on this machine and pushes them, tagged with the commit plus a hash of the changes (for a commit CI has pushed, it fails: ECR's tags can't be overwritten). `IMAGE_TAG=<commit> make aws-up PROFILE=…` deploys another commit's images. The same commands work with `PROFILE=staging` and `PROFILE=production`; production needs AWS's paid plan (the free plan refuses its database), and from GitHub it goes through Promote to production instead (below).
 
-The demo costs about $0.15 an hour while it's up. The console's demo users are the local ones, with a password generated for each environment.
+The demo costs about $0.16 an hour while it's up. The console's demo users are the local ones, with a password generated for each environment. Grafana, with the dashboards, traces, logs, and alerts of that environment, is at `<api address>/grafana/` (for example https://api.demo.solvestar.appliedaieng.com/grafana/): supervisors and admins sign in with their console account.
 
 For people trying the demo, its home page links to a guided tour at `/try` (for example https://demo.solvestar.appliedaieng.com/try): [docs/TRY_SOLVESTAR.md](docs/TRY_SOLVESTAR.md), shown with that environment's own addresses. Share the two passwords with them (the console's, and Mailpit's for the inbox); they're not in the guide.
 
@@ -148,7 +148,7 @@ How the environments relate:
 - **They're independent.** demo, staging, and production each have their own Terraform state, network, database, and services; none uses another's. Create or destroy them in any order, or only one (production costs the most per hour, so destroy it first when stopping both).
 - **One at a time.** Deploy to staging, Promote to production, and Destroy share one queue: a second run waits until the first finishes. `make aws-*` from your machine isn't in that queue, but Terraform's lock on each environment's state still stops two runs changing the same environment at once.
 - **Promotion needs staging.** Promote to production deploys only the commit staging is running. Production keeps running without staging, but its next update means deploying that commit to staging first (or `make aws-up PROFILE=production` from your machine, which doesn't check).
-- **Nothing stops by itself.** An environment costs money until it's destroyed (demo about $0.15 an hour, staging $0.24, production $0.43). The project's monthly spend limit pauses everything if reached (data kept; raise the limit to resume, then `make aws-up` again).
+- **Nothing stops by itself.** An environment costs money until it's destroyed (demo about $0.16 an hour, staging $0.28, production $0.47). The project's monthly spend limit pauses everything if reached (data kept; raise the limit to resume, then `make aws-up` again).
 
 ## Repository layout
 

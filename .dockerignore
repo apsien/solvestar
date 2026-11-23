@@ -23,4 +23,7 @@ apps/web/playwright-report
 docs
 !docs/TRY_SOLVESTAR.md
 infra/compose
+# The observability image's alert rules and dashboards (infra/docker/observability.Dockerfile).
+!infra/compose/prometheus/rules
+!infra/compose/grafana/dashboards
 infra/terraform

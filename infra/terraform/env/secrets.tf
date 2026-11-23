@@ -45,6 +45,18 @@ resource "random_password" "mailpit" {
   special = false
 }
 
+# Grafana (4.6): its own admin, never used to sign in (sign-in is through Keycloak), and its
+# Keycloak client's secret.
+resource "random_password" "grafana_admin" {
+  length  = 32
+  special = false
+}
+
+resource "random_password" "grafana_client" {
+  length  = 32
+  special = false
+}
+
 # The PII key is a Fernet key: 32 random bytes, URL-safe base64.
 resource "random_bytes" "pii_key" {
   length = 32
@@ -58,13 +70,39 @@ locals {
   # The local realm (users, groups, client), with this environment's addresses and passwords.
   local_realm = jsondecode(file("${path.module}/../../compose/keycloak/solvestar-realm.json"))
   realm = merge(local.local_realm, {
-    clients = [
+    clients = concat([
       for c in local.local_realm.clients : c.clientId != "solvestar-console" ? c : merge(c, {
         secret       = random_password.console_client.result
         redirectUris = ["${module.ingress.urls.web}/auth/callback"]
         attributes   = merge(c.attributes, { "post.logout.redirect.uris" = "${module.ingress.urls.web}/*" })
       })
-    ]
+      ], [{
+        # Grafana (4.6), at <api address>/grafana: the staff's groups in its ID token, for
+        # their Grafana role (observability.tf).
+        clientId                  = "grafana"
+        name                      = "Grafana"
+        enabled                   = true
+        protocol                  = "openid-connect"
+        publicClient              = false
+        clientAuthenticatorType   = "client-secret"
+        secret                    = random_password.grafana_client.result
+        standardFlowEnabled       = true
+        directAccessGrantsEnabled = false
+        redirectUris              = ["${module.ingress.urls.api}/grafana/login/generic_oauth"]
+        attributes                = { "post.logout.redirect.uris" = "${module.ingress.urls.api}/grafana/*" }
+        protocolMappers = [{
+          name           = "groups"
+          protocol       = "openid-connect"
+          protocolMapper = "oidc-group-membership-mapper"
+          config = {
+            "claim.name"           = "groups"
+            "full.path"            = "true"
+            "access.token.claim"   = "false"
+            "id.token.claim"       = "true"
+            "userinfo.token.claim" = "true"
+          }
+        }]
+    }])
     users = [
       for u in local.local_realm.users : merge(u, {
         credentials = [{ type = "password", value = random_password.demo_users.result, temporary = false }]
@@ -91,6 +129,10 @@ locals {
     }
     demo-users = { password = random_password.demo_users.result }
     mailpit    = { ui_auth = "mailpit:${random_password.mailpit.result}" }
+    grafana = {
+      admin_password = random_password.grafana_admin.result
+      client_secret  = random_password.grafana_client.result
+    }
   }
 }
 

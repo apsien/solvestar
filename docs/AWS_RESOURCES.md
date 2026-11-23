@@ -41,17 +41,17 @@ Every resource is tagged `Project=solvestar`; an environment's are also tagged `
 | Resource | Name | What it's for | Cost |
 |---|---|---|---|
 | S3 bucket | `solvestar-tfstate-<account ID>` | Terraform's state: what exists for `shared` and for each environment. Versioned, encrypted, never public. Made by `make aws-bootstrap` | Pennies |
-| ECR repositories (5) | `solvestar-api`, `solvestar-gateway`, `solvestar-worker`, `solvestar-eastwind`, `solvestar-web` | The container images of SolveStar's five services, tagged with their git commit (a tag can't be overwritten, so a commit's tag always means its code), scanned for vulnerabilities on push. CI pushes them from `main`, for x86 and ARM | ~$0.20/month |
-| ECR lifecycle policies (5) | one per repository | Keep the last 10 images, delete older ones | Free |
+| ECR repositories (6) | `solvestar-api`, `solvestar-gateway`, `solvestar-worker`, `solvestar-eastwind`, `solvestar-web`, `solvestar-observability` | The container images of SolveStar's five services and the observability task's configuration, tagged with their git commit (a tag can't be overwritten, so a commit's tag always means its code), scanned for vulnerabilities on push. CI pushes them from `main`, for x86 and ARM | ~$0.20/month |
+| ECR lifecycle policies (6) | one per repository | Keep the last 10 images, delete older ones | Free |
 | Secrets Manager secret | `solvestar/shared/api-keys` | The Anthropic and Voyage API keys, copied from `.env` by `make aws-api-keys`; every environment's gateway reads them. Never in Terraform's state or GitHub | $0.40/month |
 | IAM OIDC provider | `token.actions.githubusercontent.com` | Lets GitHub Actions swap its own short-lived token for AWS credentials: no AWS keys stored in GitHub | Free |
-| IAM role + policy | `solvestar-github-push` (policy `push-images`) | Used by CI on `main` only: may push images to the five repositories, nothing else | Free |
+| IAM role + policy | `solvestar-github-push` (policy `push-images`) | Used by CI on `main` only: may push images to the six repositories, nothing else | Free |
 | IAM role + 2 policies | `solvestar-github-deploy` (AWS's `PowerUserAccess`, and `environment-roles`) | Used by the Deploy, Promote, and Destroy workflows, in the GitHub environments `staging` and `production` only: may build environments, and create IAM roles only named `solvestar-<env>-*` (never widen itself) | Free |
 | Route 53 hosted zone | `solvestar.appliedaieng.com` | The DNS for all SolveStar addresses. The domain `appliedaieng.com` stays at Namecheap; four NS records there for the host `solvestar` hand this subdomain to AWS | $0.50/month |
 
 ## Resources in each environment
 
-The same set in each environment, from the same code. Names use `<env>` for `demo`, `staging`, or `production`, and `<zone>` for one of the two availability zones (separate data centres in the region) the environment spreads across: `us-east-2a` and `us-east-2b` (the region's first two). For example, the demo's subnets are `solvestar-demo-public-us-east-2a`, `solvestar-demo-public-us-east-2b`, `solvestar-demo-private-us-east-2a`, and `solvestar-demo-private-us-east-2b`. An environment with its domain is **138** Terraform resources (production: **142**, with its NAT gateways). About 120 of them are things in AWS; the rest are Terraform's own (generated passwords, links to managed policies, a validation step).
+The same set in each environment, from the same code. Names use `<env>` for `demo`, `staging`, or `production`, and `<zone>` for one of the two availability zones (separate data centres in the region) the environment spreads across: `us-east-2a` and `us-east-2b` (the region's first two). For example, the demo's subnets are `solvestar-demo-public-us-east-2a`, `solvestar-demo-public-us-east-2b`, `solvestar-demo-private-us-east-2a`, and `solvestar-demo-private-us-east-2b`. An environment with its domain is **152** Terraform resources (production: **156**, with its NAT gateways). About 130 of them are things in AWS; the rest are Terraform's own (generated passwords, links to managed policies, a validation step).
 
 | Group | Resource | Count | Name | What it's for |
 |---|---|---|---|---|
@@ -64,22 +64,22 @@ The same set in each environment, from the same code. Names use `<env>` for `dem
 | **Database** | RDS PostgreSQL 17 + subnet group | 1 + 1 | `solvestar-<env>` | SolveStar's data, the simulated store's, and Temporal's; encrypted, TLS required, automatic backups |
 | **Redis** | ElastiCache + subnet group | 1 + 1 | `solvestar-<env>` | Caches, rate limits, chat turn locks; encrypted |
 | **Containers** (ECS on Fargate) | Cluster + its capacity providers | 1 + 1 | `solvestar-<env>` | Where the services run, without servers to manage (Fargate; Fargate Spot in demo) |
-| | Services | 8 | `api`, `worker`, `gateway`, `eastwind`, `web`, `temporal`, `keycloak`, `mailpit` | Each keeps its containers running and replaces failed ones; deploys roll out gradually and roll back on failure |
-| | Task definitions | 8 | `solvestar-<env>-<service>` | Each service's image, CPU and memory, settings, and which secrets it gets |
-| | Private DNS namespace + names | 1 + 8 | `<env>.solvestar.internal`; `gateway.<env>.solvestar.internal`, … | How the services find each other inside the network (Cloud Map) |
-| | Log groups | 8 | `/solvestar/<env>/<service>` | Each service's logs, in CloudWatch |
-| **Permissions** (IAM) | Roles | 16 | `solvestar-<env>-<service>-execution`, `solvestar-<env>-<service>-task` | Execution role: lets ECS pull the image and read that service's secrets. Task role: what the service's own code may do in AWS (only the gateway's has anything: calling Claude on Bedrock) |
-| | Role policies + managed-policy links | 9 + 8 | `read-secrets`, `task`; AWS's `AmazonECSTaskExecutionRolePolicy` | The permissions themselves |
-| **Secrets** | Secrets Manager secrets + their values | 8 + 8 | `solvestar/<env>/db`, `gateway-key`, `pii-key`, `email-webhook`, `console`, `keycloak`, `demo-users`, `mailpit` | Generated for each environment: database password and URLs, service keys, the PII encryption key, the console's secrets, Keycloak's realm and admin password, the demo users' and Mailpit's passwords. Deleted at once with the environment |
-| | Generated values | 9 | (Terraform only) | The random passwords and keys above; exist only in Terraform's state |
+| | Services | 9 | `api`, `worker`, `gateway`, `eastwind`, `web`, `temporal`, `keycloak`, `mailpit`, `observability` | Each keeps its containers running and replaces failed ones; deploys roll out gradually and roll back on failure |
+| | Task definitions | 9 | `solvestar-<env>-<service>` | Each service's image, CPU and memory, settings, and which secrets it gets |
+| | Private DNS namespace + names | 1 + 9 | `<env>.solvestar.internal`; `gateway.<env>.solvestar.internal`, … | How the services find each other inside the network (Cloud Map) |
+| | Log groups | 9 | `/solvestar/<env>/<service>` | Each service's logs, in CloudWatch |
+| **Permissions** (IAM) | Roles | 18 | `solvestar-<env>-<service>-execution`, `solvestar-<env>-<service>-task` | Execution role: lets ECS pull the image and read that service's secrets. Task role: what the service's own code may do in AWS (only the gateway's has anything: calling Claude on Bedrock) |
+| | Role policies + managed-policy links | 10 + 9 | `read-secrets`, `task`; AWS's `AmazonECSTaskExecutionRolePolicy` | The permissions themselves |
+| **Secrets** | Secrets Manager secrets + their values | 9 + 9 | `solvestar/<env>/db`, `gateway-key`, `pii-key`, `email-webhook`, `console`, `keycloak`, `demo-users`, `mailpit`, `grafana` | Generated for each environment: database password and URLs, service keys, the PII encryption key, the console's secrets, Keycloak's realm and admin password, the demo users' and Mailpit's passwords, Grafana's admin password and Keycloak client secret. Deleted at once with the environment |
+| | Generated values | 11 | (Terraform only) | The random passwords and keys above; exist only in Terraform's state |
 | **Load balancer** | Application Load Balancer + listener | 1 + 1 | `solvestar-<env>`, port 80 | Receives CloudFront's requests and sends each to its service by host name |
-| | Target groups | 4 | `solvestar-<env>-web`, `-api`, `-keycloak`, `-mailpit` | The services' containers behind each address, with health checks |
-| | Routing rules | 5 | | Web, api, and sign-in addresses to their services; Keycloak's admin pages blocked; Mailpit's inbox at `<api address>/mailpit` |
+| | Target groups | 5 | `solvestar-<env>-web`, `-api`, `-keycloak`, `-mailpit`, `-grafana` | The services' containers behind each address, with health checks |
+| | Routing rules | 6 | | Web, api, and sign-in addresses to their services; Keycloak's admin pages blocked; Mailpit's inbox at `<api address>/mailpit`; Grafana at `<api address>/grafana` |
 | **Public addresses** | CloudFront distributions | 3 | web, api, sign-in | HTTPS for visitors; nothing cached (the pages and api are dynamic); chat's replies stream through |
 | | ACM certificate + its validation | 1 + 1 | the environment's three names, in `us-east-1` | The HTTPS certificate; issued and renewed by AWS, free |
 | | Route 53 records | 9 | 3 for the certificate's validation, 6 for the names (an IPv4 and an IPv6 record each) | Point the names at CloudFront |
 
-The services, for reference: `api` (chat and console endpoints), `worker` (Temporal workflows: approvals, email conversations, ingestion), `gateway` (the only one that calls the models), `eastwind` (the simulated store's systems), `web` (storefronts, chat widget, console), `temporal` (the workflow server), `keycloak` (console sign-in), `mailpit` (catches outgoing email until SES sends it: 4.5 part B).
+The services, for reference: `api` (chat and console endpoints), `worker` (Temporal workflows: approvals, email conversations, ingestion), `gateway` (the only one that calls the models), `eastwind` (the simulated store's systems), `web` (storefronts, chat widget, console), `temporal` (the workflow server), `keycloak` (console sign-in), `mailpit` (catches outgoing email until SES sends it: 4.5 part B), `observability` (one task: the OpenTelemetry collector, Prometheus with the alert rules, Alertmanager, Loki, Tempo, and Grafana with the dashboards; its data lasts while the environment runs).
 
 ## How the environments differ
 
@@ -95,8 +95,8 @@ From each profile (`infra/terraform/environments/<env>.tfvars`):
 | Redis | `cache.t4g.micro`, one node | as demo | `cache.t4g.small`, a replica in the second zone with failover |
 | Logs kept | 3 days | 7 days | 30 days |
 | Created by | `make aws-up PROFILE=demo` | the **Deploy to staging** workflow, or `make aws-up PROFILE=staging` | the **Promote to production** workflow (only the commit staging runs), or `make aws-up PROFILE=production` |
-| Resources | 138 | 138 | 142 |
-| Cost while up | ~$0.15/hour (~$3.70/day) | ~$0.24/hour (~$5.70/day) | ~$0.43/hour (~$10.30/day) |
+| Resources | 152 | 152 | 156 |
+| Cost while up | ~$0.16/hour (~$3.90/day) | ~$0.28/hour (~$6.70/day) | ~$0.47/hour (~$11.30/day) |
 
 Costs while up come mostly from the load balancer (~$0.03/hour), public IPv4 addresses ($0.005/hour each: the containers' in demo and staging), the containers, the database and Redis, and in production the NAT gateways (~$0.09/hour). When an environment is destroyed it costs nothing; the shared resources cost about $1.10 a month. These are estimates from AWS's list prices; the real figures are in Cost Explorer a day later.
 
@@ -110,6 +110,7 @@ Costs while up come mostly from the load balancer (~$0.03/hour), public IPv4 add
 | Console | https://demo.solvestar.appliedaieng.com/console (users `olivia`, `hiro`, `sam`, `ada`; the password: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text`) |
 | API health | https://api.demo.solvestar.appliedaieng.com/healthz (shows the deployed commit) |
 | Outgoing email (Mailpit) | https://api.demo.solvestar.appliedaieng.com/mailpit/ (user `mailpit`; the password: the same command with `solvestar/demo/mailpit`) |
+| Dashboards, traces, logs, alerts (Grafana) | https://api.demo.solvestar.appliedaieng.com/grafana/ (sign in as `sam` or `ada` with the console password) |
 
 **In the AWS console** (sign in first at https://console.aws.amazon.com; these links open the right region and redirect to your session. If AWS has moved a page, type the service's name in the console's search bar instead):
 

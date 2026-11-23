@@ -30,5 +30,5 @@ output "target_groups" {
 }
 
 output "services" {
-  value = ["api", "worker", "gateway", "eastwind", "web", "temporal", "keycloak", "mailpit"]
+  value = ["api", "worker", "gateway", "eastwind", "web", "temporal", "keycloak", "mailpit", "observability"]
 }

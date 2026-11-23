@@ -101,9 +101,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [api, gateway, worker, eastwind, web]
+        image: [api, gateway, worker, eastwind, web, observability]
     env:
-      DOCKERFILE: ${{ matrix.image == 'web' && 'infra/docker/web.Dockerfile' || 'infra/docker/python.Dockerfile' }}
+      DOCKERFILE: ${{ matrix.image == 'web' && 'infra/docker/web.Dockerfile' || matrix.image == 'observability' && 'infra/docker/observability.Dockerfile' || 'infra/docker/python.Dockerfile' }}
       PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ACCOUNT_ID != '' }}
       AWS_REGION: us-east-2
       REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-2.amazonaws.com

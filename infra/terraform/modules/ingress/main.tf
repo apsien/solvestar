@@ -219,6 +219,27 @@ resource "aws_lb_listener_rule" "mailpit" {
   }
 }
 
+# Grafana (4.6), behind the api's address and Keycloak's sign-in.
+resource "aws_lb_listener_rule" "grafana" {
+  count        = contains(keys(var.targets), "grafana") ? 1 : 0
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 21
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.this["grafana"].arn
+  }
+  condition {
+    host_header {
+      values = [local.host["api"]]
+    }
+  }
+  condition {
+    path_pattern {
+      values = ["/grafana", "/grafana/*"]
+    }
+  }
+}
+
 output "alb_security_group_id" {
   value = aws_security_group.alb.id
 }

@@ -208,8 +208,8 @@ async def test_answers_from_the_help_center_and_records_everything(engine: Async
     decisions = await _rows(engine, AIDecision, done.conversation_id)
     assert [(d.step, d.prompt_version) for d in decisions] == [
         ("triage", "triage/v2"),
-        ("resolution", "resolution/v10"),
-        ("resolution", "resolution/v10"),
+        ("resolution", "resolution/v11"),
+        ("resolution", "resolution/v11"),
     ]
     assert decisions[0].triage == TRIAGE_OK
     assert all(d.call_id is not None for d in decisions)
@@ -495,6 +495,28 @@ async def test_model_unavailable_hands_over_with_a_template_summary(engine: Asyn
     assert done.escalated and done.text == UNVERIFIED_HANDOFF
     audit = await _rows(engine, AuditEvent, done.conversation_id)
     assert "No AI summary" in audit[0].details["summary"]
+
+
+async def test_a_reply_claiming_a_code_that_wasnt_sent_is_logged(
+    engine: AsyncEngine, caplog: pytest.LogCaptureFixture
+) -> None:
+    gateway = ScriptedGateway(
+        replies=[
+            answer("I've sent a 6-digit code to your email. Please type it here."),
+            answer("I can send a code to your email to verify your account."),
+        ]
+    )
+    agent = _agent(engine, gateway)
+    ref = _ref()
+
+    with caplog.at_level(logging.WARNING, logger="solvestar_api.agent.agent"):
+        await _turn(agent, ref, "Please refund order EO-200002, email a@example.com")
+        claimed = [r.getMessage() for r in caplog.records]
+        caplog.clear()
+        await _turn(agent, ref, "Can you check my account?")
+
+    assert len(claimed) == 1 and claimed[0].startswith("A reply says a code was sent")
+    assert caplog.records == []  # an offer to send one isn't a claim
 
 
 async def test_a_used_up_budget_hands_over_with_that_reason(

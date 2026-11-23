@@ -28,3 +28,6 @@ evals/reports/
 *.tfstate
 *.tfstate.*
 *.tfplan
+
+# Load test data (make load-test)
+loadtest/.data/

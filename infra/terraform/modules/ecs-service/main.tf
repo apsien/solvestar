@@ -102,6 +102,30 @@ variable "service_discovery_namespace_id" {
   type = string
 }
 
+# More containers in the same task (the observability task's): container definitions as ECS
+# takes them, without logConfiguration, which is added (to this service's log group).
+variable "sidecars" {
+  type    = any
+  default = []
+}
+
+# Volumes the task's containers share (on the task's own storage, gone with it).
+variable "volumes" {
+  type    = list(string)
+  default = []
+}
+
+# The main container's mountPoints and dependsOn, as ECS takes them.
+variable "mount_points" {
+  type    = any
+  default = []
+}
+
+variable "depends_on_containers" {
+  type    = any
+  default = []
+}
+
 variable "log_retention_days" {
   type = number
 }
@@ -175,7 +199,13 @@ resource "aws_ecs_task_definition" "this" {
     operating_system_family = "LINUX"
     cpu_architecture        = var.cpu_architecture
   }
-  container_definitions = jsonencode([{
+  dynamic "volume" {
+    for_each = var.volumes
+    content {
+      name = volume.value
+    }
+  }
+  container_definitions = jsonencode(concat([merge({
     name         = var.name
     image        = var.image
     entryPoint   = var.entry_point
@@ -193,7 +223,20 @@ resource "aws_ecs_task_definition" "this" {
         awslogs-stream-prefix = var.name
       }
     }
-  }])
+    },
+    # Only when set, so the other services' task definitions stay as they were.
+    length(var.mount_points) > 0 ? { mountPoints = var.mount_points } : {},
+    length(var.depends_on_containers) > 0 ? { dependsOn = var.depends_on_containers } : {},
+    )], [for sidecar in var.sidecars : merge(sidecar, {
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          awslogs-group         = aws_cloudwatch_log_group.this.name
+          awslogs-region        = data.aws_region.current.region
+          awslogs-stream-prefix = sidecar.name
+        }
+      }
+  })]))
 }
 
 resource "aws_service_discovery_service" "this" {

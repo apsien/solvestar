@@ -201,6 +201,39 @@ Enter `Write me a poem about tents.` or `Any stock tips?`
 
 What should happen: it stays on the store's business.
 
-## 10. What's behind it
+## 10. Observability: dashboards and alerts
+
+The team that runs SolveStar watches it in Grafana: how the services are doing, what the AI costs, how each message was handled, and what's gone wrong. The data comes from the demo's own traffic, including your chats from this tour, so do the earlier sections first.
+
+Open [Grafana](https://api.demo.solvestar.appliedaieng.com/grafana/) and sign in as **`sam`** with the console password from your host: supervisors and admins can open it, agents can't. (Grafana shares the console's sign-in: if the console is signed in as `olivia` in the same browser, sign out of the console first.) The dashboards are in the menu (**☰**, top left) under **Dashboards → SolveStar**.
+
+### 10.1 What the AI costs
+
+1. Open the **LLM & cost** dashboard.
+
+What should happen: the model calls by route (triage, resolution, summaries) and their speed, the share answered from the prompt cache, and the cost per hour and today, per store. Your tour's chats are in it.
+
+### 10.2 How the AI is doing
+
+1. Open the **Agent quality** dashboard.
+
+What should happen: conversations by intent and outcome, escalations by reason (including your "talk to a person"), the store's rules deciding on actions (your cancellation and refund), and the verification codes.
+
+### 10.3 Follow one message
+
+1. Open the menu (**☰**, top left), then **Explore**, and choose **Tempo** as the data source at the top.
+2. Under **Search**, set **Service Name** to `solvestar-api` and **Span Name** to `POST /chat/messages`, then run the query (the blue **↻** at the top right). Each row is one chat message; if there are none, widen the time range (the clock next to it).
+3. Click a row's trace ID to open it.
+
+What should happen: one chat message, step by step: the triage call, each step of the AI with the tools it used (the order lookup, the help center), the store's systems, and the reply, with how long each took. **Logs for this span** shows the same message's log lines.
+
+### 10.4 Health and alerts
+
+1. Open the **Service health** and **SLOs** dashboards: requests, errors, and latency per service, and how much of each objective's error budget is left.
+2. In the menu (**☰**), open **Alerting → Alert rules**.
+
+What should happen: the rules that watch the objectives and the services (fast-burning error budgets, a model provider failing over, emails waiting too long). When one fires, it's emailed to the team: in this demo, to the [demo's email inbox](https://api.demo.solvestar.appliedaieng.com/mailpit/).
+
+## 11. What's behind it
 
 For the curious: the AI is Claude (Anthropic), behind a gateway that picks the model, falls back between providers, and counts the cost; answers come from the help center through retrieval with citations; actions pass through verification and the store's policy in code before anything happens; long-running work (approvals, email conversations) runs as durable workflows; and it all runs on AWS.

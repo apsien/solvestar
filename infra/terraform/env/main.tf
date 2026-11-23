@@ -145,5 +145,6 @@ module "ingress" {
     api      = { port = 8000, health_path = "/healthz" }
     keycloak = { port = 8080, health_path = "/realms/solvestar" }
     mailpit  = { port = 8025, health_path = "/mailpit/", health_codes = "200,401" }
+    grafana  = { port = 3000, health_path = "/grafana/api/health" }
   }
 }

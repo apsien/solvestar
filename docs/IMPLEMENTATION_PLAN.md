@@ -2666,34 +2666,14 @@ Built in two parts, each on its own branch and merged separately:
 
 **Cost:** the task adds about $0.02 an hour in the demo (1 vCPU, 2 GB on Fargate Spot, ARM) and about $0.05 in staging and production (on-demand); six ECR repositories, pennies a month.
 
-## Phase 5: Rollout, shadow mode, release safety, demo
+**As built, where it differs from the plan above:**
+- **One image, not six:** the components run their public images unchanged (pinned as locally, from Docker Hub, as Mailpit already is), and one SolveStar image, `solvestar-observability`, holds the configuration: the task's first container copies it into a shared volume and fills in Mailpit's address, then exits; the others start after it. One more ECR repository instead of six, and CI scans only SolveStar's own files. The ECS module takes extra containers and a shared volume for it.
+- **Ports in one task:** Tempo receives on 4319 (the collector has 4317), and Loki's and Tempo's gRPC ports are moved apart (9096, 9097).
+- **Grafana's address on `/try`:** `SOLVESTAR_GRAFANA_URL`, like the inbox's (locally http://localhost:3001/).
+- **Firing an alert on AWS:** none of the rules can be made to fire on purpose there without breaking something real (5xx shares, open circuits, budgets), so the live check shows the rules loaded and Alertmanager connected; an alert's email was checked with the same image and configuration locally, in one shared network as in the task: posted to Alertmanager, it reached Mailpit.
+- **Checked locally, the task's containers in one network:** the collector scraped by Prometheus (up), the 34 alert rules in 9 groups loaded, Alertmanager found; a test trace in Tempo, a log line in Loki, a metric in Prometheus, each through the collector; Grafana at `/grafana/` with the five dashboards and its data sources answering queries.
 
-| Item | Scope | Acceptance criteria |
-|---|---|---|
-| 5.1 Rollout controls | Stage per tenant × intent, canary buckets, feature flags, admin UI, audited changes (DESIGN.md §10, ADR-009); intents enabled per tenant and escalation on low triage confidence (moved from 1.5) | Stage changes take effect within seconds and roll back instantly |
-| 5.2 Shadow mode | Shadow tables, comparison job against the human baseline, shadow reports (DESIGN.md §4.4) | Shadow report shows agreement rate and disagreements |
-| 5.3 Traffic simulator | `apps/simulator`: persona-driven synthetic customers with human-baseline labels | Realistic traffic drives shadow mode and demos |
-| 5.4 Release safety | Eval gates in CI, prompt and model rollouts via flags, migration discipline (DESIGN.md §18) | A regression is blocked before release |
-| 5.5 Operations | Incident drills, sample postmortems, backup and restore test | Project Plan D9 complete |
-| 5.6 Demo | Demo environment, guided walkthrough, recorded video | Project Plan D13 complete |
-
-## Stretch goals
-
-See Project Plan §4.3: SMS and WhatsApp, voice, multi-language, Kubernetes option, built-in helpdesk for small customers.
-
----
-
-## Pending housekeeping
-
-- ~~**GitHub:** create the private repository, authenticate (`gh auth login`), push `main`, and confirm the first CI run passes.~~ Done in 4.3 part B: https://github.com/apsien/solvestar (private).
-
----
-
-## Open decisions
-
-| Decision | Needed by | Notes |
-|---|---|---|
-| Signing in from the brand's site | Each customer deployment | A shopper signed in on the store's site arriving already verified. Chosen per customer once their sign-in system is known: a token their server signs with a secret shared with SolveStar (HMAC), tokens from their identity provider checked against its published keys, or a hosted storefront platform's own mechanism. One-time codes work without it (DESIGN.md §14.2) |
-| Bedrock access | 4.4 follow-up | Use-case form submitted and agreements accepted (2026-11-21); the gateway will route to Bedrock once `BEDROCK_REGION` is set. The project is on AWS's paid plan since 2026-11-22. |
-| GitHub repository | Decided | Private repository `apsien/solvestar`, CI on GitHub Actions (4.3) |
-| Identity federation for model access | GitHub setup (CI evals), 4.4 (AWS) | Short-lived tokens from GitHub Actions or AWS IAM instead of static API keys; local development keeps a key in `.env` |
+**Results** (2026-11-23):
+- `make check` passes (923 Python tests, 33 web tests); `make check-terraform`; `make check-images` (the observability image).
+- **Live, the demo:** `make aws-shared` (the new repository), `make aws-push` (six images), `make aws-up PROFILE=demo`: the observability task ran beside the others. `sam` signed in to Grafana at `<api address>/grafana/` through Keycloak; the five dashboards showed the demo's own chats; a chat message's trace (`POST /chat/messages`: triage, the agent's steps and tools, the store's calls) and its logs; the alert rules loaded.
+- **Found in testing, fixed:** Grafana's Viewers can't use Explore, which following a message needs: `viewers_can_edit` (they can try changes but save nothing); the tour's Grafana steps say where the menu and the search fields are. In `aws.sh` (`fix/aws-sh-bash32`): `make aws-shared`, `aws-up`, and `aws-down` failed on macOS's bash 3.2 without `AUTO_APPROVE` (an empty array under `set -u`), and the secret commands `make aws-status` prints lacked the profile and region.

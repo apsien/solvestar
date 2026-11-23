@@ -86,5 +86,7 @@ variable "sizes" {
     temporal = { cpu = 512, memory = 1024 }
     keycloak = { cpu = 512, memory = 1024 }
     mailpit  = { cpu = 256, memory = 512 }
+    # Six containers in one task (observability.tf).
+    observability = { cpu = 1024, memory = 2048 }
   }
 }

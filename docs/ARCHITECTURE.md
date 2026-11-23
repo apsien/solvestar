@@ -245,7 +245,7 @@ flowchart TB
 
 ## 4. Interactions
 
-Every connection between components, with its contract and failure behaviour. Timeouts and retry figures are initial values from DESIGN.md and are tuned under load (item 4.6).
+Every connection between components, with its contract and failure behaviour. Timeouts and retry figures are initial values from DESIGN.md and are tuned under load (item 4.7).
 
 | # | From → To | Protocol | Sync / async | Auth | Timeout and retries | On failure | Status |
 |---|---|---|---|---|---|---|---|

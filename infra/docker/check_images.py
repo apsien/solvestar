@@ -18,13 +18,20 @@ STARTS = {
     "worker": ["python", "-c", "import solvestar_worker.__main__"],
     "eastwind": ["python", "-c", "import eastwind_mock.main"],
     # The server, and the tour it shows at /try (docs/TRY_SOLVESTAR.md).
+    # Not a service: its files, which it copies for the observability task, and the copy's sed.
+    "observability": [
+        "sh",
+        "-c",
+        "test -f /observability/prometheus/rules/alerts.yml"
+        " && test -f /observability/grafana/dashboards/slos.json && command -v sed",
+    ],
     "web": [
         "node",
         "-e",
         "for (const f of ['server.js', '../../docs/TRY_SOLVESTAR.md']) require('fs').accessSync(f)",
     ],
 }
-NO_HEALTH_CHECK = {"worker"}
+NO_HEALTH_CHECK = {"worker", "observability"}  # no server: one runs workflows, one copies
 SECRET_NAME = re.compile(r"(KEY|SECRET|PASSWORD|TOKEN)=", re.IGNORECASE)
 # The official Python image's: the ID of the public key Python's releases are signed with.
 NOT_SECRET = {"GPG_KEY"}

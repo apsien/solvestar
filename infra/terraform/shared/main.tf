@@ -1,6 +1,6 @@
 # What every environment shares and outlives them: the image repositories (ECR), the model API
-# keys (one secret, filled from .env by put_api_keys.py, never through Terraform's state), and
-# GitHub's access to the account (4.4 part C). Applied once per account (make aws-shared);
+# keys (one secret, filled from .env by put_api_keys.py, never through Terraform's state),
+# GitHub's access to the account (4.4 part C), and the DNS zone for SolveStar's addresses (4.5). Applied once per account (make aws-shared);
 # environments come and go without touching it.
 
 terraform {
@@ -59,6 +59,25 @@ resource "aws_ecr_lifecycle_policy" "keep_recent" {
       action       = { type = "expire" }
     }]
   })
+}
+
+# --- DNS (4.5) ------------------------------------------------------------------------------
+# SolveStar's addresses live in their own zone, delegated from the domain's DNS (Namecheap) by
+# four NS records for the host `solvestar`; the rest of the domain stays there. Environments
+# add their records to it (infra/terraform/env/domain.tf).
+
+variable "zone_name" {
+  type    = string
+  default = "solvestar.appliedaieng.com"
+}
+
+resource "aws_route53_zone" "solvestar" {
+  name = var.zone_name
+}
+
+output "zone_name_servers" {
+  description = "Add these as NS records for the delegated host at the domain's DNS provider."
+  value       = aws_route53_zone.solvestar.name_servers
 }
 
 # Filled by put_api_keys.py: {"anthropic_api_key": ..., "voyage_api_key": ...}.

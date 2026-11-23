@@ -245,7 +245,7 @@ flowchart TB
 
 ## 4. Interactions
 
-Every connection between components, with its contract and failure behaviour. Timeouts and retry figures are initial values from DESIGN.md and are tuned under load (item 4.5).
+Every connection between components, with its contract and failure behaviour. Timeouts and retry figures are initial values from DESIGN.md and are tuned under load (item 4.6).
 
 | # | From → To | Protocol | Sync / async | Auth | Timeout and retries | On failure | Status |
 |---|---|---|---|---|---|---|---|
@@ -313,5 +313,6 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Bedrock as the fallback platform | ✅ | 4.4 part A |
 | AWS: Terraform, demo, staging, and production profiles, created and destroyed on demand | ✅ | 4.4 part B |
 | Deploying from CI: staging, smoke test, promotion to production | ✅ | 4.4 part C |
-| Load and failure testing | 🔜 | 4.5 |
+| Domain and email (appliedaieng.com, SES) | 🔜 | 4.5 |
+| Load and failure testing | ⏳ | 4.6 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |

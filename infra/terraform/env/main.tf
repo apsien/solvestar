@@ -134,10 +134,12 @@ resource "aws_service_discovery_private_dns_namespace" "this" {
 # --- Public addresses ----------------------------------------------------------------------------
 
 module "ingress" {
-  source     = "../modules/ingress"
-  name       = local.name
-  vpc_id     = module.network.vpc_id
-  subnet_ids = module.network.public_subnet_ids
+  source          = "../modules/ingress"
+  name            = local.name
+  vpc_id          = module.network.vpc_id
+  subnet_ids      = module.network.public_subnet_ids
+  names           = local.names
+  certificate_arn = var.domain != "" ? aws_acm_certificate_validation.this[0].certificate_arn : null
   targets = {
     web      = { port = 3000, health_path = "/" }
     api      = { port = 8000, health_path = "/healthz" }

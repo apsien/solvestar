@@ -56,6 +56,18 @@ variable "log_retention_days" {
   type = number
 }
 
+# The environment's own addresses (4.5): the web app on `domain`, the api on api.<domain>,
+# sign-in on auth.<domain>, all in the shared DNS zone. Empty: CloudFront's own names.
+variable "domain" {
+  type    = string
+  default = ""
+}
+
+variable "dns_zone" {
+  type    = string
+  default = "solvestar.appliedaieng.com"
+}
+
 variable "bedrock_region" {
   type        = string
   default     = ""

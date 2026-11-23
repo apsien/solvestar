@@ -1,0 +1,44 @@
+import { expect, test } from "@playwright/test";
+
+// The home page and the tour (/try, docs/TRY_SOLVESTAR.md), with this environment's addresses
+// in place of the demo's: the site's own, the api's (here the mock), and the local inbox.
+
+test("the home page introduces SolveStar and links to the tour", async ({ page }) => {
+  await page.goto("/");
+
+  await expect(page.getByRole("heading", { name: "SolveStar", level: 1 })).toBeVisible();
+  await expect(page.getByText("This is a live demo with two pretend stores")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Eastwind Outdoor" })).toHaveAttribute(
+    "href",
+    "/demo/outdoor",
+  );
+  await expect(page.getByRole("link", { name: "The console" })).toHaveAttribute("href", "/console");
+
+  await page.getByRole("link", { name: "Take the tour" }).click();
+  await expect(page).toHaveURL("/try");
+  await expect(page.getByRole("heading", { name: "Try SolveStar", level: 1 })).toBeVisible();
+});
+
+test("the tour shows the guide with this environment's addresses", async ({ page }) => {
+  await page.goto("/try");
+
+  await expect(page.getByRole("heading", { name: "1. Ask the store a question" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "3.2 A refund that needs approval" })).toBeVisible();
+  // The tables, as tables.
+  const signIns = page.getByRole("table").filter({ hasText: "Supervisor" });
+  await expect(signIns.getByRole("row")).toHaveCount(5);
+  await expect(signIns.getByRole("cell", { name: "sam", exact: true })).toBeVisible();
+
+  const store = page.getByRole("link", { name: "Eastwind Outdoor's website" }).first();
+  await expect(store).toHaveAttribute("href", "http://localhost:3100/demo/outdoor");
+  await expect(store).toHaveAttribute("target", "_blank");
+  await expect(page.getByRole("link", { name: "email inbox" }).first()).toHaveAttribute(
+    "href",
+    "http://localhost:8025/",
+  );
+  await expect(page.getByRole("link", { name: "Eastwind Outdoor's dashboard" })).toHaveAttribute(
+    "href",
+    "http://localhost:3100/console/eastwind-outdoor/dashboard",
+  );
+  expect(await page.content()).not.toContain("demo.solvestar.appliedaieng.com");
+});

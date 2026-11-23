@@ -9,13 +9,18 @@ import type { NextRequest } from "next/server";
  * standalone server is the address it listens on (http://0.0.0.0:3000). A forged host can't
  * take a sign-in elsewhere: the identity provider accepts only its registered redirects. */
 export function publicOrigin(request: NextRequest): string {
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
+  return originOf(request.headers, request.nextUrl.origin);
+}
+
+/** The same from a page's request headers (next/headers); `fallback` without a host. */
+export function originOf(headers: Pick<Headers, "get">, fallback: string): string {
+  const host = headers.get("x-forwarded-host") ?? headers.get("host");
   if (!host) {
-    return request.nextUrl.origin;
+    return fallback;
   }
   const proto =
-    request.headers.get("cloudfront-forwarded-proto") ??
-    request.headers.get("x-forwarded-proto") ??
-    request.nextUrl.protocol.replace(":", "");
+    headers.get("cloudfront-forwarded-proto") ??
+    headers.get("x-forwarded-proto") ??
+    new URL(fallback).protocol.replace(":", "");
   return `${proto.split(",")[0].trim()}://${host.split(",")[0].trim()}`;
 }

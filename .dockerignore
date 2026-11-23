@@ -21,5 +21,6 @@ evals/reports
 apps/web/test-results
 apps/web/playwright-report
 docs
+!docs/TRY_SOLVESTAR.md
 infra/compose
 infra/terraform

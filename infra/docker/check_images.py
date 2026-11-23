@@ -17,7 +17,12 @@ STARTS = {
     "gateway": ["python", "-c", "import solvestar_gateway.main"],
     "worker": ["python", "-c", "import solvestar_worker.__main__"],
     "eastwind": ["python", "-c", "import eastwind_mock.main"],
-    "web": ["node", "-e", "require('fs').accessSync('server.js')"],
+    # The server, and the tour it shows at /try (docs/TRY_SOLVESTAR.md).
+    "web": [
+        "node",
+        "-e",
+        "for (const f of ['server.js', '../../docs/TRY_SOLVESTAR.md']) require('fs').accessSync(f)",
+    ],
 }
 NO_HEALTH_CHECK = {"worker"}
 SECRET_NAME = re.compile(r"(KEY|SECRET|PASSWORD|TOKEN)=", re.IGNORECASE)

@@ -3,7 +3,8 @@
 # repository root for linux/amd64 and linux/arm64 (make images, make images-multiarch):
 #   docker build -f infra/docker/web.Dockerfile .
 # Next.js's standalone server on Node, as a non-root user, laid out as in the repository: the
-# demo storefronts read the stores' widget keys from config/tenants. The api's address
+# demo storefronts read the stores' widget keys from config/tenants, and /try shows the tour
+# from docs/TRY_SOLVESTAR.md. The api's address
 # (SOLVESTAR_API_URL) and the console's settings (CONSOLE_*) come from the environment at run
 # time, so one image runs behind any address. No secrets in the image.
 
@@ -28,6 +29,7 @@ COPY --from=build --chown=node /app/apps/web/.next/standalone ./
 COPY --from=build --chown=node /app/apps/web/.next/static ./.next/static
 COPY --from=build --chown=node /app/apps/web/public ./public
 COPY config/tenants /app/config/tenants
+COPY docs/TRY_SOLVESTAR.md /app/docs/TRY_SOLVESTAR.md
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s \

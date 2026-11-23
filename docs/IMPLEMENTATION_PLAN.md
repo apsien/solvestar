@@ -50,8 +50,9 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 2. Dashboards and alerts | Done |
 | 4 | 3. Container images and CI/CD | Done |
 | 4 | 4. AWS deployment | Done |
-| 4 | 5. Domain and email | Next |
-| 4 | 6. Load and failure testing | Planned |
+| 4 | 5. Domain and email | Part A done; part B after 4.6 |
+| 4 | 6. Observability on AWS | Next |
+| 4 | 7. Load and failure testing | Planned |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
 
 ---
@@ -329,7 +330,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - Fallbacks stay on the Anthropic API until Bedrock arrives (4.4): `resolution` → `claude-sonnet-5`; `triage` and `handoff_summary` → `claude-sonnet-5-5` at low effort; `judge` and `contextualize` have none. When a fallback model cannot read earlier thinking blocks, the API drops them and the request still succeeds; the gateway never edits message history.
 - Payloads stay in the Messages API format (every planned platform serves Claude); `model` and `stream` are reserved for the gateway.
 - Each target gets up to 2 attempts (retryable errors only). A `retry-after` above 10 seconds falls back instead of waiting. Non-retryable errors other than a malformed request (bad key, unknown model) skip straight to the next target; a malformed request returns 400 without trying others.
-- Timeouts apply per attempt. `resolution` waits up to 10 seconds for the first token rather than DESIGN.md's 3-second example, because adaptive thinking can precede the first text; to be tuned under load (4.6).
+- Timeouts apply per attempt. `resolution` waits up to 10 seconds for the first token rather than DESIGN.md's 3-second example, because adaptive thinking can precede the first text; to be tuned under load (4.7).
 - Streams are retried or fall back only before the first content delta; after that a failure ends the stream with `gateway.error` rather than splicing in a second answer. A client that disconnects mid-stream is still metered (outcome `error`).
 - The circuit breaker is per gateway process (5 consecutive failures open it for 30 seconds, then one probe). Sharing state across instances can follow if load tests need it.
 - `metering` is not yet partitioned by month (a later migration can add it once volume warrants); `conversation_id` has no foreign key because the gateway also serves calls outside conversations. Requests to unknown routes are rejected before any model call and are not metered.
@@ -705,7 +706,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Redis down: the limits and locks let requests through** (logged), rather than the conservative in-process limits DESIGN.md §19.1 proposes: one api process runs locally, and in-process limits matter only with several instances (phase 4).
 - **Per-tenant rate limits** (FLOWS.md F1) move to 2.5 with the other per-tenant budgets and limits; part A limits per IP and per conversation.
 - **"Talk to a person" skips triage,** so its ticket has no intent tag; the handoff summary still describes the conversation.
-- **Time to first words** is about 2.8 seconds against the Project Plan's target (p95 under 1.5 seconds), because triage runs before the resolution call. Measuring and fixing it (for example, starting the resolution call while triage runs) belongs to 4.6, load and failure testing.
+- **Time to first words** is about 2.8 seconds against the Project Plan's target (p95 under 1.5 seconds), because triage runs before the resolution call. Measuring and fixing it (for example, starting the resolution call while triage runs) belongs to 4.7, load and failure testing.
 
 **Flagged for later phases:**
 - Human replies appearing in the widget: 2.6 (agent console); built as the widget checking the history every 5 seconds while escalated, not a separate SSE subscription (ADR-012).
@@ -2104,7 +2105,8 @@ Built in two parts, each on its own branch and merged separately:
 | 4.3 Container images and CI/CD | Multi-arch images for all services; build, push, deploy pipeline | Images built and deployed from CI |
 | 4.4 AWS deployment | Terraform modules and profiles (production, staging, demo); Bedrock platform in the gateway (DESIGN.md §21, ADR-013) | Production profile deploys from scratch; demo profile cost within target |
 | 4.5 Domain and email | SolveStar's own addresses under appliedaieng.com (Route 53, ACM, CloudFront); email in and out through SES | Each environment on its fixed HTTPS addresses; an email sent to a demo store is answered |
-| 4.6 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
+| 4.6 Observability on AWS | The local observability stack (collector, Prometheus and alerts, Loki, Tempo, Grafana) in each AWS environment, Grafana signed in through Keycloak | A supervisor sees the dashboards, traces, logs, and alerts of their own chats on the demo; an alert is emailed to the demo's inbox |
+| 4.7 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
 
 ### 4.1 Instrumentation: Done
 
@@ -2635,6 +2637,34 @@ Built in two parts, each on its own branch and merged separately:
 3. **The Lambda function** for receiving (a new kind of AWS resource), or SES → SNS → the api, which needs SNS's subscription handshake and signature checks in the api. I'd suggest the function: the api keeps one signed webhook for all email.
 
 **Cost:** $0.50 a month for the zone; certificates free; SES $0.10 per thousand emails; Lambda and S3 within pennies. Live checks about $1 in all.
+
+### 4.6 Observability on AWS
+
+**Scope:** the local observability stack (4.1, 4.2) in each AWS environment, so the dashboards, traces, logs, and alerts can be seen on the demo, and the tour gets a section on them. Done before 4.5 part B. In 4.4, AWS kept logs in CloudWatch only, with traces and metrics off; this is the `observability_mode` follow-up, self-hosted.
+
+**Acceptance criteria:**
+- On the demo, a supervisor signs in to Grafana with their console account and sees the five dashboards (service health, SLOs, LLM cost, agent quality, workflows and email) with data from their own chats, a chat turn's trace, its logs, and the alert rules.
+- An alert that fires is emailed to the demo's inbox (Mailpit).
+- The tour has a section "Observability: dashboards and alerts".
+
+**Design:**
+- **One task, `observability`, per environment** (ECS, Fargate; Spot in the demo): the OpenTelemetry collector, Prometheus (with the alert rules, `infra/compose/prometheus/rules`, as tested by `make check-rules`), Alertmanager, Loki, Tempo, and Grafana (with the five dashboards as they are), as containers in one task that reach each other on localhost. One task instead of six services: one address, and a fraction of the cost. Langfuse stays local (its ClickHouse and object store are too much for the demo).
+- **Images:** each from its pinned upstream image with SolveStar's configuration copied in (`infra/docker/observability.Dockerfile`, one target per component), in six new ECR repositories (shared root); built and pushed by CI and `make aws-push`. The configurations are the local ones, with the addresses changed for one task (`localhost`), in `infra/observability/`; the local ones stay as they are. CI scans them with Trivy like SolveStar's images, listing findings but not failing on another project's unfixed ones.
+- **Sending:** the services send traces, metrics, and logs to the collector (`OTEL_EXPORTER_OTLP_ENDPOINT`, at `observability.<env>.solvestar.internal:4318` through Cloud Map), as locally; logs also stay in CloudWatch, as now.
+- **Grafana's address:** `https://api.<env domain>/grafana/`, like the inbox at `/mailpit/`: a path on the api's distribution and a rule on the load balancer, so no new certificate or distribution.
+- **Sign-in:** Grafana signs in through the environment's Keycloak (a `grafana` client in the realm, its secret generated per environment). Supervisors and admins get Grafana's Viewer role; agents are refused, as they are from the console's dashboard. No anonymous access, and Grafana's own admin password is generated and kept in Secrets Manager.
+- **Alerts:** Alertmanager emails the demo's Mailpit, as locally.
+- **Storage:** inside the task: the data lasts while the environment runs (it starts empty after `make aws-up`). Persistent storage for production (EFS or managed services) is a follow-up.
+- **The tour:** a new section "Observability: dashboards and alerts" in `docs/TRY_SOLVESTAR.md` (before "What's behind it"): sign in as `sam`; the LLM cost and agent quality dashboards after the tour's chats; a chat turn's trace from the service health dashboard; its logs; the alert rules. Grafana's address is filled in on `/try` like the others.
+- **Tests:** `make check-terraform`; the images' checks (`make check-images`: each one starts with its configuration); `make check-rules` still passes with the AWS configuration; the web test for `/try`'s Grafana link.
+- **Live check:** `make aws-up PROFILE=demo`, a few chats, the Grafana steps of the tour, an alert made to fire (for example, the gateway stopped for a few minutes) and its email in Mailpit; then `make aws-down`. About $0.50 (the demo for about two hours, a few chats).
+
+**Decisions made:** the section's name (above); Grafana sign-in through Keycloak; before 4.5 part B.
+
+**Decisions for you:**
+1. **Agents in Grafana:** refused, as above, or Viewers like supervisors?
+
+**Cost:** the task adds about $0.02 an hour in the demo (1 vCPU, 2 GB on Fargate Spot, ARM) and about $0.05 in staging and production (on-demand); six ECR repositories, pennies a month.
 
 ## Phase 5: Rollout, shadow mode, release safety, demo
 

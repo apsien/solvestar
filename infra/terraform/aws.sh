@@ -104,14 +104,14 @@ for name, url in json.load(sys.stdin).items():
     --services $(output "$1" services | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)))') \
     --query 'services[].[serviceName, runningCount, desiredCount]' --output text |
     awk '{printf "  %-9s %s of %s running\n", $1, $2, $3}'
-  echo "Demo users' password: aws secretsmanager get-secret-value --secret-id solvestar/$1/demo-users --query SecretString --output text"
-  echo "Mailpit's (user mailpit): aws secretsmanager get-secret-value --secret-id solvestar/$1/mailpit --query SecretString --output text"
+  echo "Demo users' password: aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/$1/demo-users --query SecretString --output text"
+  echo "Mailpit's (user mailpit): aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/$1/mailpit --query SecretString --output text"
 }
 
 case "${1:-}" in
   shared)
     init shared shared.tfstate
-    terraform -chdir=shared apply -input=false -var="region=$AWS_REGION" "${approve[@]}"
+    terraform -chdir=shared apply -input=false -var="region=$AWS_REGION" ${approve[@]+"${approve[@]}"}
     ;;
   api-keys)
     (cd ../.. && uv run python infra/terraform/put_api_keys.py)
@@ -133,7 +133,7 @@ case "${1:-}" in
     profile="${2:?profile: demo, staging, or production}"
     init env "env/$profile.tfstate"
     # shellcheck disable=SC2046
-    terraform -chdir=env apply -input=false $(env_vars "$profile") -var=running=false "${approve[@]}"
+    terraform -chdir=env apply -input=false $(env_vars "$profile") -var=running=false ${approve[@]+"${approve[@]}"}
     run_task "$profile" api "Migrating the database" alembic -c apps/api/alembic.ini upgrade head
     run_task "$profile" api "Loading the tenants" python -m solvestar_api.tenants.sync
     run_task "$profile" eastwind "Seeding the simulated store" python -m eastwind_mock.seed
@@ -164,7 +164,7 @@ case "${1:-}" in
     profile="${2:?profile: demo, staging, or production}"
     init env "env/$profile.tfstate"
     # shellcheck disable=SC2046
-    terraform -chdir=env destroy -input=false $(env_vars "$profile") "${approve[@]}"
+    terraform -chdir=env destroy -input=false $(env_vars "$profile") ${approve[@]+"${approve[@]}"}
     # What costs money, checked directly (AWS's tag listing lags behind deletions, and deleted
     # ECS clusters, services, and task definitions stay listed as inactive, which is free).
     name="solvestar-$profile"

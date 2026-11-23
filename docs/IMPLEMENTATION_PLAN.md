@@ -2677,3 +2677,38 @@ Built in two parts, each on its own branch and merged separately:
 - `make check` passes (923 Python tests, 33 web tests); `make check-terraform`; `make check-images` (the observability image).
 - **Live, the demo:** `make aws-shared` (the new repository), `make aws-push` (six images), `make aws-up PROFILE=demo`: the observability task ran beside the others. `sam` signed in to Grafana at `<api address>/grafana/` through Keycloak; the five dashboards showed the demo's own chats; a chat message's trace (`POST /chat/messages`: triage, the agent's steps and tools, the store's calls) and its logs; the alert rules loaded.
 - **Found in testing, fixed:** Grafana's Viewers can't use Explore, which following a message needs: `viewers_can_edit` (they can try changes but save nothing); the tour's Grafana steps say where the menu and the search fields are. In `aws.sh` (`fix/aws-sh-bash32`): `make aws-shared`, `aws-up`, and `aws-down` failed on macOS's bash 3.2 without `AUTO_APPROVE` (an empty array under `set -u`), and the secret commands `make aws-status` prints lacked the profile and region.
+
+### 4.7 Load and failure testing
+
+**Scope:** how much traffic SolveStar carries and how it behaves when its parts fail: k6 load tests, a capacity model, failure drills, and the reliability and load test report (Project Plan D11). Planned after 4.6 (main at `7ecfff0`). Also the time to first words, about 2.8 seconds against the p95 target of 1.5 seconds (4.2), because triage runs before the resolution call.
+
+**Acceptance criteria:**
+- Load tests for chat (help-center questions, order status, both mixed, and a ramp until replies slow down or fail), run locally and on AWS with the production profile.
+- A capacity model: conversations a second per api task, what limits it, and how many tasks a given traffic needs.
+- Failure drills with their outcomes against DESIGN.md §19.1: the LLM down (the primary, then all platforms), the store's systems (adapter) down, a database failover, a lost container, Redis and Temporal down; each with the alert that fired and the time to recover.
+- `docs/RELIABILITY.md` (D11) with the results, the capacity model, and the timeouts and SLO targets set from them.
+
+**Design:**
+- **Simulated model platforms** in the gateway (`platforms/simulated.py`), on only with `SIMULATED_PLATFORMS`, set by no profile: they answer in Claude's and Voyage's shapes after delays like the real ones (triage's structured result; a resolution step that calls `verify_order` and `get_order` for an order number and email, otherwise `search_knowledge_base`, then a short reply), with zero usage and request ids starting `simulated-`. Load tests then cost nothing and measure SolveStar, not the model providers. A short run against the real models measures real response times.
+- **k6** (`loadtest/chat.js`, the pinned `grafana/k6` image): customers start conversations with the stores' widget keys and send two messages each, reading each reply to its end; scenarios `questions`, `orders`, `mixed` (steady rates) and `ramp`. Orders and emails come from the simulated stores' generator (`loadtest/data.py`). k6 checks every reply ends with `done`, never `error`, and measures each request; the time to first words and the whole reply come from the server's metrics (the SLO recording rules) in Prometheus.
+- **Locally, a throwaway SolveStar** (`loadtest/compose.yml`, `make load-up`, `make load-test`, `make load-down`): its own Postgres, Redis, and Temporal, so no test writes to the usual databases; the services from their images with their AWS tasks' CPU and memory; the per-address chat limits lifted (k6 sends from one address), the per-store limits kept. Telemetry goes to the local collector, marked `deployment.environment=loadtest`.
+- **Parts:** A, the simulated platforms, k6, and the local runs; B, the time to first words (the resolution call started with triage, its text and tool calls held until triage allows them, cancelled when triage hands over); C, the production profile on AWS, the load tests and a short real-model run there, and the failure drills; D, the report.
+
+**Decisions made:** k6 as an image (2.3.0); the simulated platforms.
+
+**Cost:** about $1–2 of model calls (the real-model run; the evals after part B); the production profile about $0.50–0.60 an hour while up, about $2–4 for part C.
+
+**Part A: results** (`feat/load-tests`, 2026-11-23), locally, against the simulated platforms (mixed traffic; one api task at 0.5 vCPU, one gateway at 0.25 vCPU; a reply takes about 5.5 seconds unloaded, the simulated model's own delays):
+
+| New conversations (2 messages each) | Turns a second | Replies failed | Reply p95 | CPU: gateway / api |
+|---|---|---|---|---|
+| 30 a minute, 5 minutes | about 1 | 0% | 15.5 s | at its limit / about 80% |
+| 60 a minute, 5 minutes | about 2 | 0% | 21 s | over its limit / about 80% |
+| Ramp to 20 a second, 13 minutes | at most about 2.5 | 82% | 1m43s | both at their limits |
+
+- **The gateway's CPU is the first limit:** about 4 model calls a second on 0.25 vCPU, some 30 ms of CPU a call. Redacting each request for its trace takes about 3 ms of it; the rest needs a profiler.
+- **Overload fails slowly:** past about 2.5 turns a second, requests wait 30 seconds for one of the api's 15 database connections, then fail; the customer gets the error message after a long wait, not a quick "busy". AWS has no autoscaling yet (DESIGN.md §19.4 assumes it).
+- **The budget check grows with traffic:** before each model call the gateway sums the store's metering rows for the month (6 ms at 14,000 rows; a month of real traffic would have hundreds of thousands).
+- **The first-words histogram ends at 5 seconds,** so slower first words all show as 5.
+- **Different from the design above:** `RATE` is new conversations a minute (k6 takes whole numbers); `make load-down` removes the stack and its data.
+- **Next, part B (new):** the hot spots found by profiling (py-spy, in the throwaway containers only), the budget total kept in Redis, a quick refusal when an api task is full, autoscaling on CPU, larger histogram buckets; then the same runs again. The parts planned as B to D become C to E.

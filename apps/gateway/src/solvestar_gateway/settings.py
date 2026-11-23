@@ -28,3 +28,6 @@ class Settings(BaseSettings):
     # Credentials come from the standard AWS chain: the task's role in AWS; locally, the
     # temporary credentials of `aws login` exported into the environment (README).
     bedrock_region: str | None = None
+    # Load tests only (4.7): simulated platforms answer in place of every real one, so no
+    # model is called and nothing is paid (platforms/simulated.py). Never on otherwise.
+    simulated_platforms: bool = False

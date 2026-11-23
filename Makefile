@@ -3,7 +3,7 @@ COMPOSE := docker compose -f infra/compose/docker-compose.yml
 # the collector is up (`make up-observability`); otherwise off.
 TELEMETRY = $(if $(shell nc -z localhost 4318 2>/dev/null && echo up),OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 SOLVESTAR_LOG_FORMAT=json)
 
-.PHONY: install up up-observability up-app images images-multiarch check-images down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
+.PHONY: install up up-observability up-app load-up load-test load-down images images-multiarch check-images down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
 	check-rules approvals approve reject \
 	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live \
 	aws-bootstrap aws-shared aws-api-keys aws-push aws-up aws-smoke aws-status aws-down check-terraform
@@ -103,6 +103,30 @@ check-terraform:
 # migrations, then the api, gateway, simulated store, worker, and web app, on the usual ports.
 up-app: images
 	$(TELEMETRY) $(COMPOSE) --profile app up -d
+
+# Load tests (4.7; loadtest/). load-up starts a separate, throwaway SolveStar from the images
+# (its own Postgres, Redis, and Temporal; the simulated model platforms, so nothing is paid);
+# load-test runs k6 against it, SCENARIO being questions, orders, mixed, or ramp, with RATE
+# new conversations a minute for DURATION (not for ramp); load-down removes it, data included.
+LOADTEST := docker compose -f loadtest/compose.yml
+SCENARIO ?= mixed
+RATE ?= 60
+DURATION ?= 5m
+load-up: images
+	@mkdir -p loadtest/.data
+	@test -f loadtest/.data/load.env || uv run python -c "import secrets; \
+		from solvestar_pii.crypto import generate_key; \
+		print(f'GATEWAY_API_KEY={secrets.token_urlsafe(32)}'); \
+		print(f'PII_ENCRYPTION_KEY={generate_key()}')" > loadtest/.data/load.env
+	uv run python loadtest/data.py > loadtest/.data/stores.json
+	$(LOADTEST) up -d --wait api gateway eastwind worker
+	$(LOADTEST) run --rm ingest
+
+load-test:
+	$(LOADTEST) run --rm k6 run -e SCENARIO=$(SCENARIO) -e RATE=$(RATE) -e DURATION=$(DURATION) chat.js
+
+load-down:
+	$(LOADTEST) --profile k6 down -v
 
 down:
 	$(COMPOSE) --profile observability --profile app down

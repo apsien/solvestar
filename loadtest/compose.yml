@@ -1,0 +1,155 @@
+# Load tests (4.7): a separate, throwaway SolveStar (make load-up, make load-test,
+# make load-down). Its own Postgres, Redis, and Temporal, so a test never writes to the usual
+# databases; SolveStar's services from their images, each with its AWS task's CPU and memory;
+# and the gateway on the simulated platforms, so no model is called and nothing is paid.
+# Telemetry goes to this machine's collector (make up-observability), marked
+# deployment.environment=loadtest. make load-down removes it all, data included.
+name: solvestar-load
+
+x-app: &app
+  env_file: .data/load.env  # a gateway key and a PII key made for the run (make load-up)
+  environment: &env
+    DATABASE_URL: postgresql+psycopg://solvestar:solvestar@postgres:5432/solvestar
+    REDIS_URL: redis://redis:6379/0
+    GATEWAY_URL: http://gateway:8001
+    EASTWIND_API_URL: http://eastwind:8002
+    TEMPORAL_ADDRESS: temporal:7233
+    SMTP_HOST: ""  # nothing is emailed
+    SOLVESTAR_LOG_FORMAT: json
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://host.docker.internal:4318
+    OTEL_RESOURCE_ATTRIBUTES: deployment.environment=loadtest
+  extra_hosts:
+    - host.docker.internal:host-gateway
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: solvestar
+      POSTGRES_PASSWORD: solvestar
+      POSTGRES_DB: solvestar
+    volumes:
+      - ../infra/compose/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U solvestar -d solvestar"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:7.4-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  temporal:
+    image: temporalio/auto-setup:1.27.2
+    environment:
+      DB: postgres12
+      DB_PORT: 5432
+      POSTGRES_USER: solvestar
+      POSTGRES_PWD: solvestar
+      POSTGRES_SEEDS: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The database, the tenants, and the simulated stores, as `make aws-up` sets them up.
+  setup:
+    <<: *app
+    image: solvestar-api:local
+    command:
+      - sh
+      - -c
+      - alembic -c apps/api/alembic.ini upgrade head && python -m solvestar_api.tenants.sync
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  seed:
+    <<: *app
+    image: solvestar-eastwind:local
+    environment:
+      <<: *env
+      EASTWIND_DATABASE_URL: postgresql+psycopg://solvestar:solvestar@postgres:5432/eastwind
+    command: ["python", "-m", "eastwind_mock.seed"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    image: solvestar-api:local
+    environment:
+      <<: *env
+      # k6 sends from one address, so the per-address chat limits are lifted; the per-store
+      # limits (the tenant's messages per minute, the gateway's calls per minute) still apply.
+      CHAT_SESSIONS_PER_IP_PER_HOUR: "1000000"
+      CHAT_MESSAGES_PER_IP_PER_MINUTE: "1000000"
+    cpus: 0.5
+    mem_limit: 1g
+    ports:
+      - "18000:8000"
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  gateway:
+    <<: *app
+    image: solvestar-gateway:local
+    environment:
+      <<: *env
+      SIMULATED_PLATFORMS: "true"
+    cpus: 0.25
+    mem_limit: 512m
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  eastwind:
+    <<: *app
+    image: solvestar-eastwind:local
+    environment:
+      <<: *env
+      EASTWIND_DATABASE_URL: postgresql+psycopg://solvestar:solvestar@postgres:5432/eastwind
+      EASTWIND_SMTP_HOST: ""
+    cpus: 0.25
+    mem_limit: 512m
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    image: solvestar-worker:local
+    cpus: 0.5
+    mem_limit: 1g
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      temporal:
+        condition: service_started
+
+  # The help centers, once the gateway and the stores are up.
+  ingest:
+    <<: *app
+    image: solvestar-api:local
+    command: ["python", "-m", "solvestar_api.retrieval", "ingest", "--direct"]
+    depends_on:
+      gateway:
+        condition: service_healthy
+      eastwind:
+        condition: service_healthy
+
+  k6:
+    profiles: [k6]
+    image: grafana/k6:2.3.0
+    working_dir: /loadtest
+    volumes:
+      - ./:/loadtest:ro
+    environment:
+      BASE_URL: http://api:8000

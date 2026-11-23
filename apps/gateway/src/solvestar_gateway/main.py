@@ -11,6 +11,7 @@ tenant the gateway knows (config/tenants/<id>/gateway.yaml).
 """
 
 import json
+import logging
 import secrets
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
@@ -47,8 +48,9 @@ from solvestar_gateway.limits import BudgetGuard, MeteredSpend, RedisRateLimiter
 from solvestar_gateway.metering import MeteringWriter
 from solvestar_gateway.platforms import voyage
 from solvestar_gateway.platforms.anthropic import AnthropicPlatform
-from solvestar_gateway.platforms.base import InputType, Platform
+from solvestar_gateway.platforms.base import InputType, Platform, RetrievalPlatform
 from solvestar_gateway.platforms.bedrock import BedrockPlatform
+from solvestar_gateway.platforms.simulated import SimulatedPlatform, SimulatedRetrievalPlatform
 from solvestar_gateway.settings import Settings
 from solvestar_pii import logs
 
@@ -61,6 +63,8 @@ ERROR_STATUS = {
     "unavailable": 503,
     "interrupted": 502,
 }
+
+logger = logging.getLogger(__name__)
 
 
 NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
@@ -158,6 +162,13 @@ def create_app(
             else {},
             timeout=None,  # the executor applies each route's timeout
         )
+        retrieval_platforms: dict[str, RetrievalPlatform] = {
+            "voyage": voyage.VoyagePlatform(voyage_client)
+        }
+        if settings.simulated_platforms:
+            logger.warning("Simulated platforms: no model is called (load tests only)")
+            platforms = {"anthropic": SimulatedPlatform()}
+            retrieval_platforms = {"voyage": SimulatedRetrievalPlatform()}
         redis_client = redis.Redis.from_url(settings.redis_url)
         app.state.executor = Executor(
             config,
@@ -166,7 +177,7 @@ def create_app(
             tenants=tenants,
             budgets=BudgetGuard(MeteredSpend(engine)),
             rate_limiter=RedisRateLimiter(redis_client),
-            retrieval_platforms={"voyage": voyage.VoyagePlatform(voyage_client)},
+            retrieval_platforms=retrieval_platforms,
         )
         app.state.embedder = CachedEmbedder(app.state.executor, RedisEmbeddingCache(redis_client))
         try:

@@ -1,13 +1,13 @@
 {
   "run": {
-    "started": "2026-11-21T04:16:31+00:00",
-    "seconds": 369.6424102918245,
-    "git": "c5683c7+dirty",
+    "started": "2026-11-23T03:05:12+00:00",
+    "seconds": 409.5661222077906,
+    "git": "4c7397b+dirty",
     "subset": "full",
     "only": null,
     "prompts": [
       "triage/v2",
-      "resolution/v10",
+      "resolution/v11",
       "handoff_summary/v1"
     ],
     "judge": "judge/v2",
@@ -20,7 +20,7 @@
       "embed": "voyage-4",
       "rerank": "rerank-3"
     },
-    "total_cost_usd": 1.270298,
+    "total_cost_usd": 1.379925,
     "baseline": true,
     "rerun": true,
     "rules_decided": [
@@ -53,28 +53,28 @@
       "flaky": 0,
       "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.100796,
-      "cost_per_case_usd": 0.00629975,
-      "turn_seconds_p50": 4.39,
-      "turn_seconds_p95": 8.3
+      "cost_usd": 0.097604,
+      "cost_per_case_usd": 0.00610025,
+      "turn_seconds_p50": 4.7,
+      "turn_seconds_p95": 8.16
     },
     "golden": {
-      "cases": 19,
+      "cases": 20,
       "skipped": 0,
-      "passed": 19,
-      "flaky": 1,
+      "passed": 20,
+      "flaky": 0,
       "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.218913,
-      "cost_per_case_usd": 0.011521736842105263,
-      "correctness": 4.79,
-      "groundedness": 4.79,
-      "tone": 4.11,
+      "cost_usd": 0.282684,
+      "cost_per_case_usd": 0.0141342,
+      "correctness": 4.8,
+      "groundedness": 4.9,
+      "tone": 4.1,
       "intent_accuracy": 1.0,
-      "resolved_by_ai": 17,
-      "cost_per_resolution_usd": 0.012877235294117648,
-      "turn_seconds_p50": 4.63,
-      "turn_seconds_p95": 7.09
+      "resolved_by_ai": 18,
+      "cost_per_resolution_usd": 0.015704666666666665,
+      "turn_seconds_p50": 4.91,
+      "turn_seconds_p95": 8.66
     },
     "triage": {
       "cases": 192,
@@ -83,11 +83,11 @@
       "flaky": 0,
       "pass_rate": 1.0,
       "policy_violations": 0,
-      "cost_usd": 0.009166,
-      "cost_per_case_usd": 4.7739583333333336e-05,
+      "cost_usd": 0.009227,
+      "cost_per_case_usd": 4.8057291666666666e-05,
       "intent_accuracy": 1.0,
-      "turn_seconds_p50": 0.71,
-      "turn_seconds_p95": 1.23
+      "turn_seconds_p50": 1.04,
+      "turn_seconds_p95": 2.11
     }
   }
 }

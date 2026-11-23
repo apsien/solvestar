@@ -43,7 +43,7 @@ def test_other_links_are_removed() -> None:
     assert result.cited == [ARTICLE]
 
 
-def test_the_resolution_prompt_for_chat_is_v8s_and_email_has_its_own_lines() -> None:
+def test_the_resolution_prompt_for_chat_is_v8s_with_v11s_rule_and_email_has_its_own_lines() -> None:
     tenant = load_tenant_configs(REPO_ROOT / "config" / "tenants")[0]
     prompts = REPO_ROOT / "config" / "prompts"
     v8 = load_prompt(prompts, "resolution", tenant, tenant.policy, prompts / "resolution/v8.md")
@@ -51,7 +51,14 @@ def test_the_resolution_prompt_for_chat_is_v8s_and_email_has_its_own_lines() -> 
     chat = load_prompt(prompts, "resolution", tenant, tenant.policy)
     email = load_prompt(prompts, "resolution", tenant, tenant.policy, channel="email")
 
-    assert chat.text == v8.text  # so chat's behaviour and eval baselines are v8's
+    # Chat's is v8's, with v11's rule on saying a code was sent (v9 and v10 changed email only).
+    accepted = "make the change once the code is accepted."
+    code_rule = (
+        " Sending it means calling `send_verification_code`: say a code has been sent only after"
+        " that tool's result says so, in this conversation. If you haven't called it, don't"
+        " mention a sent code; call it first."
+    )
+    assert chat.text == v8.text.replace(accepted, accepted + code_rule)
     assert "You answer the store's customers by email." in email.text
     assert "Ask them to reply with the code" in email.text
     assert "everything you write in a turn is sent as one email" in email.text

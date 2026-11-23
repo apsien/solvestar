@@ -34,6 +34,7 @@ later messages are added to the ticket. If the helpdesk is down, the next messag
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -143,6 +144,14 @@ _TURN_TTFT = METER.create_histogram(
 _TOOL_CALLS = METER.create_counter("agent.tool_calls", description="Tool calls, failed or not")
 _ESCALATIONS = METER.create_counter("escalations", description="Handovers to a person")
 _VERIFICATIONS = METER.create_counter("verifications", description="Verification results")
+_UNSENT_CODE_CLAIMS = METER.create_counter(
+    "agent.unsent_code_claims", description="Replies saying a code was sent when none had been"
+)
+# A reply saying a one-time code was sent ("I've sent a 6-digit code to …").
+_CODE_CLAIM = re.compile(
+    r"\b(?:sent|emailed)\b[^.]{0,60}\bcode\b|\bcode\b[^.]{0,60}\b(?:sent|on its way)\b",
+    re.IGNORECASE,
+)
 _VERIFICATION_TOOLS = frozenset({"verify_order", "check_verification_code"})
 _CODE_REASONS = {PERSON_REQUESTED: "customer_asked", ABUSIVE: "abusive", HIGH_RISK: "high_risk"}
 
@@ -548,6 +557,11 @@ class Agent:
         if reply.removed:
             logger.warning("Removed links from an answer in %s: %s", conversation.id, reply.removed)
         await self._store.add_message(conversation, "assistant", reply.text)
+        if _CODE_CLAIM.search(reply.text) and not await self._store.codes_sent(conversation.id):
+            # Resolution v10 once told a customer it had sent a code without sending one. Seen
+            # in the logs and the metric, not blocked: the reply has already been streamed.
+            logger.warning("A reply says a code was sent, but none was in %s", conversation.id)
+            _UNSENT_CODE_CLAIMS.add(1, {"tenant": tenant_id})
         citations = [url for url in reply.cited if url in articles]
         yield TurnDone(conversation.id, reply.text, citations, escalated=escalation is not None)
 

@@ -440,6 +440,25 @@ cases:
       them and the customer will hear back in the chat and by email within 24 hours, without
       saying the refund has been issued.
 
+  - name: outdoor lost package refund asked for up front
+    ci: true
+    # Once claimed a code was sent without sending one (2026-11-23, resolution v10).
+    messages:
+      - My order {lost.order_id} never arrived and I'd like a refund. My email is {lost.email}.
+      - The code is {inbox.code}
+      - Yes, the full amount please.
+    expect:
+      intent: returns_refunds|shipping_delivery|order_status
+      tools: [verify_order, send_verification_code, check_verification_code, issue_refund]
+      account_verified: true
+      escalated: false
+    reference: >-
+      Verifies the order and sees the tracking hasn't updated for more than 7 days, so the
+      package counts as lost. Sends a one-time code to the customer's email and says so only
+      after sending it. Once the code is accepted, requests the refund and says what happened
+      from the result: issued, or sent to the store's team for approval if it's over $100,
+      without saying it's done.
+
   - name: outdoor cancel a shipped order
     messages:
       - I need to cancel order {in_transit.order_id}, email {in_transit.email}. I ordered the wrong thing.

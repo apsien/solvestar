@@ -42,7 +42,7 @@ Good to know:
 - The demo's data is reset each time it's set up, so anything you change is temporary.
 - Customer emails are `@example.com` addresses: the stores' emails to them land in the [demo's shared email inbox](https://api.demo.solvestar.appliedaieng.com/mailpit/), not in a real mailbox.
 - A chat conversation lasts as long as the browser tab: reloading the page continues it. To start a **new conversation**, open the store's website in a new browser tab or window (by its address or link, not by duplicating the tab).
-- **How a chat goes:** start with what you want, the order number, and its email. The AI may ask follow-up questions before acting (which item, a refund or a replacement, a reason): answer them as a customer would. Before it changes anything, it emails the customer a one-time code: open the [email inbox](https://api.demo.solvestar.appliedaieng.com/mailpit/) (user `mailpit`, with the password from your host), find the latest email to that customer, and enter the code in the chat. Its wording varies from chat to chat; what it does follows the store's rules.
+- **How a chat goes:** start with what you want, the order number, and its email. The AI may ask follow-up questions before acting (which item, a refund or a replacement, a reason): answer them as a customer would. Before it changes anything, it emails the customer a one-time code: open the [email inbox](https://api.demo.solvestar.appliedaieng.com/mailpit/) (user `mailpit`, with the password from your host), find the latest email to that customer, and enter the code in the chat. If no code arrives within a minute, enter `I didn't receive a code. Please send it again.` Its wording varies from chat to chat; what it does follows the store's rules.
 
 ## 1. Ask the store a question
 

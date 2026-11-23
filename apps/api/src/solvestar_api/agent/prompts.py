@@ -27,7 +27,7 @@ from solvestar_api.tenants.config import TenantConfig
 from solvestar_policy.facts import ACTIONS
 from solvestar_policy.rules import Policy
 
-PROMPT_VERSIONS = {"triage": "v2", "resolution": "v10", "handoff_summary": "v1"}
+PROMPT_VERSIONS = {"triage": "v2", "resolution": "v11", "handoff_summary": "v1"}
 ACTION_TITLES = {
     "cancel_order": "Cancelling an order (`cancel_order`)",
     "update_shipping_address": "Changing the shipping address (`update_shipping_address`)",

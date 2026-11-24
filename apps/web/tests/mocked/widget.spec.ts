@@ -200,6 +200,23 @@ test("too many messages: asks to wait, and Retry sends the same message", async 
   expect(retry.client_message_id).toBe(first.client_message_id);
 });
 
+test("a busy service: says so, and Retry sends the same message", async ({ page }) => {
+  const chat = await mockChat(page, {
+    replies: [{ status: 503, detail: "The assistant is busy; try again in a moment" }, answer("Hello!")],
+  });
+  await page.goto(WIDGET_URL);
+  await page.getByRole("textbox", { name: "Message" }).fill("Hi");
+  await page.keyboard.press("Enter");
+
+  await expect(failure(page)).toContainText("The assistant is busy right now");
+  await page.getByRole("button", { name: "Retry" }).click();
+
+  await expect(page.getByText("Hello!")).toBeVisible();
+  await expect(failure(page)).toHaveCount(0);
+  const [first, retry] = chat.messages();
+  expect(retry.client_message_id).toBe(first.client_message_id);
+});
+
 test("a dropped connection: Retry finds the reply already recorded", async ({ page }) => {
   // The first send's connection drops; the server still answered it, so the retry (same id)
   // is a duplicate, and the widget reloads the conversation instead.

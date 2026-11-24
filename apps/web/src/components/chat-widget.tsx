@@ -44,6 +44,7 @@ const POLL_MS = 5000;
 const UNREACHABLE = "We couldn't reach the chat service. Check your connection and try again.";
 const TOO_FAST = "You're sending messages quickly. Please wait a moment, then try again.";
 const STILL_REPLYING = "Still replying to your previous message. Try again in a moment.";
+const BUSY = "The assistant is busy right now. Please try again in a moment.";
 
 type Message = {
   id: string;
@@ -238,6 +239,8 @@ export function ChatWidget({ apiUrl, widgetKey }: { apiUrl: string; widgetKey: s
         return send(outgoing, true, true);
       } else if (caught instanceof ChatError && caught.status === 429) {
         setFailure({ message: TOO_FAST, retry: outgoing });
+      } else if (caught instanceof ChatError && caught.status === 503) {
+        setFailure({ message: BUSY, retry: outgoing });
       } else {
         setFailure({ message: UNREACHABLE, retry: outgoing });
       }

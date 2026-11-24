@@ -40,6 +40,10 @@ variable "replicas" {
   type = number # tasks per service (the worker, Temporal, Keycloak, and Mailpit run one)
 }
 
+variable "max_replicas" {
+  type = number # the api and gateway add tasks on CPU up to this many (4.7); replicas: none added
+}
+
 variable "db_instance_class" {
   type = string
 }

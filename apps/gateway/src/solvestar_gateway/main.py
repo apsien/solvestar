@@ -14,17 +14,18 @@ import json
 import logging
 import secrets
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 import anthropic
 import httpx2
 import redis.asyncio as redis
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 from sqlalchemy.ext.asyncio import create_async_engine
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 import solvestar_telemetry as telemetry
 from solvestar_gateway.config import load_config, load_tenants
@@ -65,6 +66,27 @@ ERROR_STATUS = {
 }
 
 logger = logging.getLogger(__name__)
+
+
+class ServiceKey:
+    """Calls to /v1/ need SolveStar's service key (Authorization: Bearer). Plain ASGI rather
+    than an http middleware, which adds work to every chunk of a stream (4.7)."""
+
+    def __init__(self, app: ASGIApp, key: str):
+        self._app = app
+        self._expected = f"Bearer {key}".encode()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"].startswith("/v1/"):
+            sent = next((v for k, v in scope["headers"] if k == b"authorization"), b"")
+            if not secrets.compare_digest(sent, self._expected):
+                refused = JSONResponse(
+                    {"error": {"type": "unauthorized", "message": "Missing or wrong service key"}},
+                    status_code=401,
+                )
+                await refused(scope, receive, send)
+                return
+        await self._app(scope, receive, send)
 
 
 NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
@@ -135,7 +157,10 @@ def create_app(
             )
         config = load_config(settings.routes_file, settings.pricing_file)
         tenants = load_tenants(settings.tenants_dir, config)
-        engine = create_async_engine(settings.database_url, pool_pre_ping=True)
+        # Ten kept open, as in the api (4.7).
+        engine = create_async_engine(
+            settings.database_url, pool_pre_ping=True, pool_size=10, max_overflow=10
+        )
         telemetry.instrument_engine(engine)
         anthropic_key = settings.anthropic_api_key
         anthropic_client = anthropic.AsyncAnthropic(
@@ -193,20 +218,8 @@ def create_app(
     app = FastAPI(title="SolveStar LLM Gateway", lifespan=lifespan)
     telemetry.instrument_app(app)
 
-    @app.middleware("http")
-    async def authenticate(
-        request: Request, call_next: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
-        if api_key is not None and request.url.path.startswith("/v1/"):
-            sent = request.headers.get("authorization", "")
-            if not secrets.compare_digest(
-                sent.encode(), f"Bearer {api_key.get_secret_value()}".encode()
-            ):
-                return JSONResponse(
-                    {"error": {"type": "unauthorized", "message": "Missing or wrong service key"}},
-                    status_code=401,
-                )
-        return await call_next(request)
+    if api_key is not None:
+        app.add_middleware(ServiceKey, key=api_key.get_secret_value())
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

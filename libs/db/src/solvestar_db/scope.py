@@ -14,6 +14,7 @@ reading every tenant's rows. The scope is a context variable, so it follows the 
 set it, including tasks it starts, and concurrent requests each have their own.
 """
 
+import functools
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -98,11 +99,16 @@ def _scope_statement(state: ORMExecuteState) -> None:
     scope = current_scope()
     if isinstance(scope, _System) or not (state.is_select or state.is_update or state.is_delete):
         return
-    state.statement = state.statement.options(
-        *(
-            with_loader_criteria(owned, lambda cls: cls.tenant_id == scope, include_aliases=True)
-            for owned in TENANT_OWNED
-        )
+    state.statement = state.statement.options(*_criteria(scope))
+
+
+@functools.lru_cache(maxsize=1024)
+def _criteria(tenant_id: str) -> tuple[Any, ...]:
+    """A tenant's criteria, one per tenant-owned table, made once: making them for every
+    statement was a tenth of the api's CPU under load (4.7)."""
+    return tuple(
+        with_loader_criteria(owned, lambda cls: cls.tenant_id == tenant_id, include_aliases=True)
+        for owned in TENANT_OWNED
     )
 
 

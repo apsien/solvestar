@@ -8,6 +8,7 @@ multi_az                 = true
 fargate_spot             = false
 cpu_architecture         = "ARM64"
 replicas                 = 2
+max_replicas             = 6
 db_instance_class        = "db.t4g.small"
 db_backup_retention_days = 1 # 7 on a paid plan (DESIGN.md §19.3); AWS's free plan allows 1.
 redis_node_type          = "cache.t4g.small"

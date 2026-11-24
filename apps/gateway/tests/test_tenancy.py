@@ -29,7 +29,13 @@ from solvestar_gateway.config import (
     load_tenants,
 )
 from solvestar_gateway.executor import CallContext, GatewayError
-from solvestar_gateway.limits import BudgetGuard, LimitReached, MeteredSpend, RedisRateLimiter
+from solvestar_gateway.limits import (
+    SPEND_MAX_AGE_S,
+    BudgetGuard,
+    LimitReached,
+    MeteredSpend,
+    RedisRateLimiter,
+)
 from solvestar_gateway.main import create_app
 from solvestar_gateway.settings import Settings
 
@@ -140,6 +146,29 @@ async def test_the_share_of_each_hard_budget_used_is_reported(
     assert ({"tenant": OUTDOOR, "period": "daily"}, 1.0) in used
     assert ({"tenant": HOME, "period": "daily"}, 0.3) in used
     assert not [a for a, _ in used if a["period"] == "monthly"]  # no hard monthly budget
+
+
+async def test_the_spend_is_read_again_only_after_a_few_seconds() -> None:
+    spent = Spent({OUTDOOR: "6.00"})
+    reads: list[str] = []
+    since = spent.since
+
+    async def counted(tenant_id: str, day: datetime, month: datetime) -> tuple[Decimal, Decimal]:
+        reads.append(tenant_id)
+        return await since(tenant_id, day, month)
+
+    spent.since = counted  # type: ignore[method-assign]
+    clock = [100.0]
+    guard = BudgetGuard(spent, now=lambda: NOW, clock=lambda: clock[0])
+
+    await guard.check(OUTDOOR, LIMITED)
+    spent.daily[OUTDOOR] = Decimal("20.00")
+    await guard.check(OUTDOOR, LIMITED)  # within SPEND_MAX_AGE_S: the spend read before
+    clock[0] += SPEND_MAX_AGE_S
+    with pytest.raises(LimitReached):
+        await guard.check(OUTDOOR, LIMITED)
+
+    assert reads == [OUTDOOR, OUTDOOR]
 
 
 async def test_the_spend_is_read_per_tenant_for_the_day_and_month(

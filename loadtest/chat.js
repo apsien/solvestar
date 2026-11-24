@@ -36,6 +36,7 @@ const QUESTIONS = [
 const replyTime = new Trend("reply_time", true);
 const replyFailed = new Rate("reply_failed");
 const rateLimited = new Counter("rate_limited");
+const busy = new Counter("busy"); // refused at once by a full api task (503)
 
 function steady(exec) {
   return {
@@ -105,6 +106,7 @@ function send(store, conversation, text) {
     timeout: "120s",
   });
   if (res.status === 429) rateLimited.add(1, { name: "message" });
+  if (res.status === 503) busy.add(1);
   const body = res.body || "";
   const ok = res.status === 200 && body.includes("event: done") && !body.includes("event: error");
   check(res, { "reply finished": () => ok });

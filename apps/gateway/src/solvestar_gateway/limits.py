@@ -4,7 +4,9 @@ Budgets: what a tenant has spent today and this month (UTC) is read from the met
 so it counts every call the gateway made for it, from any caller. Past a soft limit a
 warning is logged, once per period; at a hard limit calls are refused (`budget_exceeded`)
 until the period ends. A call that starts under the limit may take the spend a little past
-it. If the spend can't be read, the call goes ahead (logged).
+it. If the spend can't be read, the call goes ahead (logged). The spend is read at most every
+SPEND_MAX_AGE_S seconds per tenant (4.7: summing a month's metering on every call grew with
+traffic), so calls in those seconds may also take it a little past a limit.
 
 Rate limits: calls per minute per tenant, as fixed one-minute windows in Redis. If Redis is
 unavailable, calls go ahead (logged), as with the chat endpoint's limits.
@@ -28,6 +30,8 @@ from solvestar_gateway.config import Budget, Budgets, TenantSettings
 from solvestar_telemetry import METER
 
 logger = logging.getLogger(__name__)
+
+SPEND_MAX_AGE_S = 5.0
 
 
 class LimitReached(Exception):
@@ -61,9 +65,17 @@ class MeteredSpend:
 
 
 class BudgetGuard:
-    def __init__(self, spend: Spend, now: Callable[[], datetime] = lambda: datetime.now(UTC)):
+    def __init__(
+        self,
+        spend: Spend,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self._spend = spend
         self._now = now
+        self._clock = clock
+        # tenant -> (when it was read, the day it was read for, daily, monthly)
+        self._read: dict[str, tuple[float, datetime, Decimal, Decimal]] = {}
         self._warned: set[tuple[str, str, str]] = set()  # (tenant, period, period start)
         # (tenant, period) -> the share of its hard budget spent, at the last check.
         self.used: dict[tuple[str, str], float] = {}
@@ -77,11 +89,16 @@ class BudgetGuard:
         now = self._now()
         day = now.replace(hour=0, minute=0, second=0, microsecond=0)
         month = day.replace(day=1)
-        try:
-            daily, monthly = await self._spend.since(tenant_id, day, month)
-        except Exception:
-            logger.exception("Couldn't read %s's spend; allowing the call", tenant_id)
-            return
+        read = self._read.get(tenant_id)
+        if read is not None and read[1] == day and self._clock() - read[0] < SPEND_MAX_AGE_S:
+            daily, monthly = read[2], read[3]
+        else:
+            try:
+                daily, monthly = await self._spend.since(tenant_id, day, month)
+            except Exception:
+                logger.exception("Couldn't read %s's spend; allowing the call", tenant_id)
+                return
+            self._read[tenant_id] = (self._clock(), day, daily, monthly)
         self._against(tenant_id, "daily", day, daily, budgets.daily)
         self._against(tenant_id, "monthly", month, monthly, budgets.monthly)
 

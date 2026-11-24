@@ -139,7 +139,21 @@ _TURN_TTFT = METER.create_histogram(
     "conversation.turn.ttft",
     unit="ms",
     description="Time to the first text the customer sees",
-    explicit_bucket_boundaries_advisory=[100, 250, 500, 750, 1000, 1500, 2000, 3000, 5000],
+    # Up to 15 s, so slow first words under load are told apart (4.7).
+    explicit_bucket_boundaries_advisory=[
+        100,
+        250,
+        500,
+        750,
+        1000,
+        1500,
+        2000,
+        3000,
+        5000,
+        7500,
+        10000,
+        15000,
+    ],
 )
 _TOOL_CALLS = METER.create_counter("agent.tool_calls", description="Tool calls, failed or not")
 _ESCALATIONS = METER.create_counter("escalations", description="Handovers to a person")

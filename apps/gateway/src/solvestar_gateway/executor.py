@@ -14,6 +14,7 @@ them there and deletes them from what goes to Tempo); embed and rerank calls, on
 """
 
 import asyncio
+import functools
 import json
 import time
 import uuid
@@ -520,8 +521,7 @@ class Executor:
         numbers masked. Only when the span is exported."""
         span = self._spans.get(call.call_id)
         if span is not None and span.is_recording():
-            text = json.dumps(value, ensure_ascii=False, default=str)
-            span.set_attribute(f"langfuse.observation.{which}", mask(redact(text).text))
+            span.set_attribute(f"langfuse.observation.{which}", _masked_json(value))
 
     def _params(self, route: Route, target: Target, request: dict[str, Any]) -> dict[str, Any]:
         params = {"max_tokens": route.max_tokens, **request}
@@ -602,6 +602,33 @@ class _StreamUsage:
 
     def content(self) -> list[dict[str, Any]]:
         return [self._blocks[index] for index in sorted(self._blocks)]
+
+
+_REPEATED = frozenset({"system", "tools"})  # the same on every call of a route
+
+
+def _masked_json(value: Any) -> str:
+    """`value` as JSON, masked. A request's system prompt and tools, the same on every call,
+    are masked only the first time (4.7: masking whole requests was a tenth of the gateway's
+    CPU); the rest, with the customer's words, every time and never kept."""
+    if not isinstance(value, dict):
+        return _masked(_json(value))
+    parts = (
+        f"{json.dumps(key)}: {(_masked_once if key in _REPEATED else _masked)(_json(part))}"
+        for key, part in value.items()
+    )
+    return "{" + ", ".join(parts) + "}"
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _masked(text: str) -> str:
+    return mask(redact(text).text)
+
+
+_masked_once = functools.lru_cache(maxsize=32)(_masked)
 
 
 def _outcome(stop_reason: str | None) -> Outcome:

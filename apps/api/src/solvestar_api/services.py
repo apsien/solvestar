@@ -64,7 +64,9 @@ class Services:
 async def build_services(settings: Settings | None = None) -> AsyncIterator[Services]:
     settings = settings or Settings()
     tenants = {config.id: config for config in load_tenant_configs(settings.tenants_dir)}
-    engine = create_async_engine(settings.database_url)
+    # Ten kept open: with SQLAlchemy's five, the busier moments of a load test opened and
+    # closed the overflow connections over and over (4.7).
+    engine = create_async_engine(settings.database_url, pool_size=10, max_overflow=10)
     telemetry.instrument_engine(engine)
     # Ingestion embeds up to 64 chunks per call; allow for retries inside the gateway.
     if settings.gateway_api_key is None:

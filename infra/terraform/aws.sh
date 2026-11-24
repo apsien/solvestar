@@ -160,6 +160,10 @@ case "${1:-}" in
   status)
     profile="${2:?profile: demo, staging, or production}"
     init env "env/$profile.tfstate"
+    if [[ "$(terraform -chdir=env output -json)" == "{}" ]]; then
+      echo "Environment $profile isn't deployed (make aws-up PROFILE=$profile)."
+      exit 0
+    fi
     status "$profile"
     ;;
   down)

@@ -13,7 +13,7 @@ Where the code is:
 | The store's policy and its facts | `libs/policy`, `config/tenants/<store>/policy.yaml` |
 | The prompt's rules on using them | `config/prompts/resolution/v11.md` |
 | The connections to the store's systems | `libs/adapters` (`eastwind.py`), through the ports in `libs/domain` |
-| A store's order tools from its MCP server (item 4.8, ADR-016) | `agent/mcp_tools.py` (as the model sees them), `libs/adapters` (`mcp.py`, `eastwind_mcp.py`), the reviewed copy `config/mcp/eastwind.json`, the simulated store's server `apps/eastwind-mock` (`mcp_server.py`) |
+| A store's order tools from its MCP server (item 4.8, ADR-016; how it works: [MCP.md](MCP.md)) | `agent/mcp_tools.py` (as the model sees them), `libs/adapters` (`mcp.py`, `eastwind_mcp.py`), the reviewed copy `config/mcp/eastwind.json`, the simulated store's server `apps/eastwind-mock` (`mcp_server.py`) |
 
 ## 1. Where the tools sit
 

@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     # The helpdesk's webhooks: store -> where to send a ticket's changes and the secret to
     # sign them with, as JSON in EASTWIND_WEBHOOKS. A store not listed sends none.
     webhooks: dict[str, Webhook] = {}
+    # The MCP server's bearer tokens: store -> token, as JSON in EASTWIND_MCP_TOKENS. None
+    # set: no MCP server.
+    mcp_tokens: dict[str, str] = {}
 
     # Fault injection, for testing how SolveStar handles an unreliable customer system.
     fault_latency_ms: int = 0

@@ -21,6 +21,7 @@ Each ADR records one significant decision: the context, the decision, the altern
 | [013](013-customer-hosted-aws-terraform-profiles.md) | Customer-hosted AWS deployment with Terraform profiles | Accepted |
 | [014](014-step-up-customer-verification.md) | Step-up customer verification | Accepted |
 | [015](015-pii-classes-and-masking.md) | PII classes and masking strategy | Accepted |
+| [016](016-mcp-for-store-tools.md) | A store's order tools from its MCP server, pinned and checked | Accepted |
 
 ## Template
 

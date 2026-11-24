@@ -88,6 +88,11 @@ packages = [
     "solvestar_worker",
 ]
 
+# jsonschema (from mcp) has no type hints of its own; its stubs would be another dependency.
+[[tool.mypy.overrides]]
+module = ["jsonschema", "jsonschema.*"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 testpaths = ["apps", "libs", "evals"]
 addopts = "--import-mode=importlib"

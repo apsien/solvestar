@@ -15,11 +15,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, TypeVar
 
 import httpx2
 from kb_fakes import FakeGateway
 
+from solvestar_adapters.eastwind_mcp import EastwindMcpActions
+from solvestar_adapters.mcp import McpTools, load_pins
 from solvestar_api.gateway import GatewayClient
 from solvestar_domain.errors import ActionRejected, UpstreamError
 from solvestar_domain.models import (
@@ -465,15 +468,37 @@ class FakeSystems:
     commerce_system: FakeCommerce = field(default_factory=FakeCommerce)
     helpdesk_system: FakeHelpdesk = field(default_factory=FakeHelpdesk)
     notifications_system: FakeNotifications = field(default_factory=FakeNotifications)
+    store_tools: dict[str, Any] = field(default_factory=dict)  # the stores on MCP
 
     def commerce(self, tenant_id: str) -> FakeCommerce:
         return self.commerce_system
 
-    def order_actions(self, tenant_id: str) -> FakeCommerce:
-        return self.commerce_system
+    def order_actions(self, tenant_id: str) -> FakeCommerce | EastwindMcpActions:
+        tools = self.store_tools.get(tenant_id)
+        return EastwindMcpActions(tools) if tools else self.commerce_system
 
     def helpdesk(self, tenant_id: str) -> FakeHelpdesk:
         return self.helpdesk_system
 
     def notifications(self, tenant_id: str) -> FakeNotifications:
         return self.notifications_system
+
+    def order_tools(self, tenant_id: str) -> McpTools | None:
+        return self.store_tools.get(tenant_id)
+
+
+class FakeStoreTools:
+    """A store's tools on its MCP server (item 4.8): the reviewed copy, and given results.
+    `failure`: raised by every call, as the client raises when the server can't answer."""
+
+    def __init__(self, results: dict[str, Any] | None = None, failure: Exception | None = None):
+        self.pins = load_pins(Path(__file__).parents[3] / "config" / "mcp" / "eastwind.json")
+        self.results = results or {}
+        self.failure = failure
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((name, arguments))
+        if self.failure is not None:
+            raise self.failure
+        return self.results[name]

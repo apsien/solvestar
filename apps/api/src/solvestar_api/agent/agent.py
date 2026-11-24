@@ -47,6 +47,7 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from solvestar_adapters.mcp import McpTools, ToolRefused
 from solvestar_api.agent.accounts import (
     CODE_LIFETIME,
     CODE_SENT,
@@ -62,6 +63,7 @@ from solvestar_api.agent.accounts import (
 )
 from solvestar_api.agent.actions import ActionExecutor
 from solvestar_api.agent.citations import filter_links
+from solvestar_api.agent.mcp_tools import definitions as mcp_definitions
 from solvestar_api.agent.notes import StepText, without_note
 from solvestar_api.agent.orders import (
     MAX_ORDER_VERIFICATION_FAILURES,
@@ -304,6 +306,14 @@ class Agent:
         self._tenants = tenants
         self._settings = settings
         self._prompts: dict[tuple[str, str, int, str], Prompt] = {}
+        # Each store's tools: SolveStar's own, or with the order tools from the store's MCP
+        # server (mcp_tools.py).
+        self._definitions = {}
+        for tenant_id in tenants:
+            store_tools = systems.order_tools(tenant_id)
+            self._definitions[tenant_id] = (
+                mcp_definitions(dict(store_tools.pins)) if store_tools else DEFINITIONS
+            )
 
     async def handle_message(self, message: InboundMessage) -> AsyncIterator[AgentEvent]:
         """The agent's turn on a customer's message, in a conversation.turn span (DESIGN.md
@@ -832,6 +842,9 @@ class Agent:
         customer_id = await self._store.account_customer_id(conversation.id)
         if customer_id is None:
             return _failed(block, NOT_ACCOUNT_VERIFIED)
+        store_tools = self._systems.order_tools(conversation.tenant_id)
+        if store_tools is not None:
+            return await self._served(store_tools, block, {"customer_id": customer_id})
         try:
             orders = await self._systems.commerce(conversation.tenant_id).list_orders(
                 customer_id, RECENT_ORDERS
@@ -853,6 +866,9 @@ class Agent:
         account = None if verified else await self._store.account_customer_id(conversation.id)
         if not verified and account is None:
             return _failed(block, NOT_VERIFIED)
+        store_tools = self._systems.order_tools(conversation.tenant_id)
+        if store_tools is not None and verified:
+            return await self._served(store_tools, block, {"order_id": order_id})
         try:
             order = await self._systems.commerce(conversation.tenant_id).get_order(order_id)
         except UpstreamError:
@@ -862,6 +878,8 @@ class Agent:
             return _failed(block, NOT_VERIFIED)
         if order is None:
             return _failed(block, f"Order {order_id} was not found.")
+        if store_tools is not None:  # the account's own order, checked with the store's API
+            return await self._served(store_tools, block, {"order_id": order_id})
         if block["name"] == "get_order":
             view = order_view(order, datetime.now(UTC))
         else:
@@ -870,6 +888,28 @@ class Agent:
         return _ToolOutcome(
             block["name"], _tool_result(block["id"], content), False, f"{order.id}: {order.status}"
         )
+
+    async def _served(
+        self, store_tools: McpTools, block: dict[str, Any], arguments: dict[str, Any]
+    ) -> _ToolOutcome:
+        """A read tool on the store's MCP server, once SolveStar's checks have passed: its
+        result, checked against the reviewed copy, is what the model reads."""
+        try:
+            result = await store_tools.call(block["name"], arguments)
+        except ToolRefused as exc:
+            if exc.code == "order_not_found":
+                return _failed(block, f"Order {arguments.get('order_id')} was not found.")
+            return _failed(block, f"The store refused: {exc.message}")
+        except UpstreamError:
+            logger.warning("%s failed on the store's MCP server", block["name"], exc_info=True)
+            return _failed(block, ORDER_SYSTEM_DOWN)
+        content = json.dumps(result, ensure_ascii=False)
+        if "orders" in result:
+            summary = f"{len(result['orders'])} orders"
+        else:
+            status = result.get("status", result.get("order_status"))
+            summary = f"{result.get('order_id')}: {status}"
+        return _ToolOutcome(block["name"], _tool_result(block["id"], content), False, summary)
 
     async def _escalate_by_code(
         self, conversation: Conversation, reason: str, answer: list[str] | None = None
@@ -1100,7 +1140,7 @@ class Agent:
             "system": [
                 {"type": "text", "text": prompt.text, "cache_control": {"type": "ephemeral"}}
             ],
-            "tools": [tool for tool in DEFINITIONS if agent.allows(tool["name"])],
+            "tools": [tool for tool in self._definitions[tenant_id] if agent.allows(tool["name"])],
             "thinking": {"type": "adaptive"},
             "cache_control": {"type": "ephemeral"},
             "messages": transcript,

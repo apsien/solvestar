@@ -52,7 +52,9 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 4. AWS deployment | Done |
 | 4 | 5. Domain and email | Part A done; part B (SES email) last, after Phase 5 |
 | 4 | 6. Observability on AWS | Done |
-| 4 | 7. Load and failure testing | Next |
+| 4 | 7. Load and failure testing | Parts A and B done; parts C to E after 4.9 |
+| 4 | 8. MCP for the store's systems | Next |
+| 4 | 9. Site analytics | After 4.8 |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
 
 ---
@@ -2107,6 +2109,8 @@ Built in two parts, each on its own branch and merged separately:
 | 4.5 Domain and email | SolveStar's own addresses under appliedaieng.com (Route 53, ACM, CloudFront); email in and out through SES | Each environment on its fixed HTTPS addresses; an email sent to a demo store is answered |
 | 4.6 Observability on AWS | The local observability stack (collector, Prometheus and alerts, Loki, Tempo, Grafana) in each AWS environment, Grafana signed in through Keycloak | A supervisor sees the dashboards, traces, logs, and alerts of their own chats on the demo; an alert is emailed to the demo's inbox |
 | 4.7 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
+| 4.8 MCP for the store's systems | The store's orders, email, and helpdesk reached through MCP: the simulated store as an MCP server, an MCP adapter in the api beside the REST one; the model's tools and SolveStar's checks unchanged | The tests and evals pass with either adapter |
+| 4.9 Site analytics | Visitor counts for the shared sites, without cookies or names: visitors, countries, pages, referrers, per-person `?ref=` links (Umami in the observability task); CloudFront's reports; GitHub's traffic counts kept past their 14 days | Visitors by country and page for the demo; GitHub traffic history kept |
 
 ### 4.1 Instrumentation: Done
 
@@ -2711,4 +2715,36 @@ Built in two parts, each on its own branch and merged separately:
 - **The budget check grows with traffic:** before each model call the gateway sums the store's metering rows for the month (6 ms at 14,000 rows; a month of real traffic would have hundreds of thousands).
 - **The first-words histogram ends at 5 seconds,** so slower first words all show as 5.
 - **Different from the design above:** `RATE` is new conversations a minute (k6 takes whole numbers); `make load-down` removes the stack and its data.
-- **Next, part B (new):** the hot spots found by profiling (py-spy, in the throwaway containers only), the budget total kept in Redis, a quick refusal when an api task is full, autoscaling on CPU, larger histogram buckets; then the same runs again. The parts planned as B to D become C to E.
+- **Next, part B (new):** the hot spots found by profiling (py-spy, in the throwaway containers only), the budget total kept in Redis, a quick refusal when an api task is full, autoscaling on CPU, larger histogram buckets; then the same runs again. The parts planned as B to D become C to E, done after 4.8 (MCP) and 4.9 (site analytics), so production runs once for all three.
+
+**Part B: results** (`feat/load-fixes`, 2026-11-24), the same runs on the same machine and limits:
+
+| | Part A | Part B |
+|---|---|---|
+| 30 a minute: reply p95 / failed | 15.5 s / 0% | 6.5 s / 0% |
+| 60 a minute: reply p95 / failed | 21 s / 0% | 8.7 s / 0% |
+| 60 a minute: CPU gateway / api / Postgres (of their limits) | over 100% / about 80% / about 35% | 68% / 72% / 22% |
+| Most turns a second with a reply p95 under 10 s | about 2 | about 3.4 |
+| Ramp: what the customers turned away got | 4,411 errors, after waits of up to 2 minutes | 6,285 immediate "busy, try again" answers; 3 other failures |
+| Ramp: database pool timeouts | 2,173 | 17 |
+
+- **The gateway's hot spots, found with py-spy:** masking each request's payload for its trace (about 12% of its CPU; now the system prompt and tools, the same in every call, are masked once and kept); the budget check (about 10%; the store's spend is now read at most every 5 seconds per gateway task, not in every call); the HTTP middleware (now a plain ASGI one).
+- **The api's hot spot:** the tenant filter built for every statement (about 9%; now built once per tenant, 0.225 → 0.027 ms a statement).
+- **Database pools** of 10 plus 10 overflow for the api and the gateway.
+- **A quick refusal when an api task is full:** past `CHAT_MAX_TURNS_PER_TASK` (20) turns at once, a new message gets 503 with `Retry-After: 5` at once; the widget says the assistant is busy and offers Retry. Counted in `chat.busy_refusals`.
+- **Autoscaling on CPU** for the api and the gateway (target 60%): production 2 to 6 tasks; demo and staging stay at 1. Tested on AWS in part D.
+- **The first-words histogram** goes to 15 seconds.
+- **Different from part A's plan:** the spend is kept in each gateway task's memory for 5 seconds, not in Redis: simpler, and a store can overspend by at most about 5 seconds of calls per task.
+- **Still open:** far past capacity (minutes 6 to 13 of the ramp, about 17 refusals a second), admitted turns slow to 15–30 s, and 17 requests the cap doesn't cover (starting conversations) waited out the pool; on AWS, autoscaling adds tasks long before that. A fresh stack's first minute is slow (first words p50 about 10 s; a check on a busy machine had 25 refusals in that minute, then none): a warm-up before a task takes traffic is measured in part D. The numbers above vary with the machine's own load; part D measures on AWS.
+
+### 4.8 MCP for the store's systems
+
+**Scope:** SolveStar reaches the store's systems through MCP (Model Context Protocol): the simulated Eastwind store offers its orders, email, and helpdesk operations as an MCP server, and the api calls them through a new adapter beside the REST one. Next after 4.7 part B, before 4.9 (site analytics) and 4.7 parts C to E, so the production tests and drills cover it (decided 2026-11-24, chosen over a LangGraph experiment).
+
+**Design (to plan in full for approval):**
+- The model's tools stay as they are (docs/TOOLS.md): their list and descriptions are fixed in SolveStar's code, not read from the MCP server at run time, so a server's text never goes into the prompt.
+- Verification, policy, execution modes, and approvals stay in SolveStar, before the adapter is called.
+- A setting picks the store's adapter (REST or MCP); the same tests and evals pass with either.
+- The official `mcp` Python package (needs approval); ADR-001 and docs/TOOLS.md updated.
+
+**Estimate:** about 1–2 days; model calls only for the evals (under $1).

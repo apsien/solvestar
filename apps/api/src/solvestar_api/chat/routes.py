@@ -14,6 +14,8 @@ Every request carries the tenant's public widget key in the X-Widget-Key header.
 conversation reference is random and issued here, so holding it is what gives access to
 the conversation. A message may carry a client message id: a repeat of one already
 answered (a network retry, a double click) gets 409 instead of a second reply.
+A message that arrives while this api task runs its most turns at once
+(CHAT_MAX_TURNS_PER_TASK) gets 503 with Retry-After, at once.
 
 Reply events:
   notice     {"text"}              before the reply: card numbers, ID numbers, or passwords
@@ -61,6 +63,7 @@ from solvestar_api.tenants.config import TenantConfig
 from solvestar_api.tenants.theme import get_theme
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.channels import InboundMessage
+from solvestar_telemetry import METER
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +77,10 @@ DISCLOSURE = (
     "for a person at any time."
 )
 TALK_TO_PERSON = "I'd like to talk to a person."
+BUSY_RETRY_SECONDS = 5
+_BUSY = METER.create_counter(
+    "chat.busy_refusals", description="Messages refused because the api task was full"
+)
 ERROR_MESSAGE = "Sorry, something went wrong. Please try again in a moment."
 STATUS = {
     "search_knowledge_base": "Searching the help center…",
@@ -165,6 +172,13 @@ async def send_message(
 ) -> StreamingResponse:
     chat = _chat(request)
     tenant = chat.tenant(widget_key)
+    if len(chat.turns) >= chat.settings.chat_max_turns_per_task:
+        _BUSY.add(1, {"tenant": tenant.id})
+        raise HTTPException(
+            503,
+            "The assistant is busy; try again in a moment",
+            headers={"Retry-After": str(BUSY_RETRY_SECONDS)},
+        )
     with tenant_scope(tenant.id):  # every query below is this store's
         settings = chat.settings
         conversation = await chat.store.find(tenant.id, CHANNEL, body.conversation)

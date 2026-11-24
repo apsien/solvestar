@@ -61,6 +61,7 @@ module "api" {
   memory             = var.sizes.api.memory
   port               = 8000
   desired_count      = var.running ? var.replicas : 0
+  max_count          = var.max_replicas
   target_group_arn   = module.ingress.target_group_arns.api
   environment        = local.app_env
   secrets            = local.app_secrets
@@ -107,6 +108,7 @@ module "gateway" {
   memory        = var.sizes.gateway.memory
   port          = 8001
   desired_count = var.running ? var.replicas : 0
+  max_count     = var.max_replicas
   environment   = merge(local.common_env, var.bedrock_region != "" ? { BEDROCK_REGION = var.bedrock_region } : {})
   secrets = {
     DATABASE_URL      = "${local.secret_ref.db}:solvestar_url::"

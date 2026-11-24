@@ -32,6 +32,7 @@ QUERIES = {
         "histogram_quantile(0.95, sum by (le) "
         f"(rate(conversation_turn_duration_milliseconds_bucket[1m]) * {LOADTEST})) / 1000"
     ),
+    "busy refusals/s": f"sum(rate(chat_busy_refusals_total[1m]) * {LOADTEST})",
     "model calls/s": f"sum(rate(llm_calls_total[1m]) * {LOADTEST})",
     "gateway 429/s": (
         'sum(rate(http_server_duration_milliseconds_count{job="solvestar-gateway",'

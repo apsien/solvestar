@@ -403,6 +403,26 @@ async def test_rate_limits(engine: AsyncEngine, guard: ChatGuard) -> None:
     assert second.status_code == 429
 
 
+async def test_a_full_task_refuses_new_messages_at_once(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    gateway = ScriptedGateway(replies=[answer("Hello!")])
+    service = _service(engine, gateway, guard, chat_max_turns_per_task=1)
+    async with _client(service) as client:
+        ref = await _session(client)
+        running = asyncio.create_task(asyncio.sleep(60))  # another customer's turn
+        service.turns.add(running)
+        busy = await _send(client, ref, "Hi")
+        service.turns.discard(running)
+        running.cancel()
+        answered = await _send(client, ref, "Hi")
+
+    assert busy.status_code == 503
+    assert busy.headers["retry-after"] == "5"
+    assert answered.status_code == 200
+    assert len(gateway.requests) == 2  # triage and resolution, for the second only
+
+
 async def test_one_turn_at_a_time(engine: AsyncEngine, guard: ChatGuard) -> None:
     service = _service(engine, ScriptedGateway(replies=[answer("Hello!")]), guard)
     async with _client(service) as client:

@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     chat_sessions_per_ip_per_hour: int = 20
     chat_messages_per_ip_per_minute: int = 10
     chat_messages_per_conversation_per_hour: int = 60
+    # Turns one api task runs at once; past it, a new message is refused at once (503, try
+    # again shortly) rather than waiting on a busy task (4.7). Tasks are added on CPU.
+    chat_max_turns_per_task: int = 20
     # Temporal (DESIGN.md §11), where the worker runs approvals. Without it, actions that
     # need approval are handed to the support team instead.
     temporal_address: str = "localhost:7233"

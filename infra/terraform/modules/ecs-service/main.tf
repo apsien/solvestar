@@ -88,6 +88,11 @@ variable "fargate_spot" {
   type = bool
 }
 
+variable "max_count" {
+  type    = number
+  default = null # above desired_count: tasks are added and removed on CPU, up to this many
+}
+
 variable "target_group_arn" {
   type    = string
   default = null
@@ -285,6 +290,39 @@ resource "aws_ecs_service" "this" {
     }
   }
   health_check_grace_period_seconds = var.target_group_arn != null ? var.health_check_grace_seconds : null
+}
+
+# Autoscaling on CPU (4.7): between desired_count and max_count, aiming at 60% average CPU.
+# Only while the service runs; `make aws-up` and deploys set the count back to desired_count,
+# from which it scales again.
+locals {
+  autoscaled = var.max_count != null && var.desired_count > 0 && coalesce(var.max_count, 0) > var.desired_count
+}
+
+resource "aws_appautoscaling_target" "this" {
+  count              = local.autoscaled ? 1 : 0
+  service_namespace  = "ecs"
+  scalable_dimension = "ecs:service:DesiredCount"
+  resource_id        = "service/${element(split("/", var.cluster_arn), 1)}/${aws_ecs_service.this.name}"
+  min_capacity       = var.desired_count
+  max_capacity       = var.max_count
+}
+
+resource "aws_appautoscaling_policy" "cpu" {
+  count              = local.autoscaled ? 1 : 0
+  name               = "${var.environment_name}-${var.name}-cpu"
+  policy_type        = "TargetTrackingScaling"
+  service_namespace  = aws_appautoscaling_target.this[0].service_namespace
+  scalable_dimension = aws_appautoscaling_target.this[0].scalable_dimension
+  resource_id        = aws_appautoscaling_target.this[0].resource_id
+  target_tracking_scaling_policy_configuration {
+    target_value       = 60
+    scale_out_cooldown = 60
+    scale_in_cooldown  = 300
+    predefined_metric_specification {
+      predefined_metric_type = "ECSServiceAverageCPUUtilization"
+    }
+  }
 }
 
 output "task_definition_arn" {

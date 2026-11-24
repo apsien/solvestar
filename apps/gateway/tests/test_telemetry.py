@@ -11,7 +11,9 @@ import pytest
 from gateway_fakes import make_harness, message, overloaded, stream_events
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from solvestar_gateway.executor import CallContext, GatewayError
+from solvestar_gateway.executor import CallContext, GatewayError, _masked_json
+from solvestar_pii.personal import mask
+from solvestar_pii.prohibited import redact
 
 pytestmark = pytest.mark.anyio
 
@@ -134,3 +136,16 @@ async def test_embeddings_have_no_texts(spans: InMemorySpanExporter) -> None:
     attributes = dict(call.attributes or {})
     assert attributes["langfuse.observation.type"] == "embedding"
     assert not {"langfuse.observation.input", "langfuse.observation.output"} & set(attributes)
+
+
+def test_a_payload_is_masked_as_a_whole_would_be() -> None:
+    request = {
+        "system": [{"type": "text", "text": "Card on file: 4111 1111 1111 1111"}],
+        "tools": [{"name": "get_order", "description": "Call +1 415 555 0100"}],
+        "messages": [{"role": "user", "content": "I'm ada.lee@example.com, café"}],
+        "max_tokens": 5,
+    }
+
+    for _ in range(2):  # the system prompt and tools from the cache the second time
+        assert _masked_json(request) == mask(redact(json.dumps(request, ensure_ascii=False)).text)
+    assert "4111" not in _masked_json(request) and "ada.lee" not in _masked_json(request)

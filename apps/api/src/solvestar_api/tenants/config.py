@@ -20,6 +20,16 @@ class CommerceConfig(BaseModel):
     store: str
 
 
+class OrderToolsConfig(BaseModel):
+    """The store's MCP server, whose order tools the agent uses instead of SolveStar's own
+    (item 4.8; agent/mcp_tools.py)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    adapter: str
+    store: str
+
+
 class HelpCenterConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -163,6 +173,7 @@ class TenantConfig(BaseModel):
     name: str
     config_version: int
     commerce: CommerceConfig
+    order_tools: OrderToolsConfig | None = None  # without it, SolveStar's own order tools
     help_center: HelpCenterConfig | None = None  # source of the knowledge base
     helpdesk: HelpdeskConfig | None = None  # where escalations become tickets
     chat: ChatConfig | None = None  # the chat widget; no widget without it

@@ -16,6 +16,11 @@ class Settings(BaseSettings):
     gateway_url: str = "http://localhost:8001"
     gateway_api_key: SecretStr | None = None  # GATEWAY_API_KEY, the gateway's service key
     eastwind_api_url: str = "http://localhost:8002"
+    # Each Eastwind store's bearer token for its MCP server (item 4.8), as JSON in
+    # EASTWIND_MCP_TOKENS: {"home": "..."}. Needed for the stores with order_tools.
+    eastwind_mcp_tokens: dict[str, SecretStr] = {}
+    # The reviewed copies of the MCP servers' tools (make mcp-pin).
+    mcp_pins_dir: Path = Path("config/mcp")
     redis_url: str = "redis://localhost:6379/0"
     # Reranker relevance below which a knowledge-base result is not used. With rerank-3,
     # the retrieval evaluation's unanswerable questions scored at most 0.37 and answerable

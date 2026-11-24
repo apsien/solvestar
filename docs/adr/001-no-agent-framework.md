@@ -11,6 +11,8 @@ Agent frameworks (LangChain, LangGraph, and others) offer abstractions for this 
 ## Decision
 Implement the agent loop directly on the Anthropic SDK (Messages API with tool use and streaming). No agent framework.
 
+- **Update (item 4.8):** a store's order tools can come from its MCP server (ADR-016). That changes where those tools' definitions come from, not the loop: SolveStar is the MCP host, with its own client calls inside the same loop, checks, and tracing; no framework.
+
 ## Alternatives considered
 - **LangGraph:** good model for explicit state graphs and checkpoints. Our control flow is a single loop with a small number of states, and long-running state is already handled by Temporal (ADR-004). The graph abstraction would add a second state model.
 - **LangChain:** broad integrations we don't need; its abstractions sit between us and model features (prompt caching placement, streaming events, refusal handling, structured outputs) that we want direct control over.

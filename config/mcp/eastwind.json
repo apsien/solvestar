@@ -1,0 +1,1715 @@
+{
+  "note": "The reviewed copy of the store's MCP tools (make mcp-pin). Review changes.",
+  "server": "eastwind",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Cancel an order that hasn't shipped; the store refunds it in full to the original payment method.",
+      "inputSchema": {
+        "properties": {
+          "idempotency_key": {
+            "description": "A key for this change: repeating it returns the first result.",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "order_id": {
+            "description": "The order number, e.g. EO-101734.",
+            "title": "Order Id",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the customer is cancelling, in their words, briefly.",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "reason",
+          "idempotency_key"
+        ],
+        "title": "cancel_orderArguments",
+        "type": "object"
+      },
+      "name": "cancel_order",
+      "outputSchema": {
+        "$defs": {
+          "Address": {
+            "properties": {
+              "city": {
+                "title": "City",
+                "type": "string"
+              },
+              "country": {
+                "title": "Country",
+                "type": "string"
+              },
+              "line1": {
+                "title": "Line1",
+                "type": "string"
+              },
+              "line2": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Line2"
+              },
+              "postal_code": {
+                "title": "Postal Code",
+                "type": "string"
+              },
+              "region": {
+                "title": "Region",
+                "type": "string"
+              }
+            },
+            "required": [
+              "line1",
+              "line2",
+              "city",
+              "region",
+              "postal_code",
+              "country"
+            ],
+            "title": "Address",
+            "type": "object"
+          },
+          "Fulfillment": {
+            "properties": {
+              "carrier": {
+                "title": "Carrier",
+                "type": "string"
+              },
+              "delivered_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Delivered At"
+              },
+              "estimated_delivery": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Estimated Delivery"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "shipped_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Shipped At"
+              },
+              "skus": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Skus",
+                "type": "array"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "tracking_events": {
+                "items": {
+                  "$ref": "#/$defs/StoredTrackingEvent"
+                },
+                "title": "Tracking Events",
+                "type": "array"
+              },
+              "tracking_number": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Tracking Number"
+              }
+            },
+            "required": [
+              "id",
+              "carrier",
+              "tracking_number",
+              "status",
+              "skus",
+              "shipped_at",
+              "estimated_delivery",
+              "delivered_at",
+              "tracking_events"
+            ],
+            "title": "Fulfillment",
+            "type": "object"
+          },
+          "LineItem": {
+            "properties": {
+              "final_sale": {
+                "title": "Final Sale",
+                "type": "boolean"
+              },
+              "line_no": {
+                "title": "Line No",
+                "type": "integer"
+              },
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "quantity": {
+                "title": "Quantity",
+                "type": "integer"
+              },
+              "sku": {
+                "title": "Sku",
+                "type": "string"
+              },
+              "unit_price_cents": {
+                "title": "Unit Price Cents",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "line_no",
+              "sku",
+              "name",
+              "quantity",
+              "unit_price_cents",
+              "final_sale"
+            ],
+            "title": "LineItem",
+            "type": "object"
+          },
+          "Refund": {
+            "properties": {
+              "amount_cents": {
+                "title": "Amount Cents",
+                "type": "integer"
+              },
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "order_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Order Id"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "amount_cents",
+              "reason",
+              "created_at"
+            ],
+            "title": "Refund",
+            "type": "object"
+          },
+          "Return": {
+            "properties": {
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "label_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Label Url"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              },
+              "return_shipping_cents": {
+                "title": "Return Shipping Cents",
+                "type": "integer"
+              },
+              "skus": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Skus",
+                "type": "array"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "skus",
+              "reason",
+              "status",
+              "return_shipping_cents",
+              "label_url",
+              "created_at"
+            ],
+            "title": "Return",
+            "type": "object"
+          },
+          "StoredTrackingEvent": {
+            "properties": {
+              "description": {
+                "title": "Description",
+                "type": "string"
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Location"
+              },
+              "occurred_at": {
+                "title": "Occurred At",
+                "type": "string"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "occurred_at",
+              "status",
+              "location",
+              "description"
+            ],
+            "title": "StoredTrackingEvent",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "cancelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled At"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "fulfillments": {
+            "items": {
+              "$ref": "#/$defs/Fulfillment"
+            },
+            "title": "Fulfillments",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "line_items": {
+            "items": {
+              "$ref": "#/$defs/LineItem"
+            },
+            "title": "Line Items",
+            "type": "array"
+          },
+          "placed_at": {
+            "title": "Placed At",
+            "type": "string"
+          },
+          "refunds": {
+            "items": {
+              "$ref": "#/$defs/Refund"
+            },
+            "title": "Refunds",
+            "type": "array"
+          },
+          "returns": {
+            "items": {
+              "$ref": "#/$defs/Return"
+            },
+            "title": "Returns",
+            "type": "array"
+          },
+          "shipping_address": {
+            "$ref": "#/$defs/Address"
+          },
+          "shipping_cents": {
+            "title": "Shipping Cents",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "subtotal_cents": {
+            "title": "Subtotal Cents",
+            "type": "integer"
+          },
+          "tax_cents": {
+            "title": "Tax Cents",
+            "type": "integer"
+          },
+          "total_cents": {
+            "title": "Total Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "status",
+          "placed_at",
+          "currency",
+          "subtotal_cents",
+          "shipping_cents",
+          "tax_cents",
+          "total_cents",
+          "shipping_address",
+          "cancelled_at",
+          "line_items",
+          "fulfillments",
+          "refunds",
+          "returns"
+        ],
+        "title": "Order",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Start a return of delivered items. The result has the return shipping fee, which is deducted from the refund, and a link to the return label.",
+      "inputSchema": {
+        "properties": {
+          "idempotency_key": {
+            "description": "A key for this change: repeating it returns the first result.",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "order_id": {
+            "description": "The order number, e.g. EO-101734.",
+            "title": "Order Id",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The customer's reason for the return.",
+            "enum": [
+              "damaged",
+              "defective",
+              "wrong_item",
+              "changed_mind",
+              "other"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "skus": {
+            "description": "The items' skus, from get_order.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Skus",
+            "type": "array"
+          }
+        },
+        "required": [
+          "order_id",
+          "skus",
+          "reason",
+          "idempotency_key"
+        ],
+        "title": "create_returnArguments",
+        "type": "object"
+      },
+      "name": "create_return",
+      "outputSchema": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label Url"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "return_shipping_cents": {
+            "title": "Return Shipping Cents",
+            "type": "integer"
+          },
+          "skus": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skus",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "skus",
+          "reason",
+          "status",
+          "return_shipping_cents",
+          "label_url",
+          "created_at"
+        ],
+        "title": "Return",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "An order's status, items, totals, shipments, returns, and refunds, with the date it was checked and the days since each delivery. No customer contact details.",
+      "inputSchema": {
+        "properties": {
+          "order_id": {
+            "description": "The order number, e.g. EO-101734.",
+            "title": "Order Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id"
+        ],
+        "title": "get_orderArguments",
+        "type": "object"
+      },
+      "name": "get_order",
+      "outputSchema": {
+        "$defs": {
+          "Item": {
+            "properties": {
+              "final_sale": {
+                "title": "Final Sale",
+                "type": "boolean"
+              },
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "quantity": {
+                "title": "Quantity",
+                "type": "integer"
+              },
+              "sku": {
+                "title": "Sku",
+                "type": "string"
+              },
+              "unit_price": {
+                "title": "Unit Price",
+                "type": "string"
+              }
+            },
+            "required": [
+              "sku",
+              "name",
+              "quantity",
+              "unit_price",
+              "final_sale"
+            ],
+            "title": "Item",
+            "type": "object"
+          },
+          "RefundSummary": {
+            "properties": {
+              "amount": {
+                "title": "Amount",
+                "type": "string"
+              },
+              "date": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Date"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              }
+            },
+            "required": [
+              "amount",
+              "reason",
+              "date"
+            ],
+            "title": "RefundSummary",
+            "type": "object"
+          },
+          "ReturnSummary": {
+            "properties": {
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Items",
+                "type": "array"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              },
+              "return_shipping": {
+                "title": "Return Shipping",
+                "type": "string"
+              },
+              "started_on": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Started On"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "items",
+              "reason",
+              "status",
+              "return_shipping",
+              "started_on"
+            ],
+            "title": "ReturnSummary",
+            "type": "object"
+          },
+          "ShipmentSummary": {
+            "properties": {
+              "carrier": {
+                "title": "Carrier",
+                "type": "string"
+              },
+              "days_since_delivery": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Days Since Delivery"
+              },
+              "delivered_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Delivered At"
+              },
+              "estimated_delivery": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Estimated Delivery"
+              },
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Items",
+                "type": "array"
+              },
+              "shipped_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Shipped At"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "carrier",
+              "status",
+              "items",
+              "shipped_at",
+              "estimated_delivery",
+              "delivered_at",
+              "days_since_delivery"
+            ],
+            "title": "ShipmentSummary",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "cancelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled At"
+          },
+          "checked_on": {
+            "title": "Checked On",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/$defs/Item"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "items_not_yet_shipped": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Items Not Yet Shipped",
+            "type": "array"
+          },
+          "order_id": {
+            "title": "Order Id",
+            "type": "string"
+          },
+          "placed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Placed At"
+          },
+          "refunds": {
+            "items": {
+              "$ref": "#/$defs/RefundSummary"
+            },
+            "title": "Refunds",
+            "type": "array"
+          },
+          "returns": {
+            "items": {
+              "$ref": "#/$defs/ReturnSummary"
+            },
+            "title": "Returns",
+            "type": "array"
+          },
+          "shipments": {
+            "items": {
+              "$ref": "#/$defs/ShipmentSummary"
+            },
+            "title": "Shipments",
+            "type": "array"
+          },
+          "shipping": {
+            "title": "Shipping",
+            "type": "string"
+          },
+          "ships_to": {
+            "title": "Ships To",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "subtotal": {
+            "title": "Subtotal",
+            "type": "string"
+          },
+          "tax": {
+            "title": "Tax",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "checked_on",
+          "status",
+          "placed_at",
+          "cancelled_at",
+          "items",
+          "subtotal",
+          "shipping",
+          "tax",
+          "total",
+          "ships_to",
+          "shipments",
+          "items_not_yet_shipped",
+          "refunds",
+          "returns"
+        ],
+        "title": "OrderView",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Carrier, tracking number, estimated delivery, and recent tracking events for an order's shipments, with the days since the last tracking update.",
+      "inputSchema": {
+        "properties": {
+          "order_id": {
+            "description": "The order number, e.g. EO-101734.",
+            "title": "Order Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id"
+        ],
+        "title": "get_shipment_trackingArguments",
+        "type": "object"
+      },
+      "name": "get_shipment_tracking",
+      "outputSchema": {
+        "$defs": {
+          "ShipmentTracking": {
+            "properties": {
+              "carrier": {
+                "title": "Carrier",
+                "type": "string"
+              },
+              "days_since_delivery": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Days Since Delivery"
+              },
+              "days_since_last_update": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Days Since Last Update"
+              },
+              "delivered_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Delivered At"
+              },
+              "estimated_delivery": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Estimated Delivery"
+              },
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Items",
+                "type": "array"
+              },
+              "recent_events": {
+                "items": {
+                  "$ref": "#/$defs/TrackingEvent"
+                },
+                "title": "Recent Events",
+                "type": "array"
+              },
+              "shipped_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Shipped At"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "tracking_number": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Tracking Number"
+              }
+            },
+            "required": [
+              "carrier",
+              "tracking_number",
+              "status",
+              "items",
+              "shipped_at",
+              "estimated_delivery",
+              "delivered_at",
+              "days_since_delivery",
+              "days_since_last_update",
+              "recent_events"
+            ],
+            "title": "ShipmentTracking",
+            "type": "object"
+          },
+          "TrackingEvent": {
+            "properties": {
+              "date": {
+                "title": "Date",
+                "type": "string"
+              },
+              "description": {
+                "title": "Description",
+                "type": "string"
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Location"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "date",
+              "status",
+              "location",
+              "description"
+            ],
+            "title": "TrackingEvent",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "checked_on": {
+            "title": "Checked On",
+            "type": "string"
+          },
+          "items_not_yet_shipped": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Items Not Yet Shipped",
+            "type": "array"
+          },
+          "order_id": {
+            "title": "Order Id",
+            "type": "string"
+          },
+          "order_status": {
+            "title": "Order Status",
+            "type": "string"
+          },
+          "shipments": {
+            "items": {
+              "$ref": "#/$defs/ShipmentTracking"
+            },
+            "title": "Shipments",
+            "type": "array"
+          }
+        },
+        "required": [
+          "order_id",
+          "order_status",
+          "checked_on",
+          "shipments",
+          "items_not_yet_shipped"
+        ],
+        "title": "TrackingView",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Refund an amount to the original payment method, for example for a lost package or a damaged item the customer keeps. Other refunds follow a return.",
+      "inputSchema": {
+        "properties": {
+          "amount": {
+            "description": "In US dollars, e.g. 24.99.",
+            "title": "Amount",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "A key for this change: repeating it returns the first result.",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "order_id": {
+            "description": "The order number, e.g. EO-101734.",
+            "title": "Order Id",
+            "type": "string"
+          },
+          "reason": {
+            "description": "The customer's reason for the refund.",
+            "enum": [
+              "damaged",
+              "defective",
+              "wrong_item",
+              "lost",
+              "changed_mind",
+              "other"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "skus": {
+            "description": "The items the refund is for, from get_order; empty for the whole order.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Skus",
+            "type": "array"
+          }
+        },
+        "required": [
+          "order_id",
+          "amount",
+          "reason",
+          "skus",
+          "idempotency_key"
+        ],
+        "title": "issue_refundArguments",
+        "type": "object"
+      },
+      "name": "issue_refund",
+      "outputSchema": {
+        "properties": {
+          "amount_cents": {
+            "title": "Amount Cents",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "order_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Order Id"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "amount_cents",
+          "reason",
+          "created_at"
+        ],
+        "title": "Refund",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "A customer's most recent orders: order number, date, status, items, total.",
+      "inputSchema": {
+        "properties": {
+          "customer_id": {
+            "description": "The customer's id.",
+            "title": "Customer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "customer_id"
+        ],
+        "title": "list_recent_ordersArguments",
+        "type": "object"
+      },
+      "name": "list_recent_orders",
+      "outputSchema": {
+        "$defs": {
+          "OrderSummary": {
+            "properties": {
+              "items": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Items",
+                "type": "array"
+              },
+              "order_id": {
+                "title": "Order Id",
+                "type": "string"
+              },
+              "placed_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Placed At"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "total": {
+                "title": "Total",
+                "type": "string"
+              }
+            },
+            "required": [
+              "order_id",
+              "placed_at",
+              "status",
+              "items",
+              "total"
+            ],
+            "title": "OrderSummary",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "checked_on": {
+            "title": "Checked On",
+            "type": "string"
+          },
+          "orders": {
+            "items": {
+              "$ref": "#/$defs/OrderSummary"
+            },
+            "title": "Orders",
+            "type": "array"
+          }
+        },
+        "required": [
+          "checked_on",
+          "orders"
+        ],
+        "title": "RecentOrders",
+        "type": "object"
+      }
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Change where an order that hasn't shipped will be delivered, to an address in the US.",
+      "inputSchema": {
+        "properties": {
+          "city": {
+            "title": "City",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "A key for this change: repeating it returns the first result.",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "line1": {
+            "description": "Street address.",
+            "title": "Line1",
+            "type": "string"
+          },
+          "line2": {
+            "description": "Apartment, suite, or unit; empty if none.",
+            "title": "Line2",
+            "type": "string"
+          },
+          "order_id": {
+            "description": "The order number, e.g. EO-101734.",
+            "title": "Order Id",
+            "type": "string"
+          },
+          "postal_code": {
+            "description": "ZIP code, e.g. 80301.",
+            "title": "Postal Code",
+            "type": "string"
+          },
+          "region": {
+            "description": "Two-letter state code, e.g. CO.",
+            "title": "Region",
+            "type": "string"
+          }
+        },
+        "required": [
+          "order_id",
+          "line1",
+          "line2",
+          "city",
+          "region",
+          "postal_code",
+          "idempotency_key"
+        ],
+        "title": "update_shipping_addressArguments",
+        "type": "object"
+      },
+      "name": "update_shipping_address",
+      "outputSchema": {
+        "$defs": {
+          "Address": {
+            "properties": {
+              "city": {
+                "title": "City",
+                "type": "string"
+              },
+              "country": {
+                "title": "Country",
+                "type": "string"
+              },
+              "line1": {
+                "title": "Line1",
+                "type": "string"
+              },
+              "line2": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Line2"
+              },
+              "postal_code": {
+                "title": "Postal Code",
+                "type": "string"
+              },
+              "region": {
+                "title": "Region",
+                "type": "string"
+              }
+            },
+            "required": [
+              "line1",
+              "line2",
+              "city",
+              "region",
+              "postal_code",
+              "country"
+            ],
+            "title": "Address",
+            "type": "object"
+          },
+          "Fulfillment": {
+            "properties": {
+              "carrier": {
+                "title": "Carrier",
+                "type": "string"
+              },
+              "delivered_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Delivered At"
+              },
+              "estimated_delivery": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Estimated Delivery"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "shipped_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Shipped At"
+              },
+              "skus": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Skus",
+                "type": "array"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              },
+              "tracking_events": {
+                "items": {
+                  "$ref": "#/$defs/StoredTrackingEvent"
+                },
+                "title": "Tracking Events",
+                "type": "array"
+              },
+              "tracking_number": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Tracking Number"
+              }
+            },
+            "required": [
+              "id",
+              "carrier",
+              "tracking_number",
+              "status",
+              "skus",
+              "shipped_at",
+              "estimated_delivery",
+              "delivered_at",
+              "tracking_events"
+            ],
+            "title": "Fulfillment",
+            "type": "object"
+          },
+          "LineItem": {
+            "properties": {
+              "final_sale": {
+                "title": "Final Sale",
+                "type": "boolean"
+              },
+              "line_no": {
+                "title": "Line No",
+                "type": "integer"
+              },
+              "name": {
+                "title": "Name",
+                "type": "string"
+              },
+              "quantity": {
+                "title": "Quantity",
+                "type": "integer"
+              },
+              "sku": {
+                "title": "Sku",
+                "type": "string"
+              },
+              "unit_price_cents": {
+                "title": "Unit Price Cents",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "line_no",
+              "sku",
+              "name",
+              "quantity",
+              "unit_price_cents",
+              "final_sale"
+            ],
+            "title": "LineItem",
+            "type": "object"
+          },
+          "Refund": {
+            "properties": {
+              "amount_cents": {
+                "title": "Amount Cents",
+                "type": "integer"
+              },
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "order_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Order Id"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "amount_cents",
+              "reason",
+              "created_at"
+            ],
+            "title": "Refund",
+            "type": "object"
+          },
+          "Return": {
+            "properties": {
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              },
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "label_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Label Url"
+              },
+              "reason": {
+                "title": "Reason",
+                "type": "string"
+              },
+              "return_shipping_cents": {
+                "title": "Return Shipping Cents",
+                "type": "integer"
+              },
+              "skus": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Skus",
+                "type": "array"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "skus",
+              "reason",
+              "status",
+              "return_shipping_cents",
+              "label_url",
+              "created_at"
+            ],
+            "title": "Return",
+            "type": "object"
+          },
+          "StoredTrackingEvent": {
+            "properties": {
+              "description": {
+                "title": "Description",
+                "type": "string"
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Location"
+              },
+              "occurred_at": {
+                "title": "Occurred At",
+                "type": "string"
+              },
+              "status": {
+                "title": "Status",
+                "type": "string"
+              }
+            },
+            "required": [
+              "occurred_at",
+              "status",
+              "location",
+              "description"
+            ],
+            "title": "StoredTrackingEvent",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "cancelled_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cancelled At"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "customer_id": {
+            "title": "Customer Id",
+            "type": "string"
+          },
+          "fulfillments": {
+            "items": {
+              "$ref": "#/$defs/Fulfillment"
+            },
+            "title": "Fulfillments",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "line_items": {
+            "items": {
+              "$ref": "#/$defs/LineItem"
+            },
+            "title": "Line Items",
+            "type": "array"
+          },
+          "placed_at": {
+            "title": "Placed At",
+            "type": "string"
+          },
+          "refunds": {
+            "items": {
+              "$ref": "#/$defs/Refund"
+            },
+            "title": "Refunds",
+            "type": "array"
+          },
+          "returns": {
+            "items": {
+              "$ref": "#/$defs/Return"
+            },
+            "title": "Returns",
+            "type": "array"
+          },
+          "shipping_address": {
+            "$ref": "#/$defs/Address"
+          },
+          "shipping_cents": {
+            "title": "Shipping Cents",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "subtotal_cents": {
+            "title": "Subtotal Cents",
+            "type": "integer"
+          },
+          "tax_cents": {
+            "title": "Tax Cents",
+            "type": "integer"
+          },
+          "total_cents": {
+            "title": "Total Cents",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "customer_id",
+          "status",
+          "placed_at",
+          "currency",
+          "subtotal_cents",
+          "shipping_cents",
+          "tax_cents",
+          "total_cents",
+          "shipping_address",
+          "cancelled_at",
+          "line_items",
+          "fulfillments",
+          "refunds",
+          "returns"
+        ],
+        "title": "Order",
+        "type": "object"
+      }
+    }
+  ]
+}

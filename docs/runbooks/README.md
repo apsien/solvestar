@@ -12,5 +12,6 @@ One per alert (DESIGN.md §16.5; the rules are in `infra/compose/prometheus/rule
 | PolicyAnomaly | warning | [policy-anomaly.md](policy-anomaly.md) |
 | EmailBacklog | page | [email-backlog.md](email-backlog.md) |
 | WorkflowFailures | page | [workflow-failures.md](workflow-failures.md) |
+| McpToolNotAsReviewed | page | [mcp-tools.md](mcp-tools.md) |
 
 Page: someone acts now. Warning: someone looks the same day.

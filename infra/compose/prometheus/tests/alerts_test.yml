@@ -162,3 +162,20 @@ tests:
             exp_annotations:
               summary: "ConversationWorkflow workflows failed in the last 10 minutes"
               runbook_url: docs/runbooks/workflow-failures.md
+
+  # A store's MCP tool changed without review.
+  - interval: 30s
+    input_series:
+      - series: 'mcp_pin_mismatches_total{store="home", tool="cancel_order"}'
+        values: '0 0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: McpToolNotAsReviewed
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: McpToolNotAsReviewed
+        exp_alerts:
+          - exp_labels: {store: home, tool: cancel_order, severity: page}
+            exp_annotations:
+              summary: "Store home's MCP tool cancel_order isn't as reviewed: it isn't called"
+              runbook_url: docs/runbooks/mcp-tools.md

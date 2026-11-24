@@ -2,14 +2,16 @@
 database, the gateway client, the retriever, and adapters for each tenant's systems."""
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass, field
 
 import httpx2
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 import solvestar_telemetry as telemetry
 from solvestar_adapters.eastwind import EastwindAdapter
+from solvestar_adapters.eastwind_mcp import EastwindMcpActions
+from solvestar_adapters.mcp import McpTools, load_pins
 from solvestar_adapters.smtp import SmtpSender
 from solvestar_api.agent.workflows import TemporalWorkflows
 from solvestar_api.gateway import GatewayClient
@@ -28,6 +30,8 @@ class Services:
     retriever: Retriever
     eastwind: httpx2.AsyncClient
     workflows: TemporalWorkflows
+    # Tenant -> its store's MCP tools, for the stores with order_tools (item 4.8).
+    store_tools: dict[str, McpTools] = field(default_factory=dict)
 
     @property
     def email_sender(self) -> SmtpSender:
@@ -43,8 +47,12 @@ class Services:
         source = self.tenants[tenant_id].commerce
         return self._eastwind(source.adapter, source.store)
 
-    def order_actions(self, tenant_id: str) -> EastwindAdapter:
-        return self.commerce(tenant_id)
+    def order_actions(self, tenant_id: str) -> EastwindAdapter | EastwindMcpActions:
+        tools = self.store_tools.get(tenant_id)
+        return EastwindMcpActions(tools) if tools else self.commerce(tenant_id)
+
+    def order_tools(self, tenant_id: str) -> McpTools | None:
+        return self.store_tools.get(tenant_id)
 
     def helpdesk(self, tenant_id: str) -> EastwindAdapter | None:
         source = self.tenants[tenant_id].helpdesk
@@ -87,18 +95,57 @@ async def build_services(settings: Settings | None = None) -> AsyncIterator[Serv
     )
     gateway = GatewayClient(gateway_http)
     try:
-        yield Services(
-            settings=settings,
-            tenants=tenants,
-            engine=engine,
-            gateway=gateway,
-            retriever=Retriever(engine, gateway, settings.kb_min_relevance),
-            eastwind=eastwind,
-            workflows=TemporalWorkflows(
-                settings.temporal_address, settings.temporal_namespace, settings.temporal_task_queue
-            ),
-        )
+        async with connect_store_tools(settings, tenants) as store_tools:
+            yield Services(
+                settings=settings,
+                tenants=tenants,
+                engine=engine,
+                gateway=gateway,
+                retriever=Retriever(engine, gateway, settings.kb_min_relevance),
+                eastwind=eastwind,
+                workflows=TemporalWorkflows(
+                    settings.temporal_address,
+                    settings.temporal_namespace,
+                    settings.temporal_task_queue,
+                ),
+                store_tools=store_tools,
+            )
     finally:
         await gateway_http.aclose()
         await eastwind.aclose()
         await engine.dispose()
+
+
+@asynccontextmanager
+async def connect_store_tools(
+    settings: Settings,
+    tenants: dict[str, TenantConfig],
+    transport: httpx2.AsyncBaseTransport | None = None,  # evals: the store in-process
+) -> AsyncIterator[dict[str, McpTools]]:
+    """Each store's MCP tools, for the tenants with order_tools, with the store's token."""
+    tools = {}
+    async with AsyncExitStack() as stack:
+        for tenant in tenants.values():
+            source = tenant.order_tools
+            if source is None:
+                continue
+            if source.adapter != "eastwind-mcp":
+                raise ValueError(f"Unknown adapter {source.adapter!r}")
+            token = settings.eastwind_mcp_tokens.get(source.store)
+            if token is None:
+                raise RuntimeError(
+                    f"EASTWIND_MCP_TOKENS has no token for {source.store!r}, which {tenant.id} "
+                    "takes its order tools from: add it to .env (.env.example)"
+                )
+            http = await stack.enter_async_context(
+                httpx2.AsyncClient(
+                    base_url=settings.eastwind_api_url,
+                    headers={"Authorization": f"Bearer {token.get_secret_value()}"},
+                    timeout=10,
+                    event_hooks=telemetry.HTTP_HOOKS,
+                    transport=transport,
+                )
+            )
+            pins = load_pins(settings.mcp_pins_dir / "eastwind.json")
+            tools[tenant.id] = McpTools(http, "/mcp/", pins, source.store)
+        yield tools

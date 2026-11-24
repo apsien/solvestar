@@ -96,6 +96,13 @@ groups:
         annotations:
           summary: "{{ $labels.tenant }}: a spike in actions denied or held for approval"
           runbook_url: docs/runbooks/policy-anomaly.md
+      # Counted at each check of the store's MCP server (every 5 minutes) while it differs.
+      - alert: McpToolNotAsReviewed
+        expr: sum by (store, tool) (increase(mcp_pin_mismatches_total[10m])) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "Store {{ $labels.store }}'s MCP tool {{ $labels.tool }} isn't as reviewed: it isn't called"
+          runbook_url: docs/runbooks/mcp-tools.md
 
   - name: workflows-email
     rules:

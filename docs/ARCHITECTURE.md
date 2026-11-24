@@ -239,7 +239,7 @@ flowchart TB
 | `tenants` | Load tenant config files; sync to the `tenants` table | Config files are the source of truth |
 | `admin` | Console and admin APIs: conversations, approvals, KB, policies, rollout | Role checks per endpoint and tenant |
 
-**Ports and adapters** (`libs/domain`, `libs/adapters`, ADR-008): the core depends only on the ports (`CustomerService`, `OrderService`, `OrderActions`, `ProductService`, `HelpdeskService`, `NotificationService`). Each tenant is wired to adapters for its own systems. Replacing the Eastwind adapter with one for another commerce platform changes nothing else.
+**Ports and adapters** (`libs/domain`, `libs/adapters`, ADR-008): the core depends only on the ports (`CustomerService`, `OrderService`, `OrderActions`, `ProductService`, `HelpdeskService`, `NotificationService`). Each tenant is wired to adapters for its own systems. Replacing the Eastwind adapter with one for another commerce platform changes nothing else. A store with an MCP server can give the agent its own order tools (item 4.8, ADR-016): SolveStar is the MCP host, with a reviewed copy of the server's tools and its usual checks around every call (TOOLS.md).
 
 ---
 
@@ -257,6 +257,7 @@ Every connection between components, with its contract and failure behaviour. Ti
 | 6 | gateway → Bedrock | HTTPS (AWS SDK) | Sync | IAM role | Same as 5 | Next fallback or `unavailable` | ✅ 4.4 part A |
 | 7 | gateway → Voyage AI (embeddings, rerank) | HTTPS REST | Sync | API key (`.env` locally) | Per-attempt timeout; backoff on 429/5xx honouring `retry-after`; circuit breaker; embedding cache in front | Search degrades: keyword-only without embeddings, fused order without the reranker | ✅ 1.4 |
 | 8 | api, worker → commerce API and help center (adapter) | HTTPS JSON, `/stores/<store>/…` | Sync | Scoped credential held by the adapter | Client timeout; retries only for reads and idempotent writes (`Idempotency-Key`); circuit breaker per adapter | `UpstreamError` → graceful escalation with context; a failed ingestion leaves the active KB version in place | ✅ reads (1.2), help-center articles (1.4), writes with `Idempotency-Key` and contract tests (2.3 part A); called by the executor (2.3 part B) |
+| 8a | api, worker → the store's MCP server (order tools, for a store on MCP) | MCP over streamable HTTP, stateless, `/mcp` | Sync | Bearer token per store | Client timeout; the order changes carry idempotency keys, as over REST; the live tool list checked against the reviewed copy every 5 minutes | `UpstreamError` → "the order system is unavailable", as for the REST API; a tool not as reviewed isn't called (alert) | ✅ 4.8 |
 | 9 | api, worker → helpdesk (adapter) | HTTPS JSON | Sync (escalation), async retry via worker | Scoped credential | Retries with idempotency on ticket creation | Escalation still recorded in SolveStar; ticket sync retried | ✅ 1.5 (simulated); durable retry and ticket status (polling) 2.4; console replies added to the ticket (2.6) |
 | 9a | helpdesk → api | HTTPS `POST /webhooks/helpdesk/{tenant}` | Async | HMAC-SHA256 per tenant, with a timestamp (5 minutes) | The helpdesk retries (the simulated one 3 times) | The ticket is read at the next 15-minute poll | ✅ 2.6 part B: wakes the conversation's workflow |
 | 10 | api, worker, gateway → Postgres | SQL (psycopg) | Sync | DB credential per service; api and worker statements filtered by tenant scope (2.5) | Connection pool, statement timeouts | Hard dependency: service unavailable; Multi-AZ failover in production | ✅ |
@@ -316,5 +317,6 @@ Every connection between components, with its contract and failure behaviour. Ti
 | Domain (appliedaieng.com) | ✅ | 4.5 part A |
 | Observability on AWS (Grafana, alerts, traces, logs) | ✅ | 4.6 |
 | Load and failure testing | 🔜 | 4.7 |
+| A store's order tools from its MCP server, pinned and checked | ✅ | 4.8 |
 | Rollout controls, shadow mode, simulator | ⏳ | Phase 5 |
 | Email through SES (real mailboxes in and out) | ⏳ | 4.5 part B, last: after Phase 5 |

@@ -21,8 +21,8 @@ AI customer support platform: resolves routine support requests end to end, take
 ## Quick start
 
 ```bash
-cp .env.example .env      # then fill in the API keys, and set GATEWAY_API_KEY (openssl rand -hex 32)
-                          # and PII_ENCRYPTION_KEY (.env.example says how to make one)
+cp .env.example .env      # then fill in the API keys, and set GATEWAY_API_KEY (openssl rand -hex 32),
+                          # PII_ENCRYPTION_KEY, and EASTWIND_MCP_TOKENS (.env.example says how)
 cp apps/web/.env.example apps/web/.env.local   # then set CONSOLE_SESSION_SECRET (openssl rand -hex 32)
 make install              # create the Python environment, install the web app and its test browser
 make up                   # start local infrastructure
@@ -206,6 +206,7 @@ docs/             plan, design, ADRs
 | `make chat [TENANT=…] [CONVERSATION=…]` | Chat with the agent in the terminal (calls Claude and Voyage; about a cent per message) |
 | `make email FROM=… SUBJECT=… BODY=… [TO=…] [REPLY_TO=…] [REPEAT=…] [SPOOFED=1]` | Email a store's support address as a customer: a copy in Mailpit, and delivered to the api as SES would, with the sender's SPF and DKIM passed (`SPOOFED=1`: failed); needs `make run-api` and `EMAIL_WEBHOOK_SECRET` in `.env`. Prints the email's Message-ID, for `REPLY_TO` |
 | `make run-worker` | The worker: workflows on Temporal for approvals and conversations, including answering email and sending the replies to Mailpit (needs `make up`) |
+| `make mcp-pin [STORE=…] [WRITE=1]` | The simulated store's MCP tools against their reviewed copy (`config/mcp/eastwind.json`): the differences; `WRITE=1` makes the live tools the reviewed copy (review the diff before committing); needs `make run-eastwind` |
 | `make approvals` | Approvals waiting for a decision |
 | `make approve ID=… BY=… [NOTE=…]`, `make reject ID=… BY=… NOTE=…` | Decide an approval from the terminal (or in the console); the worker makes an approved change and tells the customer |
 | `make eval [SUITE=…] [ONLY=…] [PROMPT=…] [MODEL=…]` | Run the evals (golden conversations, adversarial cases, triage) against the real models in throwaway databases, with a report and a regression gate (about $1.30; needs `make up`) |

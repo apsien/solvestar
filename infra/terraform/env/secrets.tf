@@ -19,6 +19,13 @@ resource "random_password" "email_webhook" {
   special = false
 }
 
+# Eastwind Home's token for the store's MCP server (4.8), which its agent takes its order
+# tools from: the store, the api, and the worker get it.
+resource "random_password" "eastwind_mcp_home" {
+  length  = 48
+  special = false
+}
+
 resource "random_password" "console_session" {
   length  = 48
   special = false
@@ -119,6 +126,7 @@ locals {
     gateway-key   = { value = random_password.gateway_key.result }
     pii-key       = { value = local.pii_key }
     email-webhook = { value = random_password.email_webhook.result }
+    eastwind-mcp  = { tokens = jsonencode({ home = random_password.eastwind_mcp_home.result }) }
     console = {
       session_secret = random_password.console_session.result
       client_secret  = random_password.console_client.result

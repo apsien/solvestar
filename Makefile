@@ -4,7 +4,7 @@ COMPOSE := docker compose -f infra/compose/docker-compose.yml
 TELEMETRY = $(if $(shell nc -z localhost 4318 2>/dev/null && echo up),OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 SOLVESTAR_LOG_FORMAT=json)
 
 .PHONY: install up up-observability up-app load-up load-test load-down images images-multiarch check-images down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
-	check-rules approvals approve reject \
+	check-rules approvals approve reject mcp-pin \
 	kb-ingest kb-search eval-retrieval clear-embedding-cache chat email eval eval-ci eval-baseline web-install web-check e2e-live \
 	aws-bootstrap aws-shared aws-api-keys aws-push aws-up aws-smoke aws-status aws-down check-terraform
 
@@ -118,6 +118,9 @@ load-up: images
 		from solvestar_pii.crypto import generate_key; \
 		print(f'GATEWAY_API_KEY={secrets.token_urlsafe(32)}'); \
 		print(f'PII_ENCRYPTION_KEY={generate_key()}')" > loadtest/.data/load.env
+	@grep -q EASTWIND_MCP_TOKENS loadtest/.data/load.env || uv run python -c "import json, secrets; \
+		print('EASTWIND_MCP_TOKENS=' + json.dumps({'home': secrets.token_urlsafe(32)}))" \
+		>> loadtest/.data/load.env
 	uv run python loadtest/data.py > loadtest/.data/stores.json
 	$(LOADTEST) up -d --wait api gateway eastwind worker
 	$(LOADTEST) run --rm ingest
@@ -161,6 +164,12 @@ run-eastwind:
 # The worker: workflows on Temporal (`make up`): approvals and conversations (DESIGN.md §11).
 run-worker:
 	$(TELEMETRY) uv run python -m solvestar_worker
+
+# The store's MCP tools against their reviewed copy (config/mcp/eastwind.json; item 4.8): shows
+# the differences; WRITE=1 makes the live tools the reviewed copy. Needs the store (make
+# run-eastwind) with EASTWIND_MCP_TOKENS in .env. make mcp-pin [STORE=home] [WRITE=1]
+mcp-pin:
+	uv run python -m solvestar_api.mcp_pin --store $(or $(STORE),home) $(if $(WRITE),--write)
 
 # Approvals waiting for a decision, and deciding one (also in the console, item 2.6):
 # make approve ID=<approval id> BY=<name> [NOTE="..."]; make reject ID=<id> BY=<name> NOTE="..."

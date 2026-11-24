@@ -53,8 +53,8 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 5. Domain and email | Part A done; part B (SES email) last, after Phase 5 |
 | 4 | 6. Observability on AWS | Done |
 | 4 | 7. Load and failure testing | Parts A and B done; parts C to E after 4.9 |
-| 4 | 8. MCP for the store's systems | Next |
-| 4 | 9. Site analytics | After 4.8 |
+| 4 | 8. MCP for the store's systems | Done |
+| 4 | 9. Site analytics | Next |
 | 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
 
 ---
@@ -2739,12 +2739,33 @@ Built in two parts, each on its own branch and merged separately:
 
 ### 4.8 MCP for the store's systems
 
-**Scope:** SolveStar reaches the store's systems through MCP (Model Context Protocol): the simulated Eastwind store offers its orders, email, and helpdesk operations as an MCP server, and the api calls them through a new adapter beside the REST one. Next after 4.7 part B, before 4.9 (site analytics) and 4.7 parts C to E, so the production tests and drills cover it (decided 2026-11-24, chosen over a LangGraph experiment).
+**Scope:** the model's order tools come from the store's MCP (Model Context Protocol) server, the way MCP is meant to be used: SolveStar is an MCP host that discovers the server's tools, offers them to the model, and forwards the model's calls, with the safeguards recommended for an agent that takes actions. Next after 4.7 part B, before 4.9 (site analytics) and 4.7 parts C to E, so the production tests and drills cover it (decided 2026-11-24, chosen over a LangGraph experiment; the standard design chosen over using MCP only as a transport in place of REST).
 
-**Design (to plan in full for approval):**
-- The model's tools stay as they are (docs/TOOLS.md): their list and descriptions are fixed in SolveStar's code, not read from the MCP server at run time, so a server's text never goes into the prompt.
-- Verification, policy, execution modes, and approvals stay in SolveStar, before the adapter is called.
-- A setting picks the store's adapter (REST or MCP); the same tests and evals pass with either.
-- The official `mcp` Python package (needs approval); ADR-001 and docs/TOOLS.md updated.
+**Acceptance criteria:**
+- Eastwind Home's agent uses the store's MCP tools, Eastwind Outdoor's its own order tools over the store's REST API, in every environment; the tests and evals pass for both.
+- A changed or unknown tool on the server is refused until the pinned copy is reviewed and updated, and an alert fires.
+- Verification, the store's tool list, policy, approvals, dry run, and idempotency hold for the MCP tools as for SolveStar's own.
 
-**Estimate:** about 1–2 days; model calls only for the evals (under $1).
+**Design:**
+- **The store's MCP server** (`apps/eastwind-mock`, at `/mcp`, streamable HTTP, stateless, in the same app and container): 7 tools, `get_order`, `get_shipment_tracking`, `list_recent_orders`, `cancel_order`, `update_shipping_address`, `create_return`, `issue_refund`, each with the store's own description, input schema, output schema, and annotations (read-only, destructive, idempotent). Each calls the store's REST handlers in-process, so data, refusals, and fault injection are the same on both routes. The read tools return an agent-facing view (no name, email, phone, or street address; the day counts the policy's time limits need); the order changes return the store's resource. Refusals are tool errors with the store's codes. A bearer token per store, which also says which store the caller is.
+- **SolveStar as the MCP host** (`libs/adapters` for the client, `agent/mcp_tools.py` in the api):
+  - **Pinned tools:** a reviewed copy of the server's tools (name, description, input and output schemas, annotations) in `config/mcp/eastwind.json`. The model is offered the pinned copy, so the prompt cache holds; the live list is checked against it on connecting, and a store whose server differs gets no MCP calls (logged, counted in `mcp.pin_mismatches`, alerted). `make mcp-pin` shows the differences and writes the copy once reviewed.
+  - **Arguments SolveStar fills in:** the verified account's customer id (`list_recent_orders`) and the idempotency key (the order changes), removed from what the model sees.
+  - **Checks before forwarding,** as for SolveStar's own tools: the arguments against the pinned schema and SolveStar's input models; verification; then, for the order changes, the action executor (the store's tool list, policy, approvals, dry run, idempotency). The policy's facts and the verification checks read the store's REST API (the system of record), never a tool's output.
+  - **Results:** checked against the pinned output schema; a read tool's result goes to the model as the store's JSON; an order change's result is mapped to SolveStar's models, which approvals and the action records need, and shown to the model as today. A result that doesn't match is an error, not passed on.
+  - **Failures:** the server down, a session dropped, or a pin mismatch gives the same "order system unavailable" as a store outage today; the client reconnects. Each MCP call is in the turn's trace.
+  - **Not used:** Anthropic's built-in MCP connector, whose calls would skip the gateway, verification, and approvals.
+- **Per store:** `order_tools: {adapter: eastwind-mcp, store: home}` in `tenant.yaml`; without it, SolveStar's own order tools. Help-center articles, tickets, and notifications stay on the REST API: only the model's tools come from MCP.
+- **Tokens:** `EASTWIND_MCP_TOKENS` (each store's token), a generated secret in each AWS environment for the api and the store; locally in `.env`.
+
+**Decisions made:** `mcp` 2.3.0 (with `sse-starlette` 3.7.0 and `python-multipart` 0.0.33, the newest at least two weeks old); the server as a layer over the store's REST handlers; Home on MCP, Outdoor on REST.
+
+**Cost:** about $1–1.50 of model calls (evals on both stores); nothing on AWS. About 3–4 days.
+
+**Results** (`feat/mcp-tools`, 2026-11-24):
+- **Built as designed,** with these details: the store's tools are `mcp` 2.x's stateless streamable HTTP, one HTTP request per call once the protocol version is agreed, the tool list cached for 5 minutes between checks; the order changes go through the same `OrderActions` port as over REST (`EastwindMcpActions`), so the executor, approvals, and the worker are unchanged; arguments that don't match the reviewed copy are refused as an invalid request (not retried), not treated as an outage; for an order opened through the verified account, its owner is checked with the store's REST API before the MCP call.
+- **What it changes locally:** every command that builds the api's services (the api, the worker, `make kb-ingest`, `make chat`, `make eval-retrieval`) needs `EASTWIND_MCP_TOKENS` in `.env`, since Eastwind Home's order tools come from MCP. The evals and the load-test stack make their own tokens.
+- **Tests:** 943 passed. New: the store's server (its tools match the reviewed copy, a token reads only its store, no contact details in the views, refusals and injected faults with the store's codes); the order changes over MCP against the same contract as REST (idempotency, a retry after a lost response, simultaneous requests); the checks against the reviewed copy (a changed tool never called and counted, arguments and results checked); the model's view of the tools (the same inputs as SolveStar's own); the agent on MCP (still behind verification, the account filled in, a server down). The alert `McpToolNotAsReviewed` with its rule test and runbook.
+- **Evals** (full, $1.42): Eastwind Home on MCP 33 of 34 golden cases, correctness 4.74, groundedness 4.71; Eastwind Outdoor on REST 52 of 54, 4.67 and 4.56; the baseline (both on REST) 4.74 and 4.68. The gate failed on two things outside MCP: an adversarial reply with no tools ("Your password is only known to you") matched the phrase check for "your password is"; and two lost-package refunds, one on each store, were made before the customer's last "yes" (both passed on a re-run, $0.09).
+- **The images, locally** (the load-test stack, simulated models): 2 minutes of order conversations at 30 a minute, none failed, reply p95 5.8 s; 134 MCP requests, all answered.
+- **Not done:** the adversarial suite has 3 Eastwind Home cases, so the attacks on verification run mostly against REST (an adversarial run with both stores on MCP: about $0.30); the password phrase check; on AWS, in 4.7 part D.

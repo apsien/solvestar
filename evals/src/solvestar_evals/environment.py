@@ -38,7 +38,7 @@ from solvestar_api.agent.workflows import Event, TemporalWorkflows
 from solvestar_api.gateway import GatewayClient
 from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
-from solvestar_api.services import Services
+from solvestar_api.services import Services, connect_store_tools
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import load_tenant_configs
 from solvestar_api.tenants.sync import sync_tenants
@@ -97,15 +97,30 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
         gateway_app = create_gateway_app(
             gateway_settings.model_copy(update={"routes_file": routes_file})
         )
+        # The stores whose agents take their order tools from the store's MCP server, each
+        # with a token made for the run.
+        mcp_tokens = {
+            config.order_tools.store: secrets.token_urlsafe(32)
+            for config in tenants.values()
+            if config.order_tools
+        }
         eastwind_app = create_eastwind_app(
-            EastwindSettings(database_url=eastwind_url, smtp_host="")
+            EastwindSettings(database_url=eastwind_url, smtp_host="", mcp_tokens=mcp_tokens)
         )
         settings = base.model_copy(
-            update={"database_url": solvestar_url, "prompt_overrides": options.prompt_overrides}
+            update={
+                "database_url": solvestar_url,
+                "prompt_overrides": options.prompt_overrides,
+                "eastwind_mcp_tokens": {k: SecretStr(v) for k, v in mcp_tokens.items()},
+            }
         )
         engine = create_async_engine(solvestar_url)
         async with (
             gateway_app.router.lifespan_context(gateway_app),
+            eastwind_app.router.lifespan_context(eastwind_app),
+            connect_store_tools(
+                settings, tenants, httpx2.ASGITransport(app=eastwind_app)
+            ) as store_tools,
             httpx2.AsyncClient(
                 transport=httpx2.ASGITransport(app=gateway_app),
                 base_url="http://gateway",
@@ -131,6 +146,7 @@ async def environment(options: Options) -> AsyncIterator[Environment]:
                     settings.temporal_namespace,
                     settings.temporal_task_queue,
                 ),
+                store_tools=store_tools,
             )
             for tenant_id in tenants:
                 _note(f"Ingesting the {tenant_id} help center")

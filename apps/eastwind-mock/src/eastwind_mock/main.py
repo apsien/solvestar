@@ -6,6 +6,7 @@ adapter's job, as it would be with a real customer system.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import json
@@ -16,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import defaultdict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -27,10 +28,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import Connection, Engine, create_engine, func, select
 from sqlalchemy.dialects.postgresql import insert
+from starlette.applications import Starlette
 
 import solvestar_telemetry as telemetry
 from eastwind_mock import schema
 from eastwind_mock.mail import Mailer, customer_email, verification_email
+from eastwind_mock.mcp_server import create_mcp_app
 from eastwind_mock.settings import Settings, Webhook
 
 logger = logging.getLogger(__name__)
@@ -109,7 +112,17 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     settings = settings or Settings()
     engine = engine or create_engine(settings.database_url, pool_pre_ping=True)
     telemetry.instrument_engine(engine)
-    app = FastAPI(title="Eastwind Commerce API (mock)")
+    mcp_app: Starlette | None = None
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if mcp_app is None:
+            yield
+            return
+        async with mcp_app.router.lifespan_context(mcp_app):
+            yield
+
+    app = FastAPI(title="Eastwind Commerce API (mock)", lifespan=lifespan)
     telemetry.instrument_app(app)
     mailer = Mailer(settings.smtp_host, settings.smtp_port)
     app.state.mailer = mailer  # its `sent` list, for evals and tests
@@ -118,7 +131,8 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     async def inject_faults(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        if request.url.path != "/healthz":
+        # An MCP call's faults come from the REST call it makes.
+        if request.url.path != "/healthz" and not request.url.path.startswith("/mcp"):
             if settings.fault_latency_ms:
                 await asyncio.sleep(settings.fault_latency_ms / 1000)
             if random.random() < settings.fault_error_rate:
@@ -128,6 +142,11 @@ def create_app(settings: Settings | None = None, engine: Engine | None = None) -
     @app.exception_handler(Rejected)
     async def rejected(request: Request, exc: Rejected) -> JSONResponse:
         return JSONResponse({"error": {"code": exc.code, "message": exc.message}}, 409)
+
+    # The order tools for AI agents (item 4.8), over the same handlers.
+    if settings.mcp_tokens:
+        mcp_app = create_mcp_app(app, settings.mcp_tokens)
+        app.mount("/mcp", mcp_app)
 
     @app.get("/healthz")
     def healthz() -> dict[str, str]:

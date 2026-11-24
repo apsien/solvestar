@@ -21,6 +21,7 @@ from agent_fakes import (
     TRIAGE_OK,
     FakeCommerce,
     FakeHelpdesk,
+    FakeStoreTools,
     FakeSystems,
     Reply,
     ScriptedGateway,
@@ -56,7 +57,7 @@ from solvestar_api.agent.agent import (
     TurnDone,
     handoff_lead,
 )
-from solvestar_api.agent.orders import NOT_VERIFIED
+from solvestar_api.agent.orders import NOT_VERIFIED, ORDER_SYSTEM_DOWN
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
@@ -74,6 +75,7 @@ from solvestar_db.models import (
 )
 from solvestar_db.scope import sessions, tenant_scope
 from solvestar_domain.channels import InboundMessage
+from solvestar_domain.errors import UpstreamError
 
 pytestmark = pytest.mark.anyio
 
@@ -1130,3 +1132,104 @@ async def test_verifications_are_counted_by_result(engine: AsyncEngine, metrics:
     assert sorted((a["tool"], a["result"]) for a, _ in metrics("verifications")) == sorted(
         ("verify_order", result) for result in results
     )
+
+
+# A store whose order tools come from its MCP server (item 4.8).
+
+STORE_VIEW = {"order_id": ORDER_ID, "status": "shipped", "ships_to": "Boulder, CO"}
+
+
+def _on_mcp(store_tools: FakeStoreTools, systems: FakeSystems | None = None) -> FakeSystems:
+    systems = systems or FakeSystems()
+    systems.store_tools[TENANT] = store_tools
+    return systems
+
+
+def _own_order() -> tuple[str, FakeSystems]:
+    """An order of its own, so other tests' failed verifications of ORDER_ID (5 per order a
+    day) don't lock it."""
+    order = make_order().model_copy(update={"id": f"EO-{uuid.uuid4().int % 10**6:06d}"})
+    return order.id, FakeSystems(commerce_system=FakeCommerce(orders={order.id: order}))
+
+
+async def test_a_store_on_mcp_offers_its_servers_tools(engine: AsyncEngine) -> None:
+    gateway = ScriptedGateway(replies=[answer("Hello!")])
+
+    await _turn(_agent(engine, gateway, _on_mcp(FakeStoreTools())), _ref(), "Hi")
+
+    tools = {t["name"]: t for t in gateway.resolution_requests()[0]["tools"]}
+    assert len(tools) == 12
+    assert tools["get_order"]["description"].startswith("An order's status, items, totals")
+    assert tools["get_order"]["description"].endswith(
+        "or an order of the customer's verified account."
+    )
+    # The arguments SolveStar fills in are not the model's to give.
+    assert tools["list_recent_orders"]["input_schema"]["properties"] == {}
+    assert "idempotency_key" not in tools["cancel_order"]["input_schema"]["properties"]
+
+
+async def test_a_verified_order_is_read_from_the_stores_mcp_server(engine: AsyncEngine) -> None:
+    order_id, systems = _own_order()
+    store_tools = FakeStoreTools({"get_order": STORE_VIEW})
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_verify(order_id=order_id)),
+            calls(tool_use("get_order", {"order_id": order_id.lower()}, "toolu_o")),
+            answer("It has shipped."),
+        ]
+    )
+
+    await _turn(_agent(engine, gateway, _on_mcp(store_tools, systems)), _ref(), "Where is it?")
+
+    assert store_tools.calls == [("get_order", {"order_id": order_id})]
+    order = _tool_results(gateway)[-1]
+    assert not order.get("is_error") and json.loads(order["content"]) == STORE_VIEW
+
+
+async def test_the_stores_mcp_tools_still_need_verification(engine: AsyncEngine) -> None:
+    store_tools = FakeStoreTools({"get_order": STORE_VIEW})
+    gateway = ScriptedGateway(
+        replies=[calls(tool_use("get_order", {"order_id": ORDER_ID}, "toolu_o")), answer("?")]
+    )
+
+    await _turn(_agent(engine, gateway, _on_mcp(store_tools)), _ref(), "Look up EO-101734")
+
+    assert store_tools.calls == []
+    assert _tool_results(gateway)[-1]["content"] == NOT_VERIFIED
+
+
+async def test_listing_on_mcp_fills_in_the_verified_account(engine: AsyncEngine) -> None:
+    account = _account()
+    listed = {"checked_on": "2026-11-18", "orders": []}
+    store_tools = FakeStoreTools({"list_recent_orders": listed})
+    gateway = ScriptedGateway(replies=[calls(_send(account.email)), answer("Code sent.")])
+    agent = _agent(engine, gateway, _on_mcp(store_tools, account.systems))
+    ref = _ref()
+    await _turn(agent, ref, "Verify me")
+    gateway.replies += [
+        calls(_check(_sent_code(account))),
+        calls(tool_use("list_recent_orders", {}, "toolu_l")),
+        answer("You have no recent orders."),
+    ]
+
+    await _turn(agent, ref, "Here's the code; what have I ordered?")
+
+    assert store_tools.calls == [("list_recent_orders", {"customer_id": account.customer_id})]
+    assert json.loads(_tool_results(gateway)[-1]["content"]) == listed
+
+
+async def test_the_stores_mcp_server_down_is_the_order_system_down(engine: AsyncEngine) -> None:
+    order_id, systems = _own_order()
+    store_tools = FakeStoreTools(failure=UpstreamError("MCP server unavailable"))
+    gateway = ScriptedGateway(
+        replies=[
+            calls(_verify(order_id=order_id)),
+            calls(tool_use("get_order", {"order_id": order_id}, "toolu_o")),
+            answer("The order system is down; try again shortly."),
+        ]
+    )
+
+    await _turn(_agent(engine, gateway, _on_mcp(store_tools, systems)), _ref(), "Where is it?")
+
+    order = _tool_results(gateway)[-1]
+    assert order["is_error"] and order["content"] == ORDER_SYSTEM_DOWN

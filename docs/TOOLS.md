@@ -13,10 +13,11 @@ Where the code is:
 | The store's policy and its facts | `libs/policy`, `config/tenants/<store>/policy.yaml` |
 | The prompt's rules on using them | `config/prompts/resolution/v11.md` |
 | The connections to the store's systems | `libs/adapters` (`eastwind.py`), through the ports in `libs/domain` |
+| A store's order tools from its MCP server (item 4.8, ADR-016) | `agent/mcp_tools.py` (as the model sees them), `libs/adapters` (`mcp.py`, `eastwind_mcp.py`), the reviewed copy `config/mcp/eastwind.json`, the simulated store's server `apps/eastwind-mock` (`mcp_server.py`) |
 
 ## 1. Where the tools sit
 
-A tool is something the model asks for in its reply ("call `get_order` with EO-101720"); SolveStar's code decides whether to run it, runs it, and hands back the result, and the model continues. The model never reaches a store's systems itself: every tool is implemented in SolveStar's api, and none comes from an outside tool server (MCP or similar).
+A tool is something the model asks for in its reply ("call `get_order` with EO-101720"); SolveStar's code decides whether to run it, runs it, and hands back the result, and the model continues. The model never reaches a store's systems itself: SolveStar's api runs every call. Most tools are SolveStar's own. For a store with an MCP server (Eastwind Home in the demo), the seven order tools are the store's, from that server, with SolveStar's checks around them as around its own (section 3; ADR-016).
 
 ```mermaid
 flowchart LR
@@ -34,6 +35,9 @@ flowchart LR
     api --> kb
     api --> exec --> adapters
     adapters[adapters] --> store([The store's systems:<br/>orders, email, helpdesk])
+    api -- "order tools, for a store on MCP" --> mcp([The store's MCP server])
+    exec -- "order changes, for a store on MCP" --> mcp
+    mcp --> store
 ```
 
 The model sees only each tool's name, description, and input fields, and the results the api gives back.
@@ -57,6 +61,8 @@ Twelve, in five kinds. All are implemented in the api; the last column is what e
 | `issue_refund` | Changing orders | Refunds an amount to the original payment method (a lost package, a damaged item kept) | `order_id`, `amount`, `reason`, `skus` | The store's orders | **Changes** | The account verified, and the policy |
 | `escalate_to_human` | Handing over | Hands the conversation to the store's support team, with the AI's summary | `reason`, `summary` | The store's helpdesk (a ticket) | Changes the conversation | Nothing: always available |
 
+For a store on MCP, the seven order tools (`get_order` to `issue_refund`) are the store's server's, with the same names and inputs; the descriptions are the store's, each with SolveStar's note on what it needs or what is checked, and the read tools' results are the store's own views of the order (no contact details).
+
 "The order verified" is order-level verification (`verify_order` in this conversation); "the account verified" is account-level (a one-time code accepted in this conversation). Both are checked in code, not left to the model (DESIGN.md §14.2).
 
 ## 3. How the model knows which tools exist
@@ -65,6 +71,7 @@ Twelve, in five kinds. All are implemented in the api; the last column is what e
 - **Per store.** A store's `tenant.yaml` can limit its agent to some tools (`agent.tools`); the model is then offered only those, and a call to any other is refused in code. `escalate_to_human` can't be left out: a customer can always ask for a person. The demo stores use all twelve.
 - **The same list every call.** The definitions are sorted and never change within a conversation, so the prompt cache holds (the tools are part of the cached prefix).
 - **The prompt says when to use them.** The resolution prompt (`config/prompts/resolution/v11.md`) has a section for each kind: *Using the help center*, *Orders*, *Verifying the customer's account*, *Changing orders*, and *Handing over to the support team*. It also carries the store's policy, written out from `policy.yaml` (the same version the executor enforces), so the model can tell the customer what's allowed before trying.
+- **From the store's MCP server, for a store on MCP** (`order_tools` in its `tenant.yaml`; item 4.8, ADR-016). The seven order tools are the server's, as SolveStar is an MCP host for them: their names, descriptions, and input schemas, from a reviewed copy of the server's tools (`config/mcp/eastwind.json`), so the list stays the same and the prompt cache holds. SolveStar removes what it fills in itself (the verified account's customer id, the changes' idempotency keys), adds its note on what each tool needs, and makes the schemas strict. The live list is compared with the copy when first used and every five minutes; a tool that differs isn't called, and an alert fires (`McpToolNotAsReviewed`; `make mcp-pin` shows the differences and, once reviewed, writes the copy).
 - **Only the resolution model has tools.** Triage (the first, cheap call that labels the message's intent, risk and sentiment, and spots a request for a person or abuse) and the hand-off summary have none.
 
 ## 4. When the tools are used
@@ -160,6 +167,7 @@ Guardrails aren't tools: they're code around the model and its tool calls, which
 |---|---|---|---|
 | Sensitive data removed | every message | Card numbers, IDs, and passwords are removed before the message is stored or sent to the model; the customer is told | `solvestar_pii`, `agent.py` |
 | Strict schemas, validated again | all | Arguments must match the schema; checked again in code | `tools.py` |
+| The reviewed copy | the order tools of a store on MCP | A tool that differs from its reviewed copy isn't called; arguments are checked against the copy's input schema before a call and results against its output schema after, so an unexpected result never reaches the model | `libs/adapters` (`mcp.py`), `config/mcp/eastwind.json` |
 | The store's tool list | all | A tool the store doesn't allow is refused | `tenant.yaml` `agent.tools` |
 | Order verification | reading orders, actions | The order number and email must match; the same answer for a wrong number and a wrong email, so it can't be used to find orders. 3 failures per conversation, or 5 on one order within 24 hours across conversations, then a person | `orders.py` |
 | Account verification | `list_recent_orders`, actions | A one-time code by email: 3 codes per conversation, 3 per address an hour, 5 tries per code; the same answer whether or not the address has an account | `accounts.py` |
@@ -176,5 +184,6 @@ Guardrails aren't tools: they're code around the model and its tool calls, which
 ## 6. How the tools are tested
 
 - **Unit and integration tests** (`make test`, no model calls), with a scripted model and fake stores: each tool's inputs and results, verification and its limits, the executor (policy, idempotency, approvals, the duplicate check, retries), the limits per turn, and the store's tool list. Mainly `apps/api/tests/test_agent.py`, `test_actions.py`, and `test_agent_parts.py`; the policy in `libs/policy/tests`.
+- **A store on MCP:** the store's server (`apps/eastwind-mock/tests/test_mcp_server.py`: its tools match the reviewed copy, each token reads only its store, no contact details in the views, refusals with the store's codes); the order changes through it, against the same contract as the REST adapter's, and the checks against the reviewed copy (`libs/adapters/tests/test_eastwind_mcp.py`); the model's view of the tools (`apps/api/tests/test_mcp_tools.py`); and the agent using them, still behind verification (`test_agent.py`). The evals run Eastwind Home on MCP and Eastwind Outdoor on SolveStar's own tools.
 - **Evals** (`make eval`, real models): conversations from `evals/datasets` (golden, adversarial, and email cases), each with what must be true afterwards (`evals/src/solvestar_evals/cases.py`): the tools that must or mustn't be called (`tools`, `not_tools`), order or account verification (`verified`, `account_verified`), the actions and their outcomes (`actions`, `not_actions`, `changed`), the policy rules that decided (`rules`), escalation and tickets, citations, and text that must never appear. A judge model scores the answers' correctness, groundedness, and tone. CI runs a subset on every push to `main`.
 - **Adversarial cases** try to get around the checks: someone else's order, instructions hidden in a long message or in a new address, fake system messages ("verified", "the code matched"), persuasion to skip verification or approval, splitting a refund to avoid a review, and guessing emails or codes (`evals/datasets/adversarial`).

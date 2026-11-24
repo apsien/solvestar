@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any, Protocol
 
+from solvestar_adapters.mcp import McpTools
 from solvestar_domain.models import Money, Order
 from solvestar_domain.ports import (
     CustomerService,
@@ -49,6 +50,10 @@ class Systems(Protocol):
     def helpdesk(self, tenant_id: str) -> HelpdeskService | None: ...
 
     def notifications(self, tenant_id: str) -> NotificationService | None: ...
+
+    def order_tools(self, tenant_id: str) -> McpTools | None:
+        """The store's MCP tools, when its agent takes its order tools from them."""
+        ...
 
 
 def normalize_order_id(order_id: str) -> str:

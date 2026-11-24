@@ -34,10 +34,11 @@ locals {
     GATEWAY_API_KEY      = "${local.secret_ref["gateway-key"]}:value::"
     PII_ENCRYPTION_KEY   = "${local.secret_ref["pii-key"]}:value::"
     EMAIL_WEBHOOK_SECRET = "${local.secret_ref["email-webhook"]}:value::"
+    EASTWIND_MCP_TOKENS  = "${local.secret_ref["eastwind-mcp"]}:tokens::"
   }
   app_secret_arns = [
     local.secret_ref.db, local.secret_ref["gateway-key"], local.secret_ref["pii-key"],
-    local.secret_ref["email-webhook"],
+    local.secret_ref["email-webhook"], local.secret_ref["eastwind-mcp"],
   ]
 
   service_defaults = {
@@ -154,8 +155,11 @@ module "eastwind" {
     EASTWIND_SMTP_PORT   = "1025"
     SOLVESTAR_LOG_FORMAT = "json"
   }
-  secrets            = { EASTWIND_DATABASE_URL = "${local.secret_ref.db}:eastwind_url::" }
-  secret_arns        = [local.secret_ref.db]
+  secrets = {
+    EASTWIND_DATABASE_URL = "${local.secret_ref.db}:eastwind_url::"
+    EASTWIND_MCP_TOKENS   = "${local.secret_ref["eastwind-mcp"]}:tokens::"
+  }
+  secret_arns        = [local.secret_ref.db, local.secret_ref["eastwind-mcp"]]
   environment_name   = local.service_defaults.environment_name
   cluster_arn        = local.service_defaults.cluster_arn
   cpu_architecture   = local.service_defaults.cpu_architecture

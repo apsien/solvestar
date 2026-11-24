@@ -10,6 +10,7 @@ AI customer support platform: resolves routine support requests end to end, take
 - [MCP](docs/MCP.md): a store's order tools from its MCP server: the server, SolveStar as the host, the reviewed copy, and how to run and check it
 - [Data Model](docs/DATA_MODEL.md): database schema and table relationships
 - [Retrieval-Augmented Generation](docs/RAG.md): how help-center knowledge is ingested, searched, reranked, and used by the agent
+- [Starting and stopping](docs/RUNNING.md): bringing every part up and shutting it all down, locally and on AWS, and checking nothing is left running
 - [Implementation Plan](docs/IMPLEMENTATION_PLAN.md): build items, status, and how to test each
 - [Architecture Decision Records](docs/adr/)
 

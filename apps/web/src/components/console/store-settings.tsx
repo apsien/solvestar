@@ -1,14 +1,130 @@
 "use client";
 
-// A store's settings for its admins: the chat widget's look, and the policy for the agent's
-// actions (each save a new version, based on the version shown).
+// A store's settings for its admins: the chat widget's look, the policy for the agent's
+// actions (each save a new version, based on the version shown), and the rollout stages.
 
-import { useActionState } from "react";
+import { startTransition, useActionState } from "react";
 
-import { type ActionResult, savePolicy, saveTheme } from "@/app/console/actions";
+import { type ActionResult, savePolicy, saveStage, saveTheme } from "@/app/console/actions";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import type { PolicySource, Theme } from "@/lib/console/api";
+import type { PolicySource, Rollout, Stage, StageSetting, Theme } from "@/lib/console/api";
+
+const STAGE_NAMES: Record<Stage, string> = {
+  off: "Off: the team answers",
+  shadow: "Shadow: the team answers, the AI's replies are recorded",
+  production: "Production: the AI answers",
+};
+
+/** The store's default stage, then one row per intent (its own stage, or the default).
+ *  `times`: when each was set, by intent ("*" for the default), formatted on the server. */
+export function RolloutForm({
+  store,
+  rollout,
+  times,
+}: {
+  store: string;
+  rollout: Rollout;
+  times: Record<string, string>;
+}) {
+  return (
+    <table className="w-full text-sm">
+      <tbody>
+        <StageRow
+          store={store}
+          intent="*"
+          label="All conversations (the default)"
+          setting={rollout.default}
+          time={times["*"]}
+          stages={rollout.stages}
+        />
+        {Object.entries(rollout.intents).map(([intent, setting]) => (
+          <StageRow
+            key={intent}
+            store={store}
+            intent={intent}
+            label={intentLabel(intent)}
+            setting={setting}
+            time={times[intent]}
+            stages={rollout.stages}
+            fallback={rollout.default.stage}
+          />
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function StageRow({
+  store,
+  intent,
+  label,
+  setting,
+  time,
+  stages,
+  fallback,
+}: {
+  store: string;
+  intent: string;
+  label: string;
+  setting: StageSetting | null;
+  time?: string;
+  stages: Stage[];
+  fallback?: Stage; // for an intent: the store's default, which it takes without its own
+}) {
+  const [state, save, saving] = useActionState<ActionResult, FormData>(
+    saveStage.bind(null, store, intent),
+    {},
+  );
+  return (
+    <tr className="border-t align-top" data-intent={intent}>
+      <th scope="row" className="py-2 pr-3 text-left font-medium">
+        {label}
+        {setting?.updated_by && (
+          <span className="block text-xs font-normal text-muted-foreground">
+            Set by {setting.updated_by}, {time}
+          </span>
+        )}
+      </th>
+      <td className="py-2">
+        {/* Submitted here rather than as the form's action: React resets a form after its
+            action, which puts the select back to the stage the page first showed, not the
+            one just saved. */}
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            startTransition(() => save(form));
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
+          <select
+            name="stage"
+            aria-label={`Stage for ${label}`}
+            defaultValue={setting?.stage ?? "default"}
+            className="rounded-md border px-2 py-1"
+          >
+            {fallback && <option value="default">Store default ({fallback})</option>}
+            {stages.map((stage) => (
+              <option key={stage} value={stage}>
+                {STAGE_NAMES[stage]}
+              </option>
+            ))}
+          </select>
+          <Button size="sm" variant="outline" disabled={saving}>
+            Save
+          </Button>
+          <Result state={state} />
+        </form>
+      </td>
+    </tr>
+  );
+}
+
+function intentLabel(intent: string): string {
+  const words = intent.replaceAll("_", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 export function ThemeForm({ store, theme }: { store: string; theme: Theme }) {
   const [state, save, saving] = useActionState<ActionResult, FormData>(

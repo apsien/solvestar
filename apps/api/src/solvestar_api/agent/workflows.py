@@ -1,6 +1,7 @@
 """The api's side of the worker's workflows (DESIGN.md §11): starting an ApprovalWorkflow,
-and telling a conversation's ConversationWorkflow what happened (signal-with-start, so the
-first event starts it).
+telling a conversation's ConversationWorkflow what happened (signal-with-start, so the
+first event starts it), and a shadowed conversation's ShadowWorkflow that it has a new
+message for the AI to work (item 5.1).
 
 Temporal being down never fails a chat turn: starting an approval raises, and the executor
 hands the conversation to the support team instead; a conversation event that can't be sent
@@ -42,9 +43,21 @@ def conversation_workflow_id(conversation_id: uuid.UUID | str) -> str:
     return f"conversation-{conversation_id}"
 
 
+SHADOW_WORKFLOW = "ShadowWorkflow"
+
+
+def shadow_workflow_id(conversation_id: uuid.UUID | str) -> str:
+    return f"shadow-{conversation_id}"
+
+
 class Workflows(ApprovalStarter, Protocol):
     async def conversation_event(self, conversation_id: uuid.UUID, event: Event) -> None:
         """Never raises."""
+        ...
+
+    async def shadow_event(self, conversation_id: uuid.UUID) -> None:
+        """A new message in a shadowed conversation, for the AI's shadow turn. Never raises:
+        a message missed here is worked with the conversation's next one."""
         ...
 
 
@@ -121,4 +134,24 @@ class TemporalWorkflows:
         except Exception:
             logger.warning(
                 "Couldn't send %s to conversation %s", event, conversation_id, exc_info=True
+            )
+
+    async def shadow_event(self, conversation_id: uuid.UUID) -> None:
+        try:
+            client = await self.client()
+            await asyncio.wait_for(
+                client.start_workflow(
+                    SHADOW_WORKFLOW,
+                    ConversationInput(str(conversation_id)),
+                    id=shadow_workflow_id(conversation_id),
+                    task_queue=self._task_queue,
+                    start_signal="message",
+                ),
+                self.TIMEOUT.total_seconds(),
+            )
+        except Exception:
+            logger.warning(
+                "Couldn't start the shadow turn for conversation %s",
+                conversation_id,
+                exc_info=True,
             )

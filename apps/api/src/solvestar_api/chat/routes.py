@@ -58,6 +58,7 @@ from solvestar_api.agent.agent import (
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.triage import MAX_MESSAGE_CHARS
 from solvestar_api.chat.guard import ChatGuard
+from solvestar_api.rollout import Stages
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_api.tenants.theme import get_theme
@@ -76,6 +77,7 @@ DISCLOSURE = (
     "You're chatting with {brand}'s AI assistant. It can make mistakes, and you can ask "
     "for a person at any time."
 )
+TEAM_DISCLOSURE = "You're chatting with {brand}'s support team."
 TALK_TO_PERSON = "I'd like to talk to a person."
 BUSY_RETRY_SECONDS = 5
 _BUSY = METER.create_counter(
@@ -141,9 +143,12 @@ async def widget(widget_key: WidgetKey, request: Request) -> dict[str, Any]:
     assert tenant.chat is not None
     with tenant_scope(tenant.id):
         theme = await get_theme(chat.store.sessions, tenant.id)
+        # A store whose conversations all go to its team (rollout stages off and shadow)
+        # says so, instead of the AI disclosure (item 5.1).
+        ai = await Stages(chat.store.sessions).ai_answers(tenant.id)
     return {
         "brand": tenant.name,
-        "disclosure": DISCLOSURE.format(brand=tenant.name),
+        "disclosure": (DISCLOSURE if ai else TEAM_DISCLOSURE).format(brand=tenant.name),
         "allowed_origins": tenant.chat.allowed_origins,
         "theme": {"color": theme.color, "logo_url": theme.logo_url},
     }

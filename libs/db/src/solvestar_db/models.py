@@ -155,6 +155,10 @@ class Conversation(Base):
     started_at: Mapped[datetime] = _created_at()
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Shadow mode (item 5.1): set on the hidden twin in which the AI works a shadowed
+    # conversation, to the real one. The twin holds the AI's own state (its verifications,
+    # codes, transcript, and costs), apart from the real conversation, and is never listed.
+    shadow_of: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("conversations.id"), index=True)
 
 
 class Message(Base):
@@ -362,6 +366,64 @@ class AIDecision(Base):
     latency_ms: Mapped[int]
     created_at: Mapped[datetime] = _created_at()
     trace_id: Mapped[str | None]
+
+
+class RolloutStage(Base):
+    """A store's rollout stage (DESIGN.md §10, item 5.1): for one intent, or `*` for the
+    store's default. off: the AI doesn't answer; shadow: it works the conversation without
+    delivering anything, while a person answers; production: it answers."""
+
+    __tablename__ = "rollout_stages"
+
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id"), primary_key=True)
+    intent: Mapped[str] = mapped_column(primary_key=True)
+    stage: Mapped[str]
+    updated_by: Mapped[str]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ShadowMessage(Base):
+    """What the AI would have replied to a customer's message in a shadowed conversation
+    (item 5.1), never delivered."""
+
+    __tablename__ = "shadow_messages"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = _tenant_fk()
+    # The real conversation, and the customer's message this answers.
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
+    message_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("messages.id"), unique=True)
+    body: Mapped[str]
+    pii_tokens: Mapped[dict[str, str] | None] = mapped_column(EncryptedJSON)
+    # It would have handed the conversation to a person, and why.
+    handed_over: Mapped[bool]
+    handover_reason: Mapped[str | None]
+    created_at: Mapped[datetime] = _created_at()
+    trace_id: Mapped[str | None]
+
+
+class ShadowAction(Base):
+    """An action the AI would have taken in a shadowed conversation (item 5.1), checked
+    against verification and the policy as live, then not carried out."""
+
+    __tablename__ = "shadow_actions"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    tenant_id: Mapped[str] = _tenant_fk()
+    conversation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("conversations.id"), index=True)
+    # The reply it was part of; None until the turn's reply is recorded.
+    shadow_message_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("shadow_messages.id"), index=True
+    )
+    tool: Mapped[str]
+    order_id: Mapped[str]
+    args: Mapped[dict[str, Any]] = mapped_column(EncryptedJSON)
+    policy_outcome: Mapped[str]  # allow, require_approval, deny
+    rule_ids: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
+    policy_version: Mapped[int]
+    created_at: Mapped[datetime] = _created_at()
 
 
 class AuditEvent(Base):

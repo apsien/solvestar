@@ -233,3 +233,6 @@ class _Waiting:
 
     async def conversation_event(self, conversation_id: uuid.UUID, event: Event) -> None:
         pass
+
+    async def shadow_event(self, conversation_id: uuid.UUID) -> None:
+        pass  # evals run in production

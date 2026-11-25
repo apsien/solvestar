@@ -76,6 +76,24 @@ export async function saveTheme(
   return result.error ? result : { saved: "Saved." };
 }
 
+/** A rollout stage for an intent, or the store's default ("*"); "default" for an intent
+ *  means it takes the store's default again. */
+export async function saveStage(
+  store: string,
+  intent: string,
+  _previous: ActionResult,
+  form: FormData,
+): Promise<ActionResult> {
+  const stage = String(form.get("stage") ?? "");
+  const result = await consoleAction(
+    `/stores/${encodeURIComponent(store)}/rollout`,
+    { intent, stage: stage === "default" ? null : stage },
+    "PUT",
+  );
+  refresh();
+  return result.error ? result : { saved: "Saved." };
+}
+
 export async function savePolicy(
   store: string,
   basedOn: number,

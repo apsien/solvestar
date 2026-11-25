@@ -31,11 +31,13 @@ from solvestar_worker.activities import (
     EmailActivities,
     IngestionActivities,
     LifecycleActivities,
+    ShadowActivities,
 )
 from solvestar_worker.workflows import (
     ApprovalWorkflow,
     ConversationWorkflow,
     KbIngestionWorkflow,
+    ShadowWorkflow,
 )
 
 
@@ -95,6 +97,7 @@ async def main() -> None:
             ),
             store,
         )
+        shadow = ShadowActivities(agent, store)
         ingestion = IngestionActivities(
             IngestSteps(services.engine, services.gateway, services.help_center)
         )
@@ -107,11 +110,12 @@ async def main() -> None:
         worker = Worker(
             client,
             task_queue=settings.temporal_task_queue,
-            workflows=[ApprovalWorkflow, ConversationWorkflow, KbIngestionWorkflow],
+            workflows=[ApprovalWorkflow, ConversationWorkflow, KbIngestionWorkflow, ShadowWorkflow],
             activities=[
                 *approvals.all(),
                 *lifecycle.all(),
                 *email.all(),
+                *shadow.all(),
                 *ingestion.all(),
             ],
             # Stopped (SIGTERM, as when a container is stopped): running activities get this

@@ -274,3 +274,58 @@ test("an admin sets the widget's theme and saves a policy version", async ({ pag
   ).json();
   expect(theme).toEqual({ color: "#9a4a2f", logo_url: "https://cdn.example/home.png" });
 });
+
+test("a staff member finishes a shadowed conversation, seeing the AI's reply only then", async ({
+  page,
+  request,
+}) => {
+  await request.post("http://localhost:3199/test/reset?what=shadow");
+  await signIn(page, "olivia", "/console/eastwind-outdoor/conversations/0b1c2d3e-0000-4000-8000-000000000003");
+  await expect(page.locator('[data-slot="shadow-hidden"]')).toBeVisible();
+  await expect(page.locator('li[data-role="shadow"]')).toHaveCount(0);
+  await page.waitForLoadState("networkidle"); // the page's scripts have taken over its forms
+
+  await page.getByRole("button", { name: "Take over" }).click();
+  await expect(page.locator('[data-slot="assigned"]')).toHaveText("you have it");
+  await page.getByLabel("What it was about").selectOption("returns_refunds");
+  await page.getByLabel("What you did").selectOption("issue_refund");
+  await page.getByLabel("Order", { exact: true }).fill("EO-1043");
+  await page.getByLabel("Amount ($)").fill("41.00");
+  await page.getByRole("button", { name: "Finish" }).click();
+
+  const outcome = page.locator('[data-slot="shadow-outcome"]');
+  await expect(outcome).toContainText("Shadow mode: the AI agreed");
+  await expect(outcome).toContainText("refund $41.00 on order EO-1043");
+  await expect(page.locator('[data-slot="status"]')).toHaveText("resolved");
+  const wouldBe = page.locator('li[data-role="shadow"]');
+  await expect(wouldBe).toContainText("I've refunded $42.00 on EO-1043.");
+  await expect(wouldBe).toContainText("Would refund $42.00 on order EO-1043: allowed (refund-small)");
+});
+
+test("a supervisor reads the shadow report; an agent can't", async ({ page }) => {
+  await signIn(page, "sam", "/console/eastwind-outdoor/shadow");
+
+  const table = page.locator('[data-slot="agreement"]');
+  await expect(table.locator("tbody tr")).toHaveCount(3);
+  await expect(table.locator("tbody tr").first()).toContainText("Returns refunds");
+  await expect(table.locator("tbody tr").first().locator("td.text-destructive")).toHaveText("50%");
+  await expect(table.locator("tbody tr").last()).toContainText("66.7%");
+  await expect(page.locator('[data-slot="denied"]')).toContainText("1 in the period");
+  const disagreements = page.locator('[data-slot="disagreements"]');
+  await expect(disagreements).toContainText(
+    "Action: the team chose “refund $30.00 on order EO-1043”; the AI chose “no change”",
+  );
+  await page.getByRole("link", { name: "7 days" }).click();
+  await expect(page).toHaveURL("/console/eastwind-outdoor/shadow?days=7");
+  await expect(page.getByText("finished in the last 7 days")).toBeVisible();
+
+  await disagreements.getByRole("link").click();
+  await expect(page.locator("h1")).toHaveText("Conversation");
+});
+
+test("an agent is told the shadow report is for supervisors", async ({ page }) => {
+  await signIn(page, "olivia", "/console/eastwind-outdoor/shadow");
+
+  await expect(page.getByText("Shadow report is only for")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Shadow report" })).toHaveCount(0);
+});

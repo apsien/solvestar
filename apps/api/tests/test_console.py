@@ -121,12 +121,18 @@ class Helpdesk:
 
     def __init__(self) -> None:
         self.comments: list[tuple[str, str, str]] = []  # ticket, body, author
+        self.statuses: list[tuple[str, str]] = []  # ticket, status
         self.down = False
 
     async def add_comment(self, ticket_id: str, body: str, author: str) -> None:
         if self.down:
             raise UpstreamError("The helpdesk is unavailable")
         self.comments.append((ticket_id, body, author))
+
+    async def set_status(self, ticket_id: str, status: str) -> None:
+        if self.down:
+            raise UpstreamError("The helpdesk is unavailable")
+        self.statuses.append((ticket_id, status))
 
 
 @pytest.fixture
@@ -238,6 +244,8 @@ ENDPOINT_ROLES = {
     ("post", f"{CONVERSATION}/takeover"): "agent",
     ("post", f"{CONVERSATION}/messages"): "agent",
     ("post", f"{CONVERSATION}/release"): "agent",
+    ("post", f"{CONVERSATION}/finish"): "agent",
+    ("get", "/console/stores/{tenant}/shadow"): "supervisor",
     ("get", "/console/stores/{tenant}/dashboard"): "supervisor",
     ("get", "/console/stores/{tenant}/approvals"): "supervisor",
     ("post", "/console/stores/{tenant}/approvals/{approval_id}/decision"): "supervisor",
@@ -250,6 +258,7 @@ ENDPOINT_ROLES = {
 }
 BODIES = {
     f"{CONVERSATION}/messages": {"text": "Hello"},
+    f"{CONVERSATION}/finish": {"intent": "order_status", "action": "none"},
     "/console/stores/{tenant}/approvals/{approval_id}/decision": {"approved": True},
     "/console/stores/{tenant}/policy": {"source": "rules: []", "based_on": 0},  # refused: 409
     "/console/stores/{tenant}/theme": {"color": None, "logo_url": None},
@@ -856,3 +865,225 @@ async def test_a_reply_in_an_email_conversation_is_emailed_to_the_customer(
     assert (reply.in_reply_to, reply.subject) == (thread, "Re: My order")
     assert reply.recipient == {"address": "pat.lee@example.com", "name": "Pat Lee"}
     assert decisions.woken == [conversation.id]
+
+
+# --- Shadow mode (item 5.1 part B) -------------------------------------------------------
+
+
+async def _shadowed(
+    engine: AsyncEngine,
+    tenant_id: str = OUTDOOR,
+    *,
+    ai_intent: str = "returns_refunds",
+    handed_over: bool = False,
+    actions: tuple[tuple[str, str, dict[str, Any], str], ...] = (),
+) -> Conversation:
+    """A conversation in shadow mode, with the team, and the AI's would-be reply to its
+    message: its intent, whether it handed over, and its actions (tool, order, args, the
+    policy's outcome)."""
+    store = AgentStore(sessions(engine))
+    conversation = await _conversation(store, tenant_id, "I'd like a refund for EO-1043")
+    with tenant_scope(tenant_id):
+        await store.to_shadow(conversation, "shadow")
+        await store.escalate(conversation, "system", "shadow", "summary")
+        await store.set_ticket(conversation, "5001")
+        twin = await store.twin(conversation)
+        for tool, order_id, args, outcome in actions:
+            await store.record_shadow_action(twin, tool, order_id, args, outcome, ["r1"], 1)
+        message_id = await store.next_shadowed(conversation.id)
+        assert message_id is not None
+        await store.record_shadow_reply(
+            conversation, message_id, "I've refunded $42 on EO-1043.", handed_over, None
+        )
+    async with engine.begin() as conn:  # what its triage found
+        await conn.execute(
+            text("UPDATE conversations SET intent = :intent WHERE id = :id"),
+            {"intent": ai_intent, "id": twin.id},
+        )
+    with tenant_scope(tenant_id):
+        return await store.get(conversation.id)
+
+
+REFUND = ("issue_refund", "EO-1043", {"amount": 42.0}, "allow")
+DENIED = ("issue_refund", "EO-1043", {"amount": 900.0}, "deny")
+REFUNDED = {"intent": "returns_refunds", "action": "issue_refund", "order_id": "eo-1043"}
+
+
+async def test_the_ais_side_is_hidden_from_whoever_may_answer_until_finished(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    conversation = await _shadowed(engine, actions=(REFUND, DENIED))
+    store = AgentStore(sessions(engine))
+
+    queued = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+    supervisor = (await client.get(_path(conversation), headers=_as(SUPERVISOR_OUTDOOR))).json()
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+    with tenant_scope(OUTDOOR):
+        await store.add_message(conversation, "customer", "Any news?")
+    olivia = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+    noah = (await client.get(_path(conversation), headers=_as(OTHER_AGENT_OUTDOOR))).json()
+    production = (
+        await client.get(_path(await _escalated(store, OUTDOOR)), headers=_as(SUPERVISOR_OUTDOOR))
+    ).json()
+
+    assert queued["shadow"]["hidden"] and queued["shadow"]["replies"] == {}  # any agent may take it
+    assert olivia["shadow"]["hidden"]  # she has it
+    assert not supervisor["shadow"]["hidden"] and not noah["shadow"]["hidden"]
+    first = supervisor["messages"][0]
+    assert supervisor["shadow"]["ai_intent"] == "returns_refunds"
+    assert supervisor["shadow"]["replies"][first["id"]] == {
+        "text": "I've refunded $42 on EO-1043.",
+        "at": supervisor["shadow"]["replies"][first["id"]]["at"],
+        "handed_over": False,
+        "handover_reason": None,
+        "actions": [
+            {"action": "refund $42.00 on order EO-1043", "policy": "allow", "rules": ["r1"]},
+            {"action": "refund $900.00 on order EO-1043", "policy": "deny", "rules": ["r1"]},
+        ],
+    }
+    assert not supervisor["shadow"]["working"] and noah["shadow"]["working"]  # "Any news?"
+    assert production["shadow"] is None
+
+
+async def test_finishing_compares_resolves_and_solves_the_ticket(
+    client: httpx2.AsyncClient, engine: AsyncEngine, helpdesk: Helpdesk
+) -> None:
+    conversation = await _shadowed(engine, actions=(REFUND,))
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+
+    finished = await client.post(
+        _path(conversation, "finish"),
+        json={**REFUNDED, "amount": "41.00"},
+        headers=_as(AGENT_OUTDOOR),
+    )
+    detail = (await client.get(_path(conversation), headers=_as(AGENT_OUTDOOR))).json()
+
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["status"] == "resolved"
+    assert finished.json()["agreed"] == {
+        "intent": True,
+        "action": True,  # $41 is within 5% of $42
+        "handover": True,
+        "all": True,
+    }
+    assert detail["status"] == "resolved"
+    outcome = detail["shadow"]["outcome"]  # no longer hidden from her
+    assert (outcome["finished_by"], outcome["action"], outcome["ai_action"]) == (
+        "olivia",
+        "refund $41.00 on order eo-1043",
+        "refund $42.00 on order EO-1043",
+    )
+    events = [(e["event"], e["actor"]) for e in detail["audit"]]
+    assert ("shadow.finished", "olivia") in events and ("conversation.resolved", "olivia") in events
+    assert helpdesk.comments[-1] == (
+        "5001",
+        "Finished in SolveStar's console: refund $41.00 on order eo-1043.",
+        "olivia",
+    )
+    assert helpdesk.statuses == [("5001", "solved")]
+
+
+async def test_only_the_staff_member_who_has_a_shadowed_conversation_finishes_it(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    conversation = await _shadowed(engine)
+    production = await _escalated(AgentStore(sessions(engine)), OUTDOOR)
+    none = {"intent": "returns_refunds", "action": "none"}
+
+    not_taken = await client.post(
+        _path(conversation, "finish"), json=none, headers=_as(AGENT_OUTDOOR)
+    )
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+    noah = await client.post(
+        _path(conversation, "finish"), json=none, headers=_as(OTHER_AGENT_OUTDOOR)
+    )
+    await client.post(_path(production, "takeover"), headers=_as(AGENT_OUTDOOR))
+    not_shadowed = await client.post(
+        _path(production, "finish"), json=none, headers=_as(AGENT_OUTDOOR)
+    )
+    incomplete = [
+        await client.post(_path(conversation, "finish"), json=body, headers=_as(AGENT_OUTDOOR))
+        for body in (
+            REFUNDED,  # no amount
+            {**none, "order_id": "EO-1043"},  # an order without a change
+            {"intent": "returns_refunds", "action": "cancel_order"},  # no order
+            {**none, "amount": "5.00"},
+            {"intent": "smalltalk", "action": "none"},
+        )
+    ]
+
+    assert not_taken.status_code == noah.status_code == 409
+    assert not_taken.json()["detail"] == "Take over the conversation to finish it"
+    assert not_shadowed.status_code == 409
+    assert not_shadowed.json()["detail"] == "Only a shadowed conversation is finished here"
+    assert [r.status_code for r in incomplete] == [422] * 5
+
+
+async def test_finishing_again_replaces_the_outcome(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    store = AgentStore(sessions(engine))
+    conversation = await _shadowed(engine, actions=(REFUND,))
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))
+    await client.post(
+        _path(conversation, "finish"),
+        json={**REFUNDED, "amount": "42.00"},
+        headers=_as(AGENT_OUTDOOR),
+    )
+    with tenant_scope(OUTDOOR):  # the customer writes again, and it's with the team again
+        assert await store.reopen(conversation)
+        await store.escalate(conversation, "system", "shadow", "summary")
+    await client.post(_path(conversation, "takeover"), headers=_as(AGENT_OUTDOOR))  # still hers
+
+    again = await client.post(
+        _path(conversation, "finish"),
+        json={"intent": "returns_refunds", "action": "handed_on"},
+        headers=_as(AGENT_OUTDOOR),
+    )
+
+    assert again.json()["agreed"]["all"] is False
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text("SELECT finished_by, action FROM shadow_outcomes WHERE conversation_id = :id"),
+                {"id": conversation.id},
+            )
+        ).all()
+    assert rows == [("olivia", "handed_on")]
+
+
+async def test_the_shadow_report_per_intent_with_its_disagreements_and_denied_actions(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    agreeing = await _shadowed(engine, HOME, actions=(REFUND,))
+    disagreeing = await _shadowed(engine, HOME, ai_intent="damaged_defective", actions=(DENIED,))
+    for conversation, body in (
+        (agreeing, {**REFUNDED, "amount": "42.00"}),
+        (disagreeing, {"intent": "returns_refunds", "action": "handed_on"}),
+    ):
+        await client.post(_path(conversation, "takeover"), headers=_as(ADMIN_BOTH))
+        await client.post(_path(conversation, "finish"), json=body, headers=_as(ADMIN_BOTH))
+
+    report = (
+        await client.get(f"/console/stores/{HOME}/shadow?days=7", headers=_as(ADMIN_BOTH))
+    ).json()
+    outdoor = (
+        await client.get(f"/console/stores/{OUTDOOR}/shadow", headers=_as(SUPERVISOR_OUTDOOR))
+    ).json()
+
+    assert (report["days"], report["target"]) == (7, 0.9)
+    (refunds,) = report["intents"]
+    assert refunds["intent"] == "returns_refunds" and refunds["conversations"] == 2
+    assert refunds["agreed"] == {"intent": 1, "action": 2, "handover": 1, "all": 1}
+    assert refunds["rates"]["all"] == 0.5 and report["total"]["conversations"] == 2
+    (disagreement,) = report["disagreements"]
+    assert disagreement["conversation_id"] == str(disagreeing.id)
+    assert (disagreement["ai_intent"], disagreement["action"], disagreement["ai_action"]) == (
+        "damaged_defective",
+        "handed on",
+        "no change",  # its refund would have been denied
+    )
+    assert disagreement["agreed"] == {"intent": False, "action": True, "handover": False}
+    assert report["denied"] == 1
+    assert report["denied_actions"][0]["action"] == "refund $900.00 on order EO-1043"
+    assert str(disagreeing.id) not in str(outdoor)  # each store its own

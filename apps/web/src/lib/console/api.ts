@@ -90,8 +90,62 @@ export type Dashboard = {
 export type Conversation = Summary & {
   resolved_at: string | null;
   closed_at: string | null;
-  messages: { role: string; text: string; at: string }[];
+  messages: { id: string; role: string; text: string; at: string }[];
   audit: { at: string; actor: string; event: string; details: Record<string, unknown> }[];
+  shadow: Shadow | null; // a shadowed conversation's AI side (item 5.1)
+};
+
+// Shadow mode (solvestar_api/console/routes.py, agent/agreement.py).
+export type Compared = "intent" | "action" | "handover" | "all";
+export type ShadowReply = {
+  text: string;
+  at: string;
+  handed_over: boolean;
+  handover_reason: string | null;
+  actions: { action: string; policy: "allow" | "require_approval" | "deny"; rules: string[] }[];
+};
+export type ShadowOutcome = {
+  finished_by: string;
+  finished_at: string;
+  intent: string;
+  action: string;
+  handed_on: boolean;
+  ai_intent: string | null;
+  ai_action: string;
+  ai_handed_over: boolean;
+  agreed: Record<Compared, boolean>;
+};
+export type Shadow = {
+  hidden: boolean; // from whoever may answer it, until it's finished
+  working: boolean; // a customer message the AI hasn't answered yet
+  ai_intent: string | null;
+  replies: Record<string, ShadowReply>; // by the customer message's id
+  outcome: ShadowOutcome | null;
+};
+type Rates = {
+  intent: string | null;
+  conversations: number;
+  agreed: Record<Compared, number>;
+  rates: Record<Compared, number | null>;
+};
+export type ShadowReport = {
+  days: number;
+  target: number;
+  intents: Rates[];
+  total: Rates;
+  denied: number;
+  denied_actions: { conversation_id: string; at: string; action: string; rules: string[] }[];
+  disagreements: {
+    conversation_id: string;
+    finished_at: string;
+    finished_by: string;
+    intent: string;
+    ai_intent: string | null;
+    action: string;
+    ai_action: string;
+    ai_handed_over: boolean;
+    agreed: Record<Exclude<Compared, "all">, boolean>;
+  }[];
 };
 
 /** The endpoint's answer, or "forbidden" (403). Signs in again on 401; 404 is not found. */

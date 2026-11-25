@@ -99,7 +99,7 @@ stateDiagram-v2
 | [F5](#f5-refund-that-needs-approval) | Refund that needs approval | 2.1–2.4, 2.6 |
 | [F6](#f6-email-conversation) | Email conversation | Phase 3 |
 | [F7](#f7-degraded-dependencies) | Degraded dependencies | 1.3, 1.5 |
-| [F8](#f8-shadow-mode) | Shadow mode | 5.2 |
+| [F8](#f8-shadow-mode) | Shadow mode | 5.1 |
 
 ### F1. Chat conversation start
 
@@ -529,6 +529,30 @@ sequenceDiagram
     JOB->>HD: Fetch human outcome (helpdesk adapter or simulator labels)
     JOB->>DB: Compare AI vs human: intent, action, outcome
     JOB->>DB: Agreement rate and disagreements for the shadow report
+```
+
+**As built (item 5.1), the demo's version:** the customer chats in the widget, and the staff member answers in SolveStar's console rather than a helpdesk, then records what they did when finishing the conversation (DESIGN.md §4.4).
+
+```mermaid
+sequenceDiagram
+    actor C as Customer
+    participant API as api
+    participant WF as worker: ShadowWorkflow
+    participant DB as Postgres
+    actor S as Staff member (console)
+    actor V as Supervisor (console)
+
+    C->>API: Message (widget)
+    API->>API: Triage: the intent's stage is shadow
+    API->>DB: Escalated, ticket, rollout.stage_applied
+    API-->>C: "Someone from our support team will reply here shortly."
+    API->>WF: Signal-with-start: a new message
+    WF->>DB: The AI's turn in the hidden twin: shadow_messages, shadow_actions
+    S->>API: Take over; reply (the AI's drafts hidden from them)
+    API-->>C: The staff member's replies
+    S->>API: Finish: intent, action, order, amount
+    API->>DB: shadow_outcomes (the comparison), resolved, ticket solved
+    V->>API: Shadow report: agreement per intent, denied actions, disagreements
 ```
 
 Stages after shadow (DESIGN.md §10): **assist** (AI drafts, human approves before delivery), **canary** (autonomous for a percentage of conversations), **production** (autonomous within policy).

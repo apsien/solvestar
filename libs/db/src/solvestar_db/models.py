@@ -426,6 +426,39 @@ class ShadowAction(Base):
     created_at: Mapped[datetime] = _created_at()
 
 
+class ShadowOutcome(Base):
+    """A finished shadowed conversation (item 5.1): what the staff member did, what the AI
+    would have done, and where they agreed, compared when it was finished (agreement.py).
+    Finished again (the customer wrote again), the row is replaced."""
+
+    __tablename__ = "shadow_outcomes"
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("conversations.id"), primary_key=True
+    )
+    tenant_id: Mapped[str] = _tenant_fk()
+    # The staff member's: an intent, and none, a write tool, or handed_on.
+    intent: Mapped[str]
+    action: Mapped[str]
+    order_id: Mapped[str | None]
+    amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    finished_by: Mapped[str]
+    finished_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    # The AI's: its intent, its last would-be action the policy didn't deny (none if no
+    # such action), and whether it handed the conversation over.
+    ai_intent: Mapped[str | None]
+    ai_action: Mapped[str]
+    ai_order_id: Mapped[str | None]
+    ai_amount: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    ai_handed_over: Mapped[bool]
+    intent_agrees: Mapped[bool]
+    action_agrees: Mapped[bool]
+    handover_agrees: Mapped[bool]
+    agrees: Mapped[bool]  # all three
+
+
 class AuditEvent(Base):
     """Append-only; the migration installs a trigger rejecting UPDATE and DELETE."""
 

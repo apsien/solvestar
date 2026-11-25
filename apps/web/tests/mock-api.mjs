@@ -31,9 +31,9 @@ const CONVERSATION = {
   resolved_at: null,
   closed_at: null,
   messages: [
-    { role: "customer", text: "Where is my tent order?", at: "2026-11-20T09:00:00Z" },
-    { role: "assistant", text: "Let me check that for you.", at: "2026-11-20T09:00:05Z" },
-    { role: "system", text: "Handed to the support team: asked for a person", at: "2026-11-20T09:01:00Z" },
+    { id: "m-1", role: "customer", text: "Where is my tent order?", at: "2026-11-20T09:00:00Z" },
+    { id: "m-2", role: "assistant", text: "Let me check that for you.", at: "2026-11-20T09:00:05Z" },
+    { id: "m-3", role: "system", text: "Handed to the support team: asked for a person", at: "2026-11-20T09:01:00Z" },
   ],
   audit: [
     {
@@ -43,6 +43,7 @@ const CONVERSATION = {
       details: { reason: "asked for a person" },
     },
   ],
+  shadow: null,
 };
 const codes = new Map(); // code -> { user, challenge, redirectUri }
 
@@ -159,10 +160,95 @@ const newChat = () => ({
   ...CONVERSATION,
   id: "0b1c2d3e-0000-4000-8000-000000000002",
   ticket: "5002",
-  messages: [{ role: "customer", text: "Can someone help with my return?", at: "2026-11-20T10:00:00Z" }],
+  messages: [{ id: "m-4", role: "customer", text: "Can someone help with my return?", at: "2026-11-20T10:00:00Z" }],
   audit: [],
 });
 let CHAT = newChat();
+
+// A conversation in shadow mode (item 5.1), which the shadow test takes over and finishes:
+// the AI's would-be reply is hidden from whoever may answer it until it's finished.
+// POST /test/reset?what=shadow puts it back as it started.
+const SHADOW_REPLY = {
+  text: "I've refunded $42.00 on EO-1043.",
+  at: "2026-11-20T11:00:10Z",
+  handed_over: false,
+  handover_reason: null,
+  actions: [{ action: "refund $42.00 on order EO-1043", policy: "allow", rules: ["refund-small"] }],
+};
+const newShadowed = () => ({
+  ...CONVERSATION,
+  id: "0b1c2d3e-0000-4000-8000-000000000003",
+  intent: "returns_refunds",
+  ticket: "5003",
+  messages: [
+    { id: "m-5", role: "customer", text: "My tent arrived torn. Can I get a refund on EO-1043?", at: "2026-11-20T11:00:00Z" },
+    { id: "m-6", role: "assistant", text: "Thanks, I've added your message for our support team.", at: "2026-11-20T11:00:01Z" },
+  ],
+  audit: [],
+  outcome: null,
+});
+let SHADOWED = newShadowed();
+
+function shadowView(conversation, user) {
+  const hidden =
+    conversation.status === "escalated" &&
+    (conversation.assigned_to === user.username || (!conversation.assigned_to && user.role === "agent"));
+  if (hidden) return { hidden: true, working: false, ai_intent: null, replies: {}, outcome: null };
+  return {
+    hidden: false,
+    working: false,
+    ai_intent: "returns_refunds",
+    replies: { "m-5": SHADOW_REPLY },
+    outcome: conversation.outcome,
+  };
+}
+
+const SHADOW_REPORT = {
+  days: 30,
+  target: 0.9,
+  intents: [
+    {
+      intent: "returns_refunds",
+      conversations: 2,
+      agreed: { intent: 2, action: 1, handover: 2, all: 1 },
+      rates: { intent: 1, action: 0.5, handover: 1, all: 0.5 },
+    },
+    {
+      intent: "order_status",
+      conversations: 1,
+      agreed: { intent: 1, action: 1, handover: 1, all: 1 },
+      rates: { intent: 1, action: 1, handover: 1, all: 1 },
+    },
+  ],
+  total: {
+    intent: null,
+    conversations: 3,
+    agreed: { intent: 3, action: 2, handover: 3, all: 2 },
+    rates: { intent: 1, action: 2 / 3, handover: 1, all: 2 / 3 },
+  },
+  denied: 1,
+  denied_actions: [
+    {
+      conversation_id: CONVERSATION.id,
+      at: "2026-11-20T09:00:10Z",
+      action: "refund $900.00 on order EO-1043",
+      rules: ["refund-max"],
+    },
+  ],
+  disagreements: [
+    {
+      conversation_id: CONVERSATION.id,
+      finished_at: "2026-11-20T12:00:00Z",
+      finished_by: "olivia",
+      intent: "returns_refunds",
+      ai_intent: "returns_refunds",
+      action: "refund $30.00 on order EO-1043",
+      ai_action: "no change",
+      ai_handed_over: false,
+      agreed: { intent: true, action: false, handover: true },
+    },
+  ],
+};
 
 // Home's settings, which the settings tests change, and the decisions sent on Outdoor's
 // pending approval (the approval test); POST /test/reset?what=settings (the theme and
@@ -199,12 +285,13 @@ async function console_(request, response, url) {
   if (!user.stores.some((s) => s.id === store)) return json(response, 403, { detail: "Not your store" });
   const outdoor = store === OUTDOOR.id;
   const rank = { agent: 0, supervisor: 1, admin: 2 }[user.role];
-  if (["approvals", "dashboard", "policy", "theme", "rollout"].includes(view)) {
-    if (rank < (view === "approvals" || view === "dashboard" ? 1 : 2)) {
+  if (["approvals", "dashboard", "shadow", "policy", "theme", "rollout"].includes(view)) {
+    if (rank < (["approvals", "dashboard", "shadow"].includes(view) ? 1 : 2)) {
       return json(response, 403, { detail: "Not allowed" });
     }
   }
   if (view === "dashboard") return json(response, 200, dashboard(Number(url.searchParams.get("days"))));
+  if (view === "shadow") return json(response, 200, { ...SHADOW_REPORT, days: Number(url.searchParams.get("days")) });
   if (view === "approvals" && id) {
     const { approved, note } = JSON.parse(await read(request));
     if (!approved && !note) return json(response, 422, { detail: "A rejection needs a note for the customer" });
@@ -267,7 +354,7 @@ async function console_(request, response, url) {
       })),
     });
   }
-  const conversation = outdoor && [CONVERSATION, CHAT].find((c) => c.id === id);
+  const conversation = outdoor && [CONVERSATION, CHAT, SHADOWED].find((c) => c.id === id);
   if (id && !conversation) return json(response, 404, { detail: "Unknown conversation" });
   if (action === "takeover") {
     if (conversation.assigned_to && conversation.assigned_to !== user.username) {
@@ -281,12 +368,42 @@ async function console_(request, response, url) {
       return json(response, 409, { detail: "Take over the conversation to reply" });
     }
     const { text } = JSON.parse(await read(request));
-    conversation.messages.push({ role: "agent", text, at: new Date().toISOString() });
+    conversation.messages.push({ id: `m-${Date.now()}`, role: "agent", text, at: new Date().toISOString() });
     return json(response, 200, { status: "sent" });
+  }
+  if (action === "finish") {
+    if (conversation !== SHADOWED) return json(response, 409, { detail: "Only a shadowed conversation is finished here" });
+    if (conversation.assigned_to !== user.username) {
+      return json(response, 409, { detail: "Take over the conversation to finish it" });
+    }
+    const { intent, action: did, order_id, amount } = JSON.parse(await read(request));
+    if (did === "issue_refund" && !amount) return json(response, 422, { detail: "A refund, and only a refund, needs its amount" });
+    const agreed = {
+      intent: intent === "returns_refunds",
+      action: did === "issue_refund" && order_id?.toUpperCase() === "EO-1043" && Math.abs(Number(amount) - 42) <= 2.1,
+      handover: did !== "handed_on",
+    };
+    agreed.all = agreed.intent && agreed.action && agreed.handover;
+    conversation.status = "resolved";
+    conversation.outcome = {
+      finished_by: user.username,
+      finished_at: new Date().toISOString(),
+      intent,
+      action: did === "issue_refund" ? `refund $${Number(amount).toFixed(2)} on order ${order_id}` : did,
+      handed_on: did === "handed_on",
+      ai_intent: "returns_refunds",
+      ai_action: "refund $42.00 on order EO-1043",
+      ai_handed_over: false,
+      agreed,
+    };
+    return json(response, 200, { ...conversation, agreed });
   }
   if (action === "release") {
     conversation.assigned_to = null;
     return json(response, 200, conversation);
+  }
+  if (conversation === SHADOWED) {
+    return json(response, 200, { ...conversation, outcome: undefined, shadow: shadowView(conversation, user) });
   }
   if (conversation) return json(response, 200, conversation);
   const status = url.searchParams.get("status");
@@ -320,6 +437,7 @@ createServer((request, response) => {
   } else if (url.pathname === "/test/reset") {
     const what = url.searchParams.get("what");
     if (what === "chat") CHAT = newChat();
+    if (what === "shadow") SHADOWED = newShadowed();
     if (what === "settings") SETTINGS = { ...newSettings(), rollout: SETTINGS.rollout };
     if (what === "rollout") SETTINGS.rollout = newSettings().rollout;
     if (what === "decisions") DECISIONS = [];

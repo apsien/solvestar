@@ -124,7 +124,7 @@ Once per account (done for this one):
 
 ```bash
 make aws-bootstrap            # the S3 bucket for Terraform's state
-make aws-shared               # image repositories (ECR), the API-keys secret, GitHub's roles
+make aws-shared               # image repositories (ECR), the API-keys secret, GitHub's roles, the site analytics' secret and exports bucket
 make aws-api-keys             # the model API keys from .env into that secret (again when a key changes)
 ```
 
@@ -132,15 +132,17 @@ Bring an environment up, use it, take it down:
 
 ```bash
 aws login --profile solvestar --region us-east-2   # first; the sign-in lasts several hours
-make aws-up PROFILE=demo      # create or update it, migrate, seed, start, build the knowledge base (15 to 25 minutes)
+make aws-up PROFILE=demo      # create or update it, migrate, seed, restore the site analytics, start, build the knowledge base (15 to 25 minutes)
 make aws-status PROFILE=demo  # its addresses, services, and how to read the demo users' password
 make aws-smoke PROFILE=demo   # check it: health and version, sign-in page, a chat, an email answered
-make aws-down PROFILE=demo    # destroy it, then check nothing billable is left
+make aws-down PROFILE=demo    # export the site analytics, destroy it, then check nothing billable is left
 ```
 
 `make aws-up` deploys the images tagged with your checkout's commit. For a commit on `main` that's been pushed, CI has already put them in ECR (check its run has finished). Only for uncommitted changes run `make aws-push` first: it builds the five images for ARM on this machine and pushes them, tagged with the commit plus a hash of the changes (for a commit CI has pushed, it fails: ECR's tags can't be overwritten). `IMAGE_TAG=<commit> make aws-up PROFILE=…` deploys another commit's images. The same commands work with `PROFILE=staging` and `PROFILE=production`; production needs AWS's paid plan (the free plan refuses its database), and from GitHub it goes through Promote to production instead (below).
 
 The demo costs about $0.16 an hour while it's up. The console's demo users are the local ones, with a password generated for each environment. Grafana, with the dashboards, traces, logs, and alerts of that environment, is at `<api address>/grafana/` (for example https://api.demo.solvestar.appliedaieng.com/grafana/): supervisors and admins sign in with their console account.
+
+**Site analytics.** Umami counts visits to the demo's public pages (the home page, the tour at `/try`, the storefronts): visitors, pages, countries, referrers, devices, and on the storefronts the chat being opened and messages sent, never what they say. No cookies, and no IP addresses or anything else that identifies someone are stored; the console and sign-in aren't counted. Its dashboard is at `analytics.<web address>` (for example https://analytics.demo.solvestar.appliedaieng.com), user `admin`, with the password in the secret `solvestar/shared/analytics` (`make aws-status` prints the command); `/share/<share_id>` from the same secret is a read-only view to show someone. Add `?utm_source=<label>` to a link you send (for example `https://demo.solvestar.appliedaieng.com/try?utm_source=acme`) to see how many visits it brought, in Umami's UTM report. The counts outlive the environment: `make aws-down` exports them and `make aws-up` restores them (kept 90 days after the last export). Locally, `make up-observability` starts Umami at http://localhost:3003 (admin / umami).
 
 For people trying the demo, its home page links to a guided tour at `/try` (for example https://demo.solvestar.appliedaieng.com/try): [docs/TRY_SOLVESTAR.md](docs/TRY_SOLVESTAR.md), shown with that environment's own addresses. Share the two passwords with them (the console's, and Mailpit's for the inbox); they're not in the guide.
 
@@ -190,7 +192,7 @@ docs/             plan, design, ADRs
 | `make images` / `make check-images` | Build SolveStar's container images (api, gateway, worker, simulated store, web) / check them: non-root, health checks, no secrets |
 | `make up-app` | Run the five services from their images in place of `make run-*` (stop those first; needs `make up`) |
 | `make images-multiarch` | Build every image for x86 and ARM (several minutes) |
-| `make up-observability` | Also start the OpenTelemetry Collector, Tempo, Loki, Prometheus (http://localhost:9090), Alertmanager (http://localhost:9093; alerts are emailed to Mailpit), Grafana (http://localhost:3001; dashboards in the folder SolveStar, Explore for traces and logs), and Langfuse (http://localhost:3002, sign in as `admin@solvestar.local` / `solvestar-local`; the model calls, masked). It restarts those that read config files from `infra/compose/`, so a changed file takes effect. While the collector is up, `make run-*` export traces, metrics, and logs, and log JSON lines with trace ids. Runbooks for the alerts: `docs/runbooks/` |
+| `make up-observability` | Also start the OpenTelemetry Collector, Tempo, Loki, Prometheus (http://localhost:9090), Alertmanager (http://localhost:9093; alerts are emailed to Mailpit), Grafana (http://localhost:3001; dashboards in the folder SolveStar, Explore for traces and logs), Langfuse (http://localhost:3002, sign in as `admin@solvestar.local` / `solvestar-local`; the model calls, masked), and Umami (http://localhost:3003, admin / umami; visits to the public pages, from `make run-web` started after it). It restarts those that read config files from `infra/compose/`, so a changed file takes effect. While the collector is up, `make run-*` export traces, metrics, and logs, and log JSON lines with trace ids. Runbooks for the alerts: `docs/runbooks/` |
 | `make logs` | Follow infrastructure logs |
 | `make migrate` | Apply SolveStar database migrations |
 | `make seed` | Migrate, sync tenants, and rebuild the synthetic Eastwind data |

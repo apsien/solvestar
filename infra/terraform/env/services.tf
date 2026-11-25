@@ -182,11 +182,14 @@ module "web" {
   desired_count    = var.running ? var.replicas : 0
   target_group_arn = module.ingress.target_group_arns.web
   environment = {
-    SOLVESTAR_API_URL      = local.urls.api
-    SOLVESTAR_INBOX_URL    = "${local.urls.api}/mailpit/" # the tour's links (/try)
-    SOLVESTAR_GRAFANA_URL  = "${local.urls.api}/grafana/"
-    CONSOLE_OIDC_ISSUER    = "${local.urls.auth}/realms/solvestar"
-    CONSOLE_OIDC_CLIENT_ID = "solvestar-console"
+    SOLVESTAR_API_URL     = local.urls.api
+    SOLVESTAR_INBOX_URL   = "${local.urls.api}/mailpit/" # the tour's links (/try)
+    SOLVESTAR_GRAFANA_URL = "${local.urls.api}/grafana/"
+    # Site analytics (4.9): the public pages' visits, to Umami in the observability task.
+    SOLVESTAR_ANALYTICS_WEBSITE_ID = local.analytics_website_id
+    SOLVESTAR_ANALYTICS_URL        = "http://${local.host.observability}:${local.umami_port}"
+    CONSOLE_OIDC_ISSUER            = "${local.urls.auth}/realms/solvestar"
+    CONSOLE_OIDC_CLIENT_ID         = "solvestar-console"
   }
   secrets = {
     CONSOLE_SESSION_SECRET     = "${local.secret_ref.console}:session_secret::"

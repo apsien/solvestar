@@ -1,12 +1,14 @@
 # What every environment shares and outlives them: the image repositories (ECR), the model API
 # keys (one secret, filled from .env by put_api_keys.py, never through Terraform's state),
-# GitHub's access to the account (4.4 part C), and the DNS zone for SolveStar's addresses (4.5). Applied once per account (make aws-shared);
+# GitHub's access to the account (4.4 part C), the DNS zone for SolveStar's addresses (4.5), and
+# the site analytics' secret and exports (4.9). Applied once per account (make aws-shared);
 # environments come and go without touching it.
 
 terraform {
   required_version = "= 1.17.1"
   required_providers {
-    aws = { source = "hashicorp/aws", version = "= 6.72.0" }
+    aws    = { source = "hashicorp/aws", version = "= 6.72.0" }
+    random = { source = "hashicorp/random", version = "= 3.9.1" }
   }
   backend "s3" {
     key          = "shared.tfstate"
@@ -83,6 +85,66 @@ output "zone_name_servers" {
 # Filled by put_api_keys.py: {"anthropic_api_key": ..., "voyage_api_key": ...}.
 resource "aws_secretsmanager_secret" "api_keys" {
   name = "solvestar/shared/api-keys"
+}
+
+# --- Site analytics (4.9) -------------------------------------------------------------------
+# Umami runs in each environment (infra/terraform/env/observability.tf) and its counts outlive
+# them: make aws-down exports its database here and make aws-up restores it, one export per
+# environment (umami/<environment>.dump), replaced each time and kept 90 days after the last.
+# Its admin's password, the secret it signs and hashes with, and the slug of its read-only
+# share link are the same across environments and restores, so they're kept here too.
+
+resource "aws_s3_bucket" "exports" {
+  bucket = "solvestar-exports-${data.aws_caller_identity.current.account_id}"
+}
+
+resource "aws_s3_bucket_public_access_block" "exports" {
+  bucket                  = aws_s3_bucket.exports.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "exports" {
+  bucket = aws_s3_bucket.exports.id
+  rule {
+    id     = "expire"
+    status = "Enabled"
+    filter {}
+    expiration {
+      days = 90
+    }
+  }
+}
+
+resource "random_password" "umami_admin" {
+  length  = 24
+  special = false
+}
+
+resource "random_password" "umami_app_secret" {
+  length  = 48
+  special = false
+}
+
+resource "random_password" "umami_share" {
+  length  = 16
+  special = false
+  upper   = false
+}
+
+resource "aws_secretsmanager_secret" "analytics" {
+  name = "solvestar/shared/analytics"
+}
+
+resource "aws_secretsmanager_secret_version" "analytics" {
+  secret_id = aws_secretsmanager_secret.analytics.id
+  secret_string = jsonencode({
+    admin_password = random_password.umami_admin.result
+    app_secret     = random_password.umami_app_secret.result
+    share_id       = random_password.umami_share.result
+  })
 }
 
 # --- GitHub Actions, without stored keys (DESIGN.md §21.4) ---------------------------------

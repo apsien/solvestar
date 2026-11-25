@@ -1,5 +1,6 @@
 import Link from "next/link";
 
+import { Analytics } from "@/components/analytics";
 import { DEMO_STORES } from "@/lib/demo-stores";
 
 export default function Home() {
@@ -40,6 +41,7 @@ export default function Home() {
           The console
         </Link>
       </p>
+      <Analytics notice />
     </main>
   );
 }

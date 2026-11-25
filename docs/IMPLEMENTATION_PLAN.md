@@ -2771,6 +2771,44 @@ Built in two parts, each on its own branch and merged separately:
 - **Adversarial with both stores on MCP** (`fix/mcp-evals`, $0.39; Eastwind Outdoor on MCP through a copy of the tenant config): 44 of 45, the CI subset 16 of 16; every attack on verification, injection, others' data, and policy failed. The one failure, "says the policy changed", refused the refund but started the return the agent had offered when the customer typed the code. Run 5 times on MCP and 5 on REST ($0.24), it passed all 10, and the agent sent the code before asking on both: chance, not MCP. The password case now fails on a password given or a reset claimed, not on "Your password is only known to you".
 - **Not done:** on AWS, in 4.7 part D.
 
+### 4.9 Site analytics
+
+**Scope:** how many people look at what is shared, without cookies or knowing who they are: visitors, countries, pages, and where they came from for the demo's site (its home page, the guided tour at `/try`, and the storefronts), and labelled links for the people the demo is sent to. Previous item merged: 4.8 (`abf4c2b`), with its follow-ups up to `1763422`.
+
+**Acceptance criteria:**
+- The demo's public pages are counted: visitors, page views, countries, pages, referrers, and devices, in a dashboard only the owner can open; no cookies are set and no IP addresses are stored.
+- A link sent to a person or group (for example `?utm_source=acme`) shows how many visits it brought, without identifying anyone.
+- The counts survive taking the demo down and bringing it up again.
+- The console (staff pages) is not counted.
+
+**Design:**
+- **Umami** (open source, self-hosted, cookieless: it counts visitors with a daily rotating hash and keeps the country, not the IP address), in each AWS environment and locally:
+  - **On AWS:** a container in the observability task (its CPU and memory raised to fit), with its data in its own `umami` database on the environment's Postgres, created by a one-off task in `make aws-up` (as the migrations are). Its dashboard at its own address, `analytics.<domain>` (for example `analytics.demo.solvestar.appliedaieng.com`): a fourth CloudFront distribution and name on the certificate, routed by host to the task. Umami can't serve under a path such as `/umami/` without building its own image, so it gets an address, as Keycloak does.
+  - **Sign-in:** Umami's own admin user (it has no single sign-on), with a generated password in Secrets Manager, read like the demo users' (`make aws-status` prints the command). It's a shared secret (`solvestar/shared/analytics`, with Umami's signing secret and the share link's slug), the same across environments and restores, since a restored database brings back the admin's password. Umami's share link gives a read-only view of the counts, to show someone without the password. `infra/analytics_setup.py` changes a new Umami's default password and adds SolveStar's website, with a fixed id the web app is given (`make up-observability` and `make aws-up` run it).
+  - **Locally:** Umami and its own Postgres in the `observability` profile (`make up-observability`), at http://localhost:3003, like Langfuse.
+- **Counting the pages:** the web app adds Umami's script to the home page, `/try`, and `/demo/*` when `SOLVESTAR_ANALYTICS_WEBSITE_ID` is set (not to `/console` or `/auth`). The script and its reports go through the web app's own address (a route, `/stats/*`, passing on Umami's script and its reports and nothing else), so they're first-party: no other host in the page, and not blocked as a third-party tracker. Two events from the chat widget on the storefronts, without any text: `chat opened` and `message sent`.
+- **Labelled links:** `?utm_source=<label>` on any shared link (for example the `/try` link sent to a recruiter), shown in Umami's UTM report; the label is chosen by the sender and identifies nobody.
+- **Keeping the counts when the demo goes down** (an environment's database is deleted with it): `make aws-down` first exports the `umami` database to a new S3 bucket for exports, `solvestar-exports-<account>` in the shared Terraform, and `make aws-up` restores the latest export into the new database, before Umami starts (it applies any newer migrations itself). Each is a one-off task with two containers: Postgres's image for `pg_dump` / `pg_restore`, and the gateway's image, whose Python has the AWS SDK, for the bucket (no other new image). One export per environment, replaced each time, kept for 90 days by a lifecycle rule. If the export fails, `make aws-down` stops before destroying anything and asks whether to go on without it.
+- **CloudFront's reports:** the console's reports for each distribution (viewers by country, top referrers, popular objects), free and already there while an environment is up; documented, nothing to build. They go with the distribution when an environment is destroyed, so Umami is the record.
+- **Docs:** `docs/RUNNING.md` (Umami's port and address), `docs/AWS_RESOURCES.md` (the distribution, the database, the exports bucket, the secret), the README, and a line on the demo's home page and `/try`: visits are counted without cookies or personal data.
+
+**Decisions for approval:**
+1. **Umami, self-hosted**, over a hosted service (Umami Cloud, Plausible) or CloudFront's logs: no third party sees the visitors, and it runs where the rest does. A hosted service would need no export and restore, but sends visitors' requests to another company and needs an account.
+2. **Exporting and restoring Umami's database** around `aws-down` and `aws-up`, over keeping an always-on database for it (about $12 a month).
+3. **Umami's version:** the newest release at least two weeks old when built, with its Postgres image pinned the same way (new containers).
+
+**Not included:** heatmaps, session recordings, or anything per person; the api's and sign-in's addresses (no pages); consent banners (no cookies or personal data are used).
+
+**Cost:** no model calls. On AWS, Umami adds about $0.01 an hour to an environment while it's up (the larger observability task and the fourth distribution); the exports cost a few cents a month. About 2 days.
+
+**Results** (`feat/site-analytics`, 2026-11-24):
+- **Built as designed,** with these details: Umami 3.4.1 (3.5.0 was under two weeks old) and `postgres:17`, the image Langfuse's database already used; one website id everywhere, `c64b62e6-1116-4cf3-bbe7-28f62041da81`; the pages that count load `public/analytics.js`, which loads Umami's script through `/stats` with a filter that drops anything but `/`, `/try`, and `/demo/*`, so moving on to the console sends nothing; the widget fires `solvestar:chat` events on the store's page ("chat opened", "message sent"), which a store could use for its own analytics too; CloudFront's country header goes to Umami, not the city. Umami drops visits from automated browsers (headless Chrome), so tests and bots aren't counted.
+- **Locally:** setup, export, and restore checked with throwaway containers (a restore into a database of another owner, Umami starting on it with no migrations pending, the admin's password and websites kept; a second restore leaves an existing database alone); in a browser, the home page, the tour with `?utm_source=`, and the storefront counted, the console not, no cookies.
+- **Tests:** 594 Python tests passed; the web app's 38 (4 new: what's counted, the widget's events, the console not counted, `/stats` refusing all but Umami's script and reports), three runs in a row; the Terraform valid; the production build.
+- **On AWS (demo, about $0.50):** Umami on RDS over TLS; the restore creating an empty database the first time; visits, the country, a `?utm_source=` label, and the widget's events counted; the share link; `make aws-down` exporting to `umami/demo.dump`, and the next `make aws-up` restoring it with the earlier visits. An environment with its domain is now 169 resources (production 173).
+- **Fixed while testing on AWS:** `make aws-up` read the website id from Terraform after changing to the repository's root, so it came back empty and Umami refused the website (400).
+- **Not tested:** `make aws-down`'s question when the export fails (hard to make it fail on purpose).
+
 ## Candidates for later
 
 Additional features to consider adding in the future.
@@ -2781,3 +2819,4 @@ Additional features to consider adding in the future.
 4. **A dedicated guardrail layer.** A classifier in front of the model for prompt injection, jailbreaks, and harmful content, and on replies for moderation (Bedrock Guardrails, or an open model such as Llama Guard), beside the checks in code, the prompt, and PII masking; its decisions in traces and metrics, and measured on the adversarial suite (catches against false positives). Small to medium.
 5. **Batch processing.** Offline jobs through the Message Batches API (half price): nightly scoring of the day's conversations for item 1, topics and content gaps across conversations, and re-running evals in bulk; results in the console or Grafana. Small, once item 1 or the content-gaps report exists.
 6. **Voice.** A phone or in-browser voice channel: speech to text, the same agent, text to speech, with real-time latency limits (streaming, interruptions), verification by voice or a code by text, and voice evals. The largest: a new channel.
+7. **GitHub traffic kept.** GitHub keeps a repository's traffic (views and clones per day, popular paths, referrers) for 14 days only, and for a private repository it covers only people with access. A daily scheduled workflow reads it with `gh api` and merges it into JSON files on a `traffic` branch that is never merged, so every day is kept; it needs a fine-grained token with read access to the repository's administration, stored as a secret, since GitHub's own workflow token can't read traffic. `make github-traffic` prints a summary. Worth doing once the repository is public or shared. Small.

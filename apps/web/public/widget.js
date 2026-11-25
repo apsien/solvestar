@@ -5,6 +5,9 @@
 // Optional: data-color="#2f5d50" for the chat button. It adds a chat button in the corner;
 // the chat itself opens in an iframe (/widget), so the store's styles and scripts and the
 // widget's stay apart. The iframe loads on first open.
+//
+// For the store's own analytics, it fires a `solvestar:chat` event on the window, with
+// detail.action "chat opened" or "message sent" (never what was said).
 (function () {
   var script = document.currentScript;
   var key = script && script.getAttribute("data-key");
@@ -63,14 +66,26 @@
     }
   }
 
+  function announce(action) {
+    window.dispatchEvent(new CustomEvent("solvestar:chat", { detail: { action: action } }));
+  }
+
   button.addEventListener("click", function () {
-    setOpen(!frame.classList.contains("open"));
+    var open = !frame.classList.contains("open");
+    setOpen(open);
+    if (open) {
+      announce("chat opened");
+    }
   });
   window.addEventListener("message", function (event) {
-    if (event.origin === origin && event.source === frame.contentWindow &&
-        event.data && event.data.type === "solvestar:close") {
+    if (event.origin !== origin || event.source !== frame.contentWindow || !event.data) {
+      return;
+    }
+    if (event.data.type === "solvestar:close") {
       setOpen(false);
       button.focus();
+    } else if (event.data.type === "solvestar:sent") {
+      announce("message sent");
     }
   });
 

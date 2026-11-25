@@ -72,7 +72,9 @@ resource "random_bytes" "pii_key" {
 locals {
   db_host = aws_db_instance.this.address
   db_url  = "postgresql+psycopg://solvestar:${random_password.db.result}@${local.db_host}:5432"
-  pii_key = replace(replace(random_bytes.pii_key.base64, "+", "-"), "/", "_")
+  # Plain postgresql:// for Umami (4.9) and pg_dump / pg_restore (analytics.tf).
+  db_libpq_url = "postgresql://solvestar:${random_password.db.result}@${local.db_host}:5432"
+  pii_key      = replace(replace(random_bytes.pii_key.base64, "+", "-"), "/", "_")
 
   # The local realm (users, groups, client), with this environment's addresses and passwords.
   local_realm = jsondecode(file("${path.module}/../../compose/keycloak/solvestar-realm.json"))
@@ -122,6 +124,11 @@ locals {
       password      = random_password.db.result
       solvestar_url = "${local.db_url}/solvestar?sslmode=require"
       eastwind_url  = "${local.db_url}/eastwind_commerce?sslmode=require"
+      # Umami's database (4.9): node-postgres's no-verify is libpq's require (encrypted, the
+      # certificate not checked), which Umami's migrations (Prisma) and pg_dump take.
+      umami_url        = "${local.db_libpq_url}/umami?sslmode=no-verify"
+      umami_direct_url = "${local.db_libpq_url}/umami?sslmode=require"
+      postgres_url     = "${local.db_libpq_url}/postgres?sslmode=require"
     }
     gateway-key   = { value = random_password.gateway_key.result }
     pii-key       = { value = local.pii_key }
@@ -160,10 +167,16 @@ data "aws_secretsmanager_secret" "api_keys" {
   name = "solvestar/shared/api-keys"
 }
 
+# Umami's admin password, signing secret, and share link's slug (the shared root; 4.9).
+data "aws_secretsmanager_secret" "analytics" {
+  name = "solvestar/shared/analytics"
+}
+
 locals {
   # "<secret>:<key>" -> the reference ECS resolves to that value.
   secret_ref = merge(
     { for name, values in local.secrets : name => aws_secretsmanager_secret.this[name].arn },
     { api-keys = data.aws_secretsmanager_secret.api_keys.arn },
+    { analytics = data.aws_secretsmanager_secret.analytics.arn },
   )
 }

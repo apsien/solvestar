@@ -1,5 +1,5 @@
 output "urls" {
-  description = "The public addresses: the web app (storefronts, console), the api, sign-in."
+  description = "The public addresses: the web app (storefronts, console), the api, sign-in, site analytics."
   value       = module.ingress.urls
 }
 
@@ -14,6 +14,15 @@ output "task_definitions" {
     api      = module.api.task_definition_arn
     eastwind = module.eastwind.task_definition_arn
   }
+}
+
+# The site analytics' export and restore (analytics.tf), and SolveStar's website in Umami.
+output "analytics_tasks" {
+  value = { for name, task in aws_ecs_task_definition.analytics : name => task.arn }
+}
+
+output "analytics_website_id" {
+  value = local.analytics_website_id
 }
 
 output "task_network" {

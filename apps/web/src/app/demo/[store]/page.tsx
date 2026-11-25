@@ -1,6 +1,7 @@
 import Script from "next/script";
 import { notFound } from "next/navigation";
 
+import { Analytics } from "@/components/analytics";
 import { DEMO_STORES, widgetKey } from "@/lib/demo-stores";
 
 export function generateStaticParams() {
@@ -51,6 +52,7 @@ export default async function DemoStorePage({ params }: { params: Promise<{ stor
         </p>
       </main>
       <Script src="/widget.js" data-key={key} data-color={store.color} strategy="afterInteractive" />
+      <Analytics />
     </div>
   );
 }

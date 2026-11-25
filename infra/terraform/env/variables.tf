@@ -61,7 +61,7 @@ variable "log_retention_days" {
 }
 
 # The environment's own addresses (4.5): the web app on `domain`, the api on api.<domain>,
-# sign-in on auth.<domain>, all in the shared DNS zone. Empty: CloudFront's own names.
+# sign-in on auth.<domain>, site analytics on analytics.<domain>, all in the shared DNS zone. Empty: CloudFront's own names.
 variable "domain" {
   type    = string
   default = ""
@@ -90,7 +90,7 @@ variable "sizes" {
     temporal = { cpu = 512, memory = 1024 }
     keycloak = { cpu = 512, memory = 1024 }
     mailpit  = { cpu = 256, memory = 512 }
-    # Six containers in one task (observability.tf).
-    observability = { cpu = 1024, memory = 2048 }
+    # Seven containers in one task (observability.tf).
+    observability = { cpu = 1024, memory = 3072 }
   }
 }

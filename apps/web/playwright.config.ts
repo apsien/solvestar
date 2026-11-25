@@ -49,6 +49,8 @@ export default defineConfig({
             NEXT_DIST_DIR: ".next-test",
             CONSOLE_OIDC_ISSUER: `${MOCK_API}/oidc`,
             CONSOLE_SESSION_SECRET: "test-session-secret-0123456789abcdef",
+            SOLVESTAR_ANALYTICS_WEBSITE_ID: "test-website",
+            SOLVESTAR_ANALYTICS_URL: `${MOCK_API}/umami`,
           },
         },
       ],

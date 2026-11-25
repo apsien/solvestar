@@ -3,13 +3,14 @@ import Link from "next/link";
 import type { Role, Store } from "@/lib/console/api";
 import { cn } from "@/lib/utils";
 
-type View = "" | "/escalations" | "/approvals" | "/dashboard" | "/settings";
+type View = "" | "/escalations" | "/approvals" | "/dashboard" | "/shadow" | "/settings";
 
 const VIEWS: { label: string; path: View; roles: Role[] }[] = [
   { label: "Escalations", path: "/escalations", roles: ["agent", "supervisor", "admin"] },
   { label: "All conversations", path: "", roles: ["agent", "supervisor", "admin"] },
   { label: "Approvals", path: "/approvals", roles: ["supervisor", "admin"] },
   { label: "Dashboard", path: "/dashboard", roles: ["supervisor", "admin"] },
+  { label: "Shadow report", path: "/shadow", roles: ["supervisor", "admin"] },
   { label: "Settings", path: "/settings", roles: ["admin"] },
 ];
 

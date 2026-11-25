@@ -38,6 +38,7 @@ from solvestar_db.models import (
     OrderVerification,
     ShadowAction,
     ShadowMessage,
+    ShadowOutcome,
     Verification,
 )
 from solvestar_db.scope import system_scope
@@ -1113,6 +1114,46 @@ class AgentStore:
         for reply in replies:
             reply.body = restore(reply.body, reply.pii_tokens)
         return [(r, [a for a in actions if a.shadow_message_id == r.id]) for r in replies]
+
+    async def twin_intent(self, conversation_id: uuid.UUID) -> str | None:
+        """The intent the AI found in a shadowed conversation (its twin's), if it worked it."""
+        query = select(Conversation.intent).where(Conversation.shadow_of == conversation_id)
+        async with self._sessions() as session:
+            return await session.scalar(query)
+
+    async def finish_shadowed(
+        self,
+        conversation_id: uuid.UUID,
+        person: str,
+        outcome: dict[str, Any],
+        details: dict[str, Any],
+        reason: str,
+    ) -> Conversation | None:
+        """A staff member finishes a shadowed conversation they have: their outcome and its
+        comparison (`outcome`, the shadow_outcomes columns) recorded, replacing an earlier
+        one, and audited (`shadow.finished`, with `details`); then the conversation is
+        resolved. None if it isn't escalated and theirs."""
+        async with self._sessions.begin() as session:
+            conversation = await session.get(Conversation, conversation_id, with_for_update=True)
+            if conversation is None:
+                raise LookupError(f"No conversation {conversation_id}")
+            if conversation.status != "escalated" or conversation.assigned_to != person:
+                return None
+            values = {**outcome, "finished_by": person, "finished_at": func.now()}
+            await session.execute(
+                insert(ShadowOutcome)
+                .values(conversation_id=conversation.id, tenant_id=conversation.tenant_id, **values)
+                .on_conflict_do_update(index_elements=["conversation_id"], set_=values)
+            )
+            session.add(_audit(conversation, person, "shadow.finished", details))
+            conversation.status, conversation.resolved_at = "resolved", datetime.now(UTC)
+            session.add(_audit(conversation, person, "conversation.resolved", {"reason": reason}))
+            session.add(_notice(conversation, f"Resolved: {reason}"))
+        return conversation
+
+    async def shadow_outcome(self, conversation_id: uuid.UUID) -> ShadowOutcome | None:
+        async with self._sessions() as session:
+            return await session.get(ShadowOutcome, conversation_id)
 
     async def help_center_urls(self, tenant_id: str) -> set[str]:
         """URLs of the articles in the tenant's active knowledge base."""

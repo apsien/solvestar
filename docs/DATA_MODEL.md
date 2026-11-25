@@ -73,6 +73,7 @@ erDiagram
     conversations ||--o{ shadow_messages : "AI's would-be replies"
     messages ||--o| shadow_messages : "answered in shadow"
     shadow_messages ||--o{ shadow_actions : "would-be actions"
+    conversations ||--o| shadow_outcomes : "finished in shadow"
 
     tenants {
         string id PK "eastwind-outdoor"
@@ -475,6 +476,26 @@ Actions the AI would have taken in a shadowed conversation (item 5.1): validated
 | `rule_ids`, `policy_version` | jsonb, integer | The rules that decided it, and the policy's version |
 | `created_at` | timestamptz | |
 
+#### `shadow_outcomes`
+A finished shadowed conversation (item 5.1 part B): what the staff member did, as they recorded it when finishing it in the console (the human baseline), what the AI would have done, and where they agreed (`agent/agreement.py`). Compared once, at finishing, so a later change to the rules doesn't change past results; finished again (the customer wrote again), the row is replaced. The console's shadow report reads it.
+
+| Column | Type | Notes |
+|---|---|---|
+| `conversation_id` | uuid, FK, PK | The real conversation |
+| `tenant_id` | text, FK, indexed | |
+| `intent` | text | The staff member's |
+| `action` | text | `none`, `issue_refund`, `cancel_order`, `update_shipping_address`, `create_return`, or `handed_on` |
+| `order_id` | text, nullable | For a change |
+| `amount` | numeric(12,2), nullable | For a refund |
+| `finished_by`, `finished_at` | text, timestamptz | Who finished it, when |
+| `ai_intent` | text, nullable | The AI's (its twin's latest triage) |
+| `ai_action`, `ai_order_id`, `ai_amount` | text, text, numeric | Its last would-be change the policy allowed or sent for approval; `none` without one |
+| `ai_handed_over` | boolean | It would have handed the conversation over |
+| `intent_agrees`, `action_agrees`, `handover_agrees` | boolean | Each comparison: the same intent; the same change on the same order (a refund's amount within 5%), or neither changed anything; both handed over, or neither |
+| `agrees` | boolean | All three: the figure against the 90% target |
+
+Audit event: `shadow.finished` (by the staff member, with their intent, what they did, and the results), then `conversation.resolved`.
+
 #### `policies`
 Versions of a tenant's policy saved by its admins in the console (item 2.6, DESIGN.md §8). The policy in use is the higher version of the latest row here and the tenant's `config/tenants/<id>/policy.yaml`.
 
@@ -696,8 +717,6 @@ From DESIGN.md §12, with the implementation item that adds each. Columns are in
 ```mermaid
 erDiagram
     conversations ||--o{ feedback : "receives"
-    conversations ||--o{ shadow_messages : "shadow of messages"
-    conversations ||--o{ shadow_actions : "shadow of actions"
     eval_runs ||--o{ eval_results : "contains"
 
     conversations {
@@ -709,9 +728,7 @@ erDiagram
 |---|---|---|
 | `eval_runs`, `eval_results` | Eval results per git SHA and prompt version. **Decided (1.7):** files for now (`evals/reports/<run>/results.json`, git-ignored; baselines committed in `evals/baselines/`); tables when the console shows eval history | 5.x |
 | `outbox_emails` | Demo and test email outbox | 3.2 |
-| `rollout_stages`, `feature_flags` | Stage and canary % per tenant × intent; feature flags | 5.1 |
-| `shadow_messages`, `shadow_actions` | What the AI would have said and done in shadow stage | 5.2 |
-| `human_baseline` | What human agents actually did, for shadow comparison | 5.2, 5.3 |
+| `feature_flags`, canary % | Canary share per tenant × intent; feature flags (`rollout_stages`, `shadow_messages`, `shadow_actions`, and `shadow_outcomes`, the human baseline, were built in 5.1) | 5.2 |
 | `feedback` | CSAT, thumbs, agent edits | Not yet scheduled |
 
 The two open data-model points from [FLOWS.md §5](FLOWS.md#5-open-points-found-while-drawing-the-flows) were decided in item 1.5: order verification lives in `order_verifications`, and `status` and `role` values are listed with their tables above.

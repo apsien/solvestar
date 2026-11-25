@@ -12,6 +12,10 @@ POST /console/stores/{tenant}/conversations/{id}/takeover  take over the chat of
                                                          escalated conversation
 POST /console/stores/{tenant}/conversations/{id}/messages  reply in a chat you took over
 POST /console/stores/{tenant}/conversations/{id}/release   back to the team's queue
+POST /console/stores/{tenant}/conversations/{id}/finish    finish a shadowed conversation
+                                                         you took over: what you did
+GET  /console/stores/{tenant}/shadow?days=30             the shadow report (supervisor;
+                                                         shadow_report.py)
 GET  /console/stores/{tenant}/dashboard?days=30          the business dashboard: volume,
                                                          automated resolution, escalations,
                                                          cost (supervisor; dashboard.py)
@@ -32,6 +36,13 @@ reach the widget (which checks for new messages while the conversation is escala
 are added to the helpdesk ticket under their user name. Releasing hands the conversation
 back to the team's queue, never to the AI; a supervisor can release someone else's.
 
+Shadow mode (item 5.1): a shadowed conversation also has the AI's would-be replies and
+actions, hidden while the conversation is with the team from whoever has it, and, while
+nobody has it, from agents (any of them may take it), so they can't sway what the staff
+member does. The staff member finishes it with what they did (the intent, and the action
+on which order); that's compared with what the AI would have done (agent/agreement.py),
+the conversation is resolved, and its ticket solved.
+
 Approvals (FLOWS.md F5): a decision is the same signal to the approval's workflow as
 `make approve` and `make reject`, by the signed-in user; the workflow records it and acts
 on it (the first decision counts). A rejection needs a note for the customer.
@@ -50,6 +61,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal, Protocol, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -59,26 +71,54 @@ from sqlalchemy import String, cast, func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from solvestar_api.agent.agreement import (
+    COMPARED,
+    HANDED_ON,
+    REFUND,
+    WRITE_TOOLS,
+    StaffAction,
+    StaffOutcome,
+    ai_outcome,
+    compare,
+)
+from solvestar_api.agent.agreement import describe as describe_outcome
 from solvestar_api.agent.approvals import Decision, describe
+from solvestar_api.agent.lifecycle import TEAM_SOLVED
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.support_hours import first_response_due
 from solvestar_api.agent.triage import Intent
 from solvestar_api.console.auth import ConsoleUser, InvalidToken, Role, TokenVerifier
 from solvestar_api.console.dashboard import dashboard
+from solvestar_api.console.shadow_report import shadow_report
 from solvestar_api.email.replies import queue_reply
 from solvestar_api.email.routes import EmailWorkflows
 from solvestar_api.policies import InvalidPolicy, Policies, StalePolicy
 from solvestar_api.rollout import DEFAULT, STAGES, Stage, Stages
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_api.tenants.theme import Theme, get_theme, set_theme
-from solvestar_db.models import Action, Approval, AuditEvent, Conversation, Message
+from solvestar_db.models import (
+    Action,
+    Approval,
+    AuditEvent,
+    Conversation,
+    Message,
+    ShadowAction,
+    ShadowMessage,
+    ShadowOutcome,
+)
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.errors import UpstreamError
 from solvestar_domain.ports import HelpdeskService
 from solvestar_pii.personal import restore
 from solvestar_pii.prohibited import redact
+from solvestar_telemetry import METER
 
 logger = logging.getLogger(__name__)
+
+_AGREEMENTS = METER.create_counter(
+    "shadow.agreements",
+    description="Finished shadowed conversations, by what was compared and whether the AI agreed",
+)
 
 PREVIEW_CHARS = 200  # of a conversation's last message, in the list
 MAX_REPLY_CHARS = 4000
@@ -108,6 +148,27 @@ class ConsoleService:
 class Reply(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=MAX_REPLY_CHARS)
+
+
+class Finish(BaseModel):
+    """What the staff member did in a shadowed conversation."""
+
+    model_config = ConfigDict(extra="forbid")
+    intent: Intent
+    action: StaffAction
+    order_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9-]{1,40}$")
+    amount: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
+
+    @model_validator(mode="after")
+    def _complete(self) -> "Finish":
+        changed = self.action in WRITE_TOOLS
+        if changed and self.order_id is None:
+            raise ValueError("Which order? A change needs its order number")
+        if not changed and self.order_id is not None:
+            raise ValueError("An order goes with a change only")
+        if (self.action == REFUND) != (self.amount is not None):
+            raise ValueError("A refund, and only a refund, needs its amount")
+        return self
 
 
 class ApprovalDecision(BaseModel):
@@ -268,7 +329,9 @@ async def conversation(
             if found is None or found.shadow_of is not None:  # a twin isn't a conversation
                 raise HTTPException(404, "Unknown conversation")
             messages = await session.execute(
-                select(Message.role, Message.body, Message.pii_tokens, Message.created_at)
+                select(
+                    Message.id, Message.role, Message.body, Message.pii_tokens, Message.created_at
+                )
                 .where(Message.conversation_id == conversation_id)
                 .order_by(Message.created_at, Message.id)
             )
@@ -282,13 +345,16 @@ async def conversation(
                 "resolved_at": found.resolved_at,
                 "closed_at": found.closed_at,
                 "messages": [
-                    {"role": role, "text": restore(body, values), "at": at}
-                    for role, body, values, at in messages
+                    {"id": str(id_), "role": role, "text": restore(body, values), "at": at}
+                    for id_, role, body, values, at in messages
                 ],
                 "audit": [
                     {"at": e.created_at, "actor": e.actor, "event": e.event, "details": e.details}
                     for e in events
                 ],
+                "shadow": await _shadow_view(_console(request).store, found, access.user)
+                if found.stage == "shadow"
+                else None,
             }
 
 
@@ -397,6 +463,72 @@ async def release(
             raise HTTPException(403, f"{current.assigned_to} has this conversation")
         released = await store.release(conversation_id, user.username)
     return _summary(released)
+
+
+@router.post("/stores/{tenant}/conversations/{conversation_id}/finish")
+async def finish(
+    request: Request,
+    conversation_id: uuid.UUID,
+    body: Finish,
+    access: Annotated[StoreAccess, Depends(store_needs("agent"))],
+) -> Any:
+    console = _console(request)
+    store, person = console.store, access.user.username
+    with tenant_scope(access.tenant.id):  # every query below is this store's
+        conversation = await _conversation(store, conversation_id)
+        if conversation.stage != "shadow":
+            raise HTTPException(409, "Only a shadowed conversation is finished here")
+        staff = StaffOutcome(body.intent, body.action, body.order_id, body.amount)
+        ai = ai_outcome(
+            await store.twin_intent(conversation.id), await store.shadow_replies(conversation.id)
+        )
+        comparison = compare(staff, ai)
+        did = describe_outcome(staff.action, staff.order_id, staff.amount)
+        finished = await store.finish_shadowed(
+            conversation.id,
+            person,
+            {
+                "intent": staff.intent,
+                "action": staff.action,
+                "order_id": staff.order_id,
+                "amount": staff.amount,
+                "ai_intent": ai.intent,
+                "ai_action": ai.action,
+                "ai_order_id": ai.order_id,
+                "ai_amount": ai.amount,
+                "ai_handed_over": ai.handed_over,
+                "intent_agrees": comparison.intent,
+                "action_agrees": comparison.action,
+                "handover_agrees": comparison.handover,
+                "agrees": comparison.agrees,
+            },
+            {"intent": staff.intent, "did": did, "agreed": comparison.results()},
+            TEAM_SOLVED,
+        )
+        if finished is None:
+            raise HTTPException(409, "Take over the conversation to finish it")
+        for compared, agreed in comparison.results().items():
+            _AGREEMENTS.add(
+                1,
+                {
+                    "tenant": access.tenant.id,
+                    "intent": staff.intent,
+                    "compared": compared,
+                    "agreed": str(agreed).lower(),
+                },
+            )
+        await _solve_ticket(console, finished, f"Finished in SolveStar's console: {did}.", person)
+    return {**_summary(finished), "agreed": comparison.results()}
+
+
+@router.get("/stores/{tenant}/shadow")
+async def shadow(
+    request: Request,
+    access: Annotated[StoreAccess, Depends(store_needs("supervisor"))],
+    days: Annotated[int, Query(ge=1, le=90)] = 30,
+) -> Any:
+    today = datetime.now(UTC).date()
+    return await shadow_report(_console(request).sessions, access.tenant.id, days, today)
 
 
 @router.get("/stores/{tenant}/dashboard")
@@ -590,6 +722,91 @@ async def _add_to_ticket(
     except UpstreamError as exc:
         logger.warning("Adding a reply to the ticket failed for %s: %s", conversation.id, exc)
         await console.store.audit(conversation, "system", "ticket.failed", {"error": str(exc)})
+
+
+async def _solve_ticket(
+    console: ConsoleService, conversation: Conversation, note: str, author: str
+) -> None:
+    """A finished shadowed conversation's ticket: what the staff member did, and solved. A
+    failure is logged and audited; the ticket is then solved in the helpdesk."""
+    helpdesk = console.helpdesk(conversation.tenant_id)
+    if helpdesk is None or conversation.helpdesk_ticket_id is None:
+        return
+    try:
+        await helpdesk.add_comment(conversation.helpdesk_ticket_id, note, author)
+        await helpdesk.set_status(conversation.helpdesk_ticket_id, "solved")
+    except UpstreamError as exc:
+        logger.warning("Solving the ticket failed for %s: %s", conversation.id, exc)
+        await console.store.audit(conversation, "system", "ticket.failed", {"error": str(exc)})
+
+
+async def _shadow_view(
+    store: AgentStore, conversation: Conversation, user: ConsoleUser
+) -> dict[str, Any]:
+    """A shadowed conversation's AI side: its would-be reply to each customer message (by
+    the message's id) with its would-be actions, and the outcome once finished. Hidden,
+    while the conversation is with the team, from whoever has it, and while nobody has it
+    from agents, who may take it."""
+    with_team = conversation.status == "escalated"
+    hidden = with_team and (
+        conversation.assigned_to == user.username
+        or (conversation.assigned_to is None and not user.can("supervisor"))
+    )
+    if hidden:
+        return {"hidden": True, "working": False, "ai_intent": None, "replies": {}, "outcome": None}
+    replies = await store.shadow_replies(conversation.id)
+    outcome = await store.shadow_outcome(conversation.id)
+    return {
+        "hidden": False,
+        "working": await store.next_shadowed(conversation.id) is not None,
+        "ai_intent": await store.twin_intent(conversation.id),
+        "replies": {
+            str(reply.message_id): _shadow_reply(reply, actions) for reply, actions in replies
+        },
+        "outcome": _outcome(outcome) if outcome else None,
+    }
+
+
+def _shadow_reply(reply: ShadowMessage, actions: list[ShadowAction]) -> dict[str, Any]:
+    return {
+        "text": reply.body,
+        "at": reply.created_at,
+        "handed_over": reply.handed_over,
+        "handover_reason": reply.handover_reason,
+        "actions": [
+            {
+                "action": describe_outcome(a.tool, a.order_id, a.args.get("amount")),
+                "policy": a.policy_outcome,
+                "rules": a.rule_ids,
+            }
+            for a in actions
+        ],
+    }
+
+
+def _outcome(outcome: ShadowOutcome) -> dict[str, Any]:
+    return {
+        "finished_by": outcome.finished_by,
+        "finished_at": outcome.finished_at,
+        "intent": outcome.intent,
+        "action": describe_outcome(outcome.action, outcome.order_id, outcome.amount),
+        "handed_on": outcome.action == HANDED_ON,
+        "ai_intent": outcome.ai_intent,
+        "ai_action": describe_outcome(outcome.ai_action, outcome.ai_order_id, outcome.ai_amount),
+        "ai_handed_over": outcome.ai_handed_over,
+        "agreed": dict(
+            zip(
+                COMPARED,
+                (
+                    outcome.intent_agrees,
+                    outcome.action_agrees,
+                    outcome.handover_agrees,
+                    outcome.agrees,
+                ),
+                strict=True,
+            )
+        ),
+    }
 
 
 def _summary(conversation: Conversation) -> dict[str, Any]:

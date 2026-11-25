@@ -55,7 +55,7 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 7. Load and failure testing | Parts A and B done; parts C to E after 5.1 |
 | 4 | 8. MCP for the store's systems | Done |
 | 4 | 9. Site analytics | Done |
-| 5 | 1. Shadow mode and rollout stages | Next |
+| 5 | 1. Shadow mode and rollout stages | Part A done; part B next |
 | 5 | Assist and canary, traffic simulator, release safety, demo | Planned |
 
 ---
@@ -2825,7 +2825,7 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 **Acceptance criteria:**
 - An admin sets a store's stage, and per intent if they want (for example refunds in `shadow`, everything else in `production`), in the console; it takes effect within seconds, is audited, and goes back as quickly.
 - In a shadowed conversation nothing from the AI reaches the customer or the store: no reply, no change to an order, no verification code sent. The customer is told the team will answer, and a person does, from the console.
-- The AI's would-be reply and actions for each customer message are recorded, with the policy's decision on each action, and shown to the person beside the conversation.
+- The AI's would-be reply and actions for each customer message are recorded, with the policy's decision on each action, and shown beside the conversation: hidden, until it's finished, from the staff member who may answer it (part B, decision 5).
 - The person records what they did when they finish (the intent, and the action on which order, or none); the shadow report shows, per intent, how often the AI agreed (intent, action, escalation), its would-be actions the policy would have denied, and links to each disagreement.
 - `production` (the default) behaves exactly as today; the tests and evals pass unchanged.
 
@@ -2842,7 +2842,7 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 - **The customer's side:** for a store whose default stage is `shadow` or `off`, the widget's AI disclosure is replaced by "You're chatting with <store>'s support team." Where only some intents are shadowed, the disclosure stays (the AI answers the rest).
 - **The console:**
   - Settings (admins): the store's default stage and a stage per intent, with who changed each and when.
-  - A shadowed conversation (agents): the AI's would-be reply under each customer message, and its would-be actions with the policy's decision, marked as not sent; the person replies as today.
+  - A shadowed conversation: the AI's would-be reply under each customer message, and its would-be actions with the policy's decision, marked as not sent; the person replies as today. (Part B, decision 5: hidden from whoever may answer it until it's finished.)
   - Finishing it: a short form, required for shadowed conversations, records what the person did: the intent, and the action (none, refund with its amount, cancel, address change, or handed on) and order. That's the human baseline the design calls for (from the helpdesk, or simulator labels in the demo); here the person states it, since the demo's people act in SolveStar's console.
   - A shadow report (supervisors): per intent, over the last 7 or 30 days: conversations, agreement on intent, on the action (same action on the same order, an amount within 5%), and on whether to hand over, against the 90% target; would-be actions the policy would have denied (the target is none); each disagreement linking to its conversation.
 - **Metrics:** `shadow.turns` and `shadow.agreements` (by store, intent, and what was compared), on the business dashboard in Grafana.
@@ -2860,6 +2860,39 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 **Not included:** comparing the wording of the AI's reply with the person's (an LLM judge over pairs: a later item, with the judge's calibration); simulated traffic (the simulator item); shadow for whole stores' existing helpdesks through a webhook copy (FLOWS.md F8's customer deployment, needs a real helpdesk).
 
 **Cost:** model calls as a live conversation for each shadowed message (about 1 cent each); testing about $0.20 locally. No new dependencies or containers. About 3–4 days, in two parts: A, stages and shadow execution (the table, the executor's mode, the worker's shadow turn, the hand-over, the settings page); B, the console's shadow view, the finishing form, the report, and the metrics.
+
+**Part A: done** (`feat/shadow-mode`, merged `e6a7326` on 2026-11-25): the stages and the settings page, the twin, the executor's `shadow` mode, the worker's ShadowWorkflow, and the widget's disclosure, tested locally. Found in testing: the widget keeps its conversation in the tab's `sessionStorage`, so a reused private window carries on an earlier conversation (one already with the team stays there whatever the stage now says).
+
+**Part B, the console's shadow view, the finishing form, the report, and the metrics** (`feat/shadow-review`):
+
+- **The comparison, computed when the staff member finishes** (the member of the store's support team who answered the customer in the console; the customer never sees any of this. A new module, `agent/agreement.py`, pure functions):
+  - **Intent:** the staff member's against the AI's (its twin's, from its latest triage).
+  - **Action:** the AI's is its last would-be write the policy allowed or sent for approval; one the policy would have denied isn't its action (it's counted on its own, below). They agree when both did nothing, or both did the same action on the same order, with a refund's amount within 5% of the staff member's.
+  - **Hand-over:** the AI handed the conversation over by its own reasoning (its twin escalated) and the staff member chose "handed on", or neither did.
+  - **Agreement,** the figure against the 90% target: all three agree.
+- **Stored once** in a new table, `shadow_outcomes` (migration 0017): one row per finished shadowed conversation, holding what the staff member did (intent, action, order, amount, who, when), what the AI did, and the three results. The report is then a query, and changing the rules later doesn't silently rewrite past results. If the customer writes again and the conversation is finished a second time, its row is replaced.
+- **The api:**
+  - `GET .../conversations/{id}` adds each message's id and, for a shadowed conversation, `shadow`: the AI's would-be reply for each customer message (or "still working"), whether it handed over and why, its would-be actions (for example "refund $42 on EO-1043") with the policy's decision and rules, the AI's intent, and the outcome once finished.
+  - `POST .../conversations/{id}/finish` (the staff member who has it): their intent and action (none, `issue_refund` with an amount, `cancel_order`, `update_shipping_address`, `create_return`, or handed on) and the order. Only for a shadowed conversation (409 otherwise). It records the outcome, resolves the conversation (audit `conversation.resolved`, by the staff member), and marks its ticket solved with a comment saying what the staff member did. Today an escalated conversation is resolved only from the helpdesk.
+  - `GET /stores/{tenant}/shadow?days=7|30` (supervisors and admins): per intent (the staff member's), the conversations finished and the agreement on intent, action, hand-over and all three, against the 90% target; the would-be actions the policy would have denied (the target is none); and the disagreements, each with its conversation.
+- **The console:**
+  - A shadowed conversation: a note that it's in shadow mode, and under each customer message the AI's would-be reply and actions, marked "not sent", with the policy's decision (allowed, needs approval, would be denied).
+  - The finishing form, for the staff member who has the conversation: the intent, the action, the order, and the amount for a refund, with no defaults. It's validated by the api. Once the conversation is finished, the page shows the outcome and where the AI agreed.
+  - **Shadow report** (a new view for supervisors and admins): 7 or 30 days, a row per intent and a total, rates under 90% marked, the denied would-be actions, and the disagreements linking to their conversations.
+- **Metrics:** `shadow.agreements` (by store, intent, what was compared, and whether it agreed), counted at each finish, and a Grafana panel on the agent-quality dashboard: agreement by intent beside `shadow.turns` by outcome.
+- **Tests:** the comparison (each rule, the 5% amount, a denied action not counted as the AI's action, the AI still working); finishing (only by the staff member who has it, only when shadowed, the conversation resolved, the ticket solved, a second finish replacing the row); the report's rates and disagreements; the conversation's shadow fields; the console pages (mocked Playwright: the shadow view, the form, the report).
+- **Docs:** DESIGN.md §4.4 and §10 (as built), FLOWS.md F8 (the demo's version: the staff member in SolveStar's console), DATA_MODEL.md (`shadow_outcomes`), TRY_SOLVESTAR.md (a section showing shadow mode, end to end), the README.
+
+**Decisions for approval (part B):**
+1. **Finishing in the console resolves the conversation and solves its ticket,** for shadowed conversations only; the others go on being resolved from the helpdesk.
+2. **The comparison is computed and stored at finish,** rather than at each report, so past results don't change when the rules do.
+3. **Agreement means intent, action and hand-over all agree,** as defined above; the report shows each of the three as well.
+4. **The report groups by the staff member's intent,** the human baseline, not the AI's.
+5. **The AI's drafts are hidden from whoever may answer the conversation until it's finished** (chosen over showing them as they work, as part A's plan had it), so they can't sway what the staff member does and the baseline stays independent: while it's with the team, from whoever has it, and while nobody has it, from agents (any of them may take it). Supervisors and other agents see them at any time, and everyone once it's finished.
+
+**Not included (part B):** a finishing form for conversations that aren't shadowed; editing an outcome after finishing; comparing the wording of replies (the LLM judge, later).
+
+**Cost (part B):** no model calls beyond local testing, about $0.10 (a few shadowed conversations). No new dependencies or containers. About 2 days.
 
 ## Candidates for later
 

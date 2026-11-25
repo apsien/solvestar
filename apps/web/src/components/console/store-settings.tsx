@@ -9,6 +9,7 @@ import { type ActionResult, savePolicy, saveStage, saveTheme } from "@/app/conso
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import type { PolicySource, Rollout, Stage, StageSetting, Theme } from "@/lib/console/api";
+import { intentLabel } from "@/lib/console/labels";
 
 const STAGE_NAMES: Record<Stage, string> = {
   off: "Off: the team answers",
@@ -119,11 +120,6 @@ function StageRow({
       </td>
     </tr>
   );
-}
-
-function intentLabel(intent: string): string {
-  const words = intent.replaceAll("_", " ");
-  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export function ThemeForm({ store, theme }: { store: string; theme: Theme }) {

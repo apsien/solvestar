@@ -1,8 +1,8 @@
 "use server";
 
-// What the console's buttons do (api: console/routes.py): take over, reply, release; decide
-// an approval; save the widget's theme or a new policy version. Each returns the api's
-// reason if it refused, and refreshes the page.
+// What the console's buttons do (api: console/routes.py): take over, reply, release, finish
+// a shadowed conversation; decide an approval; save the widget's theme or a new policy
+// version. Each returns the api's reason if it refused, and refreshes the page.
 
 import { refresh } from "next/cache";
 
@@ -37,6 +37,30 @@ export async function reply(
     return { error: "Write a reply first." };
   }
   const result = await consoleAction(`${conversationPath(store, id)}/messages`, { text });
+  refresh();
+  return result;
+}
+
+/** Finishing a shadowed conversation: what the staff member did. */
+export async function finishShadowed(
+  store: string,
+  id: string,
+  _previous: ActionResult,
+  form: FormData,
+): Promise<ActionResult> {
+  const value = (name: string) => String(form.get(name) ?? "").trim() || null;
+  const intent = value("intent");
+  const action = value("action");
+  if (!intent || !action) {
+    return { error: "Choose the intent and what you did." };
+  }
+  const change = !["none", "handed_on"].includes(action);
+  const result = await consoleAction(`${conversationPath(store, id)}/finish`, {
+    intent,
+    action,
+    order_id: change ? value("order_id") : null,
+    amount: action === "issue_refund" ? value("amount") : null,
+  });
   refresh();
   return result;
 }

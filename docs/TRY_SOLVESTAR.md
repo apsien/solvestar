@@ -33,8 +33,8 @@ Both change each time the demo is set up. The demo isn't always running; if the 
 |---|---|---|---|
 | `olivia` | Agent | Eastwind Outdoor | See conversations and escalations, and take over a chat |
 | `hiro` | Agent | Eastwind Home | The same, for Eastwind Home |
-| `sam` | Supervisor | Eastwind Outdoor | Also approve or reject actions, and see the dashboard |
-| `ada` | Admin | Both | Also change settings: the chat widget's look and the store's policy |
+| `sam` | Supervisor | Eastwind Outdoor | Also approve or reject actions, and see the dashboard and the shadow report |
+| `ada` | Admin | Both | Also change settings: the chat widget's look, the store's policy, and its rollout stages |
 
 The agent `olivia` is a staff member, not the customer Olivia Johnson whose order you'll look up below.
 
@@ -168,6 +168,17 @@ What should happen: the chat button shows the new colour or logo.
 3. Open [Eastwind Outdoor's website](https://demo.solvestar.appliedaieng.com/demo/outdoor) in a new browser tab, to start a new conversation, and ask for something the rule covers, such as a refund.
 
 What should happen: each save is a new version of the policy, and the AI follows it from the next message.
+
+### 7.3 Shadow mode: the AI works in the background
+
+Before a store lets the AI answer customers about something, it can run it in **shadow mode**: the support team answers, the AI works each conversation in the background without anything reaching the customer or the store, and SolveStar compares what the AI would have done with what the staff member did.
+1. Still as `ada`, open [Eastwind Outdoor's settings](https://demo.solvestar.appliedaieng.com/console/eastwind-outdoor/settings). Under **Rollout stages**, set **Returns refunds** to **Shadow: the team answers, the AI's replies are recorded**, and click that row's **Save**.
+2. Open [Eastwind Outdoor's website](https://demo.solvestar.appliedaieng.com/demo/outdoor) in a new browser window, to start a new conversation, and enter the chat message `I'd like to return my order EO-101739. My email is joshua.stewart.9@example.com.` What should happen: "Thanks for your message. Someone from our support team will reply here shortly." Keep this window open.
+3. Sign out of [the console](https://demo.solvestar.appliedaieng.com/console) and sign in as **`olivia`** with the console password from your host. Open [Eastwind Outdoor's escalations](https://demo.solvestar.appliedaieng.com/console/eastwind-outdoor/escalations) and open the conversation from step 2. What should happen: a note says the AI's would-be replies are hidden from whoever may answer it, so they can't sway the answer.
+4. Click **Take over** and enter the reply `Hi, this is Olivia. I've started the return for EO-101739; you'll get the return label by email.` It appears in the store's chat within a few seconds.
+5. Under **Finish**, choose **What it was about**: `Returns refunds`, **What you did**: `Started a return`, **Order**: `EO-101739`, and click **Finish**. In this demo, the form records what you did; it doesn't change the order. What should happen: the conversation is resolved, and the page shows where the AI agreed with you, with its would-be reply and actions under the customer's message, marked as not sent.
+6. Sign out and sign in as **`sam`**. Open [Eastwind Outdoor's shadow report](https://demo.solvestar.appliedaieng.com/console/eastwind-outdoor/shadow). What should happen: Returns refunds with the conversations finished and how often the AI agreed (the target is 90%), any would-be actions the store's policy would have denied, and each disagreement, linking to its conversation.
+7. Sign out and sign in as **`ada`**. In [Eastwind Outdoor's settings](https://demo.solvestar.appliedaieng.com/console/eastwind-outdoor/settings), set **Returns refunds** back to **Store default (production)** and click that row's **Save**, so the AI answers returns again.
 
 ## 8. Email support
 

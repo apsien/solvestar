@@ -1,7 +1,7 @@
 {
   "uid": "agent-quality",
   "title": "Agent quality",
-  "description": "Turns, escalations, resolutions, tool errors, policy decisions, and verifications (DESIGN.md \u00a716.4).",
+  "description": "Turns, escalations, resolutions, tool errors, policy decisions, verifications, and shadow mode (DESIGN.md \u00a716.4).",
   "tags": [
     "solvestar"
   ],
@@ -373,6 +373,84 @@
         }
       },
       "id": 9
+    },
+    {
+      "type": "timeseries",
+      "title": "Shadow mode: agreement by intent",
+      "description": "Of the shadowed conversations finished in the last 7 days, the share where the AI agreed with the staff member on intent, action, and hand-over (item 5.1; the target is 90%). The console's shadow report has the details. Prometheus doesn't count a counter's first event after the api starts, so the console's figures can be one ahead.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 12,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "(sum by (tenant, intent) (increase(shadow_agreements_total{compared=\"all\", agreed=\"true\"}[7d])) or 0 * sum by (tenant, intent) (increase(shadow_agreements_total{compared=\"all\"}[7d]))) / sum by (tenant, intent) (increase(shadow_agreements_total{compared=\"all\"}[7d]))",
+          "legendFormat": "{{tenant}} {{intent}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "id": 10
+    },
+    {
+      "type": "timeseries",
+      "title": "Shadow mode: AI turns per hour by outcome",
+      "description": "The AI's turns in shadowed conversations: answered, or handed over (item 5.1).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "w": 12,
+        "h": 8,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (tenant, outcome) (increase(shadow_turns_total[1h]))",
+          "legendFormat": "{{tenant}} {{outcome}}"
+        }
+      ],
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      },
+      "id": 11
     }
   ]
 }

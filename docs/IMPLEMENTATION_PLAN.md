@@ -55,7 +55,7 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 7. Load and failure testing | Parts A and B done; parts C to E after 5.1 |
 | 4 | 8. MCP for the store's systems | Done |
 | 4 | 9. Site analytics | Done |
-| 5 | 1. Shadow mode and rollout stages | Part A done; part B next |
+| 5 | 1. Shadow mode and rollout stages | Done |
 | 5 | Assist and canary, traffic simulator, release safety, demo | Planned |
 
 ---
@@ -2862,6 +2862,8 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 **Cost:** model calls as a live conversation for each shadowed message (about 1 cent each); testing about $0.20 locally. No new dependencies or containers. About 3–4 days, in two parts: A, stages and shadow execution (the table, the executor's mode, the worker's shadow turn, the hand-over, the settings page); B, the console's shadow view, the finishing form, the report, and the metrics.
 
 **Part A: done** (`feat/shadow-mode`, merged `e6a7326` on 2026-11-25): the stages and the settings page, the twin, the executor's `shadow` mode, the worker's ShadowWorkflow, and the widget's disclosure, tested locally. Found in testing: the widget keeps its conversation in the tab's `sessionStorage`, so a reused private window carries on an earlier conversation (one already with the team stays there whatever the stage now says).
+
+**Part B: done** (`feat/shadow-review`, merged `53256d2` on 2026-11-25): the finishing form, the comparison and `shadow_outcomes` (migration 0017), the AI's side in the console, hidden from whoever may answer until finished, the shadow report, and the metric and Grafana panels, tested locally. Found in testing: the report's disagreement line read badly (now "the team chose …; the AI chose …"), and the agreement panel showed no data while no conversation agreed (missing agreements now count as 0). Prometheus doesn't count a counter's first event after a process starts, so a lone event shows no increase on any panel; the console's report has the exact figures.
 
 **Part B, the console's shadow view, the finishing form, the report, and the metrics** (`feat/shadow-review`):
 

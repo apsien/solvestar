@@ -2,6 +2,11 @@ COMPOSE := docker compose -f infra/compose/docker-compose.yml
 # The services' telemetry (DESIGN.md §16): traces to the local collector and JSON logs, when
 # the collector is up (`make up-observability`); otherwise off.
 TELEMETRY = $(if $(shell nc -z localhost 4318 2>/dev/null && echo up),OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 SOLVESTAR_LOG_FORMAT=json)
+# Site analytics (4.9): the web app's public pages are counted in Umami when it's up (`make
+# up-observability`); otherwise off. The website's id is the same everywhere (on AWS too:
+# infra/terraform/env/observability.tf).
+ANALYTICS_WEBSITE_ID := c64b62e6-1116-4cf3-bbe7-28f62041da81
+ANALYTICS = $(if $(shell nc -z localhost 3003 2>/dev/null && echo up),SOLVESTAR_ANALYTICS_WEBSITE_ID=$(ANALYTICS_WEBSITE_ID))
 
 .PHONY: install up up-observability up-app load-up load-test load-down images images-multiarch check-images down logs migrate seed run-api run-gateway run-eastwind run-worker run-web lint fmt typecheck test check smoke-llm \
 	check-rules approvals approve reject mcp-pin \
@@ -19,13 +24,14 @@ up:
 	$(COMPOSE) up -d
 
 # Also the OpenTelemetry Collector, Tempo, Loki, Prometheus (http://localhost:9090),
-# Alertmanager (http://localhost:9093), Grafana (http://localhost:3001), and Langfuse
-# (http://localhost:3002).
+# Alertmanager (http://localhost:9093), Grafana (http://localhost:3001), Langfuse
+# (http://localhost:3002), and Umami (http://localhost:3003, with SolveStar's website added).
 # Those reading config files from infra/compose/ are restarted, so a changed file takes effect
 # (compose recreates a container when its definition changes, not a file it mounts).
 up-observability:
 	$(COMPOSE) --profile observability up -d
 	$(COMPOSE) restart otel-collector tempo loki prometheus alertmanager grafana
+	uv run python infra/analytics_setup.py http://localhost:3003 $(ANALYTICS_WEBSITE_ID) http://localhost:3000
 
 # SolveStar's images (infra/docker; ADR-013), tagged :local and with the commit, for this
 # machine's architecture; images-multiarch builds them for linux/amd64 and linux/arm64 too.
@@ -102,7 +108,7 @@ check-terraform:
 # The whole stack from the images (needs `make up`; stop `make run-*` first): the
 # migrations, then the api, gateway, simulated store, worker, and web app, on the usual ports.
 up-app: images
-	$(TELEMETRY) $(COMPOSE) --profile app up -d
+	$(TELEMETRY) $(ANALYTICS) $(COMPOSE) --profile app up -d
 
 # Load tests (4.7; loadtest/). load-up starts a separate, throwaway SolveStar from the images
 # (its own Postgres, Redis, and Temporal; the simulated model platforms, so nothing is paid);
@@ -184,7 +190,7 @@ reject:
 
 # Demo storefronts with the chat widget: http://localhost:3000/demo/outdoor and /demo/home.
 run-web:
-	cd apps/web && pnpm dev
+	cd apps/web && $(ANALYTICS) pnpm dev
 
 lint:
 	uv run ruff check .

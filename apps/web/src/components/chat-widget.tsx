@@ -256,6 +256,8 @@ export function ChatWidget({ apiUrl, widgetKey }: { apiUrl: string; widgetKey: s
     }
     setDraft("");
     void send({ text, clientMessageId: crypto.randomUUID() });
+    // For the page's analytics (public/widget.js): that a message was sent, not what it said.
+    window.parent.postMessage({ type: "solvestar:sent" }, "*");
   }
 
   // The store's theme (set by its admins in the console): header colour and logo.

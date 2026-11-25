@@ -11,7 +11,7 @@ Everything local runs on this machine: as Docker containers (Docker Compose), or
 | Part | Runs as | Started by | Stopped by |
 |---|---|---|---|
 | Infrastructure: Postgres, Redis, Temporal (and its UI), Keycloak, Mailpit | Docker containers on this machine | `make up` | `make down` |
-| Observability: the collector, Prometheus, Alertmanager, Loki, Tempo, Grafana, Langfuse | Docker containers on this machine | `make up-observability` | `make down` |
+| Observability: the collector, Prometheus, Alertmanager, Loki, Tempo, Grafana, Langfuse, and Umami (site analytics) | Docker containers on this machine | `make up-observability` | `make down` |
 | SolveStar's services, from source, with reloading on changes | A process in each terminal, outside Docker | `make run-api`, `make run-gateway`, `make run-eastwind`, `make run-worker`, `make run-web`, each in its own terminal | Ctrl+C in each terminal |
 | Or SolveStar's services, from the images | Docker containers on this machine | `make up-app` | `make down` |
 | The load-test stack, a separate throwaway SolveStar | Docker containers on this machine | `make load-up` | `make load-down` |
@@ -42,9 +42,10 @@ Everything local listens on `localhost`. Two sets of services use the same ports
 | 9093 | Alertmanager | `make up-observability` | http://localhost:9093 |
 | 3001 | Grafana (dashboards, traces, logs, alerts) | `make up-observability` | http://localhost:3001 |
 | 3002 | Langfuse (model calls) | `make up-observability` | http://localhost:3002 |
+| 3003 | Umami (site analytics: visits to the home page, the tour, and the storefronts) | `make up-observability` | http://localhost:3003 (admin / umami) |
 | 18000 | The load-test stack's API | `make load-up` | http://localhost:18000/healthz |
 
-Tempo, Loki, and Langfuse's own databases have no port on `localhost`: they're reached inside Docker only (Tempo and Loki through Grafana). The load-test stack's other services (its own Postgres, Redis, Temporal, gateway, store, and worker) are inside Docker only too, so it can run beside the usual ones.
+Tempo, Loki, and Langfuse's and Umami's own databases have no port on `localhost`: they're reached inside Docker only (Tempo and Loki through Grafana). The load-test stack's other services (its own Postgres, Redis, Temporal, gateway, store, and worker) are inside Docker only too, so it can run beside the usual ones.
 
 To see what's listening on a port, for example 8001:
 ```
@@ -57,10 +58,11 @@ lsof -nP -iTCP:8001 -sTCP:LISTEN
    ```
    make up
    ```
-2. Optionally, start observability (Grafana at http://localhost:3001, Langfuse at http://localhost:3002):
+2. Optionally, start observability (Grafana at http://localhost:3001, Langfuse at http://localhost:3002, Umami at http://localhost:3003):
    ```
    make up-observability
    ```
+   With Umami up, `make run-web` counts visits to the public pages in it; start Umami first, since `make run-web` checks for it when it starts.
 3. Start each service in its own terminal, in this order:
    ```
    make run-gateway
@@ -119,7 +121,7 @@ lsof -nP -iTCP:8001 -sTCP:LISTEN
 
 ## On AWS
 
-Each environment (`demo`, `staging`, `production`) is created on demand and costs money until it's destroyed: about $0.16 an hour for demo, $0.28 for staging, and $0.47 for production. The environments are independent: start or stop any of them, in any order. With all three down, the account costs about $1.10 a month (the DNS zone, the images in ECR, the state bucket, and the API-keys secret).
+Each environment (`demo`, `staging`, `production`) is created on demand and costs money until it's destroyed: about $0.16 an hour for demo, $0.28 for staging, and $0.47 for production. The environments are independent: start or stop any of them, in any order. With all three down, the account costs about $1.50 a month (the DNS zone, the images in ECR, the state bucket, the API-keys and analytics secrets, and the analytics exports).
 
 ### Sign in first
 
@@ -143,7 +145,7 @@ An environment that's up prints its addresses and its services' running counts; 
 ```
 make aws-up PROFILE=demo
 ```
-It shows Terraform's plan and asks for `yes`, then creates the environment, migrates and seeds its databases, starts the services, and builds the knowledge base: 15 to 25 minutes. It deploys the images tagged with your checkout's commit, so:
+It shows Terraform's plan and asks for `yes`, then creates the environment, migrates and seeds its databases, restores the site analytics' counts from their last export (if there is one), starts the services, and builds the knowledge base: 15 to 25 minutes. It deploys the images tagged with your checkout's commit, so:
 - **For a commit on `main` that's been pushed:** CI has built its images; check its run on GitHub has finished first.
 - **For another commit's images**, for example the last ones CI built: `IMAGE_TAG=<commit> make aws-up PROFILE=demo`.
 - **For uncommitted changes:** `make aws-push` first, which builds and pushes the images from this machine.
@@ -163,7 +165,7 @@ The same commands work with `PROFILE=staging` and `PROFILE=production`.
    ```
    make aws-down PROFILE=demo
    ```
-   It shows what will be destroyed and asks for `yes`. Before answering, scroll up and check that the plan's summary reads `Plan: 0 to add, 0 to change, N to destroy.` and that the resources are that environment's (named `solvestar-demo`, or tagged `demo`). Everything in that environment is deleted, its database included; the shared resources (the images, the DNS zone, the API-keys secret, GitHub's roles) are kept.
+   It first exports the site analytics' counts (Umami's database) to the shared exports bucket, so `make aws-up` can bring them back; that takes a minute or two. If the export fails, it stops and asks whether to destroy anyway, losing the counts since the last export; only `yes` goes on. Then it shows what will be destroyed and asks for `yes`. Before answering, scroll up and check that the plan's summary reads `Plan: 0 to add, 0 to change, N to destroy.` and that the resources are that environment's (named `solvestar-demo`, or tagged `demo`). Everything in that environment is deleted, its database included; the shared resources (the images, the DNS zone, the API-keys and analytics secrets, the analytics exports, GitHub's roles) are kept.
 2. It ends by checking what still costs money. It should print "Nothing billable is left for demo (the database, Redis, load balancer, CloudFront, network)." If it lists anything, run it again, or remove what's listed in the AWS console.
 3. Check:
    ```

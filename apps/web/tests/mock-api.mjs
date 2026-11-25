@@ -4,6 +4,8 @@
 // - /oidc/*: an identity provider for the console's sign-in, whose sign-in page asks only
 //   for a user name, and /console/*: the api's console endpoints, for the users below.
 //   These are called by the Next.js server, so they can't be intercepted in the browser.
+// - /umami/script.js: a stand-in for Umami's script (4.9), which the web app serves at
+//   /stats/script.js; it records in window.counted what Umami's would send.
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 
@@ -278,6 +280,19 @@ async function console_(request, response, url) {
   return json(response, 200, { conversations: rows });
 }
 
+// Like Umami's script: a page view on load, and umami.track(name), each passed through the
+// page's data-before-send filter first.
+const UMAMI_SCRIPT = `(function () {
+  var filter = window[document.currentScript.getAttribute("data-before-send")];
+  window.counted = [];
+  function send(payload) {
+    var kept = filter("event", payload);
+    if (kept) window.counted.push(kept.name || new URL(kept.url).pathname);
+  }
+  window.umami = { track: function (name) { send({ url: location.href, name: name }); } };
+  send({ url: location.href });
+})();`;
+
 // A key starting with wk_flaky fails its first lookup, as if the api were briefly down.
 const failedOnce = new Set();
 
@@ -296,6 +311,8 @@ createServer((request, response) => {
     oidc(request, response, url);
   } else if (url.pathname.startsWith("/console/")) {
     console_(request, response, url);
+  } else if (url.pathname === "/umami/script.js") {
+    response.writeHead(200, { "Content-Type": "application/javascript" }).end(UMAMI_SCRIPT);
   } else if (url.pathname === "/healthz") {
     response.writeHead(200).end("ok");
   } else if (key.startsWith("wk_flaky") && !failedOnce.has(key)) {

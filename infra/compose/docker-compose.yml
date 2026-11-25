@@ -265,6 +265,37 @@ services:
       timeout: 5s
       retries: 10
 
+  # Site analytics (4.9): visits to the demo's public pages, without cookies. Local only: the
+  # admin is Umami's default (admin / umami); make up-observability adds SolveStar's website
+  # (infra/analytics_setup.py).
+  umami:
+    image: ghcr.io/umami-software/umami:3.4.1
+    profiles: [observability]
+    depends_on:
+      umami-postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://umami:umami@umami-postgres:5432/umami
+      APP_SECRET: solvestar-local
+      DISABLE_TELEMETRY: "1"
+    ports:
+      - "3003:3000"
+
+  umami-postgres:
+    image: postgres:17
+    profiles: [observability]
+    environment:
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: umami
+      POSTGRES_DB: umami
+    volumes:
+      - umami-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U umami"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
   # SolveStar's services from their images (make up-app; DESIGN.md §21.1, ADR-013), in place
   # of `make run-*`: the migrations first, then the services. They use the host's network,
   # as `make run-*` do, so localhost means the same to them as to the browser (Keycloak's
@@ -324,9 +355,11 @@ services:
         required: false
     environment:
       CONSOLE_COOKIE_SECURE: "false"  # plain HTTP locally
+      SOLVESTAR_ANALYTICS_WEBSITE_ID: ${SOLVESTAR_ANALYTICS_WEBSITE_ID:-}
 
 volumes:
   postgres-data:
   langfuse-postgres-data:
   langfuse-clickhouse-data:
   langfuse-minio-data:
+  umami-postgres-data:

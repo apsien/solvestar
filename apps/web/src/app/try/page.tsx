@@ -11,6 +11,7 @@ import Link from "next/link";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
+import { Analytics } from "@/components/analytics";
 import { apiUrl } from "@/lib/chat";
 import { originOf } from "@/lib/console/origin";
 
@@ -72,6 +73,7 @@ export default async function TrySolveStar() {
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
         {guide}
       </ReactMarkdown>
+      <Analytics notice />
     </main>
   );
 }

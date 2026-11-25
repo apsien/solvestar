@@ -98,6 +98,16 @@ variable "target_group_arn" {
   default = null
 }
 
+# More load balancer targets in the task, for its sidecars (Umami in the observability task).
+variable "extra_targets" {
+  type = list(object({
+    target_group_arn = string
+    container_name   = string
+    container_port   = number
+  }))
+  default = []
+}
+
 variable "health_check_grace_seconds" {
   type    = number
   default = 60 # how long a new task may fail the load balancer's checks while it starts
@@ -287,6 +297,14 @@ resource "aws_ecs_service" "this" {
       target_group_arn = var.target_group_arn
       container_name   = var.name
       container_port   = var.port
+    }
+  }
+  dynamic "load_balancer" {
+    for_each = var.extra_targets
+    content {
+      target_group_arn = load_balancer.value.target_group_arn
+      container_name   = load_balancer.value.container_name
+      container_port   = load_balancer.value.container_port
     }
   }
   health_check_grace_period_seconds = var.target_group_arn != null ? var.health_check_grace_seconds : null

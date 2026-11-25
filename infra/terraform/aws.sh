@@ -6,11 +6,11 @@
 #   aws.sh shared                 the image repositories, API-keys secret, GitHub's roles; once per account
 #   aws.sh api-keys               copy the model API keys from .env into the shared secret
 #   aws.sh push                   build the images for ARM and push them to ECR, tagged with the commit
-#   aws.sh up <profile>           create or update an environment, migrate, seed, start, ingest
+#   aws.sh up <profile>           create or update an environment, migrate, seed, restore the site analytics, start, ingest
 #   aws.sh smoke <profile>        check it works (infra/smoke_test.py)
 #   aws.sh version <profile>      the image tag its api is running (empty if it isn't up)
 #   aws.sh status <profile>       its addresses and services
-#   aws.sh down <profile>         destroy it, then check nothing billable is left
+#   aws.sh down <profile>         export the site analytics, destroy it, then check nothing billable is left
 #
 # AUTO_APPROVE=1 applies and destroys without Terraform's prompt.
 set -euo pipefail
@@ -49,6 +49,14 @@ output() { # <profile> <name>
   terraform -chdir=env output -json "$2"
 }
 
+# The network one-off tasks run in, as `aws ecs run-task` takes it.
+task_network() { # <profile>
+  output "$1" task_network | python3 -c '
+import json, sys
+n = json.load(sys.stdin)
+print(json.dumps({"awsvpcConfiguration": {"subnets": n["subnets"], "securityGroups": n["security_groups"], "assignPublicIp": n["assign_public_ip"]}}))'
+}
+
 # Runs a one-off task with a service's task definition and another command; fails with the
 # task's last log lines if it doesn't exit 0.
 run_task() { # <profile> <service> <description> <command...>
@@ -57,10 +65,7 @@ run_task() { # <profile> <service> <description> <command...>
   local cluster network taskdef command arn code
   cluster="$(output "$profile" cluster | tr -d '"')"
   taskdef="$(output "$profile" task_definitions | python3 -c "import json,sys; print(json.load(sys.stdin)['$service'])")"
-  network="$(output "$profile" task_network | python3 -c '
-import json, sys
-n = json.load(sys.stdin)
-print(json.dumps({"awsvpcConfiguration": {"subnets": n["subnets"], "securityGroups": n["security_groups"], "assignPublicIp": n["assign_public_ip"]}}))')"
+  network="$(task_network "$profile")"
   command="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@")"
   echo "$description..."
   arn="$(aws ecs run-task --cluster "$cluster" --task-definition "$taskdef" --launch-type FARGATE \
@@ -75,6 +80,50 @@ print(json.dumps({"awsvpcConfiguration": {"subnets": n["subnets"], "securityGrou
     aws logs tail "/solvestar/$profile/$service" --since 15m --format short | tail -20
     exit 1
   fi
+}
+
+# Runs the site analytics' export or restore (env/analytics.tf); returns 1, with the task's
+# last log lines, unless each of its containers exited 0. Returns rather than exits, so
+# make aws-down can ask what to do.
+run_analytics_task() { # <profile> <export|restore> <description>
+  local profile=$1 name=$2 description=$3
+  local cluster network taskdef arn codes
+  echo "$description..."
+  cluster="$(output "$profile" cluster | tr -d '"')" || return 1
+  taskdef="$(output "$profile" analytics_tasks | python3 -c "import json,sys; print(json.load(sys.stdin)['$name'])")" || return 1
+  network="$(task_network "$profile")" || return 1
+  arn="$(aws ecs run-task --cluster "$cluster" --task-definition "$taskdef" --launch-type FARGATE \
+    --network-configuration "$network" --query 'tasks[0].taskArn' --output text)" || return 1
+  aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$arn" || return 1
+  codes="$(aws ecs describe-tasks --cluster "$cluster" --tasks "$arn" \
+    --query 'tasks[0].containers[].exitCode' --output text)" || return 1
+  if [[ -n "$(tr -s ' \t' '\n\n' <<<"$codes" | grep -vx 0)" ]]; then
+    echo "$description failed (exit codes: $codes). Last log lines:"
+    aws logs tail "/solvestar/$profile/analytics" --since 15m --format short | tail -20
+    return 1
+  fi
+  # What it did: exported, restored, or created the database empty.
+  aws logs tail "/solvestar/$profile/analytics" --since 5m --format short |
+    grep -E 'Exported|Restored|No export|Created|nothing to restore' | tail -2 || true
+}
+
+# Umami's admin password and SolveStar's website in it (infra/analytics_setup.py), through its
+# public address; the passwords come from the shared secret, never printed.
+analytics_setup() { # <profile>
+  local secret urls website_id
+  secret="$(aws secretsmanager get-secret-value --secret-id solvestar/shared/analytics --query SecretString --output text)"
+  # Terraform's outputs first: they're read from here (env/), not the repository's root.
+  urls="$(output "$1" urls)"
+  website_id="$(output "$1" analytics_website_id | tr -d '"')"
+  (
+    cd ../..
+    UMAMI_ADMIN_PASSWORD="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["admin_password"])' "$secret")" \
+      UMAMI_SHARE_ID="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["share_id"])' "$secret")" \
+      uv run python infra/analytics_setup.py \
+      "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["analytics"])' "$urls")" \
+      "$website_id" \
+      "$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["web"])' "$urls")"
+  )
 }
 
 wait_stable() { # <profile>
@@ -97,8 +146,8 @@ status() { # <profile>
   output "$1" urls | python3 -c '
 import json, sys
 for name, url in json.load(sys.stdin).items():
-    print(f"  {name:5} {url}")'
-  echo "  inbox $(output "$1" urls | python3 -c 'import json,sys; print(json.load(sys.stdin)["api"])')/mailpit"
+    print(f"  {name:9} {url}")'
+  echo "  inbox     $(output "$1" urls | python3 -c 'import json,sys; print(json.load(sys.stdin)["api"])')/mailpit"
   # shellcheck disable=SC2046
   aws ecs describe-services --cluster "$cluster" \
     --services $(output "$1" services | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)))') \
@@ -106,6 +155,7 @@ for name, url in json.load(sys.stdin).items():
     awk '{printf "  %-9s %s of %s running\n", $1, $2, $3}'
   echo "Demo users' password: aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/$1/demo-users --query SecretString --output text"
   echo "Mailpit's (user mailpit): aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/$1/mailpit --query SecretString --output text"
+  echo "Umami's (user admin; the share link is <analytics>/share/<share_id>): aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/shared/analytics --query SecretString --output text"
 }
 
 case "${1:-}" in
@@ -139,9 +189,11 @@ case "${1:-}" in
     run_task "$profile" api "Migrating the database" alembic -c apps/api/alembic.ini upgrade head
     run_task "$profile" api "Loading the tenants" python -m solvestar_api.tenants.sync
     run_task "$profile" eastwind "Seeding the simulated store" python -m eastwind_mock.seed
+    run_analytics_task "$profile" restore "Restoring the site analytics" || exit 1
     # shellcheck disable=SC2046
     terraform -chdir=env apply -input=false $(env_vars "$profile") -auto-approve >/dev/null
     wait_stable "$profile"
+    analytics_setup "$profile"
     run_task "$profile" api "Building the knowledge base" python -m solvestar_api.retrieval ingest --direct
     echo "Environment $profile is up:"
     status "$profile"
@@ -169,6 +221,19 @@ case "${1:-}" in
   down)
     profile="${2:?profile: demo, staging, or production}"
     init env "env/$profile.tfstate"
+    # The site analytics' counts are kept (env/analytics.tf); if they can't be, ask first.
+    if [[ "$(terraform -chdir=env output -json)" != "{}" ]] &&
+      ! run_analytics_task "$profile" export "Exporting the site analytics"; then
+      if [[ "${AUTO_APPROVE:-}" == 1 ]]; then
+        echo "Not destroying $profile: the site analytics' export failed (above)."
+        exit 1
+      fi
+      read -r -p "The site analytics' export failed. Destroy $profile anyway, losing its counts since the last export? Only 'yes' destroys: " answer
+      if [[ "$answer" != yes ]]; then
+        echo "Not destroyed."
+        exit 1
+      fi
+    fi
     # shellcheck disable=SC2046
     terraform -chdir=env destroy -input=false $(env_vars "$profile") ${approve[@]+"${approve[@]}"}
     # What costs money, checked directly (AWS's tag listing lags behind deletions, and deleted

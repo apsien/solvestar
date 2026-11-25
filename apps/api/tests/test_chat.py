@@ -8,6 +8,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -23,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from solvestar_api.agent.agent import Agent
 from solvestar_api.agent.store import AgentStore
+from solvestar_api.chat import guard as chat_guard
 from solvestar_api.chat.guard import ChatGuard
 from solvestar_api.chat.routes import (
     ERROR_MESSAGE,
@@ -51,6 +53,9 @@ TENANTS = {c.id: c for c in load_tenant_configs(REPO_ROOT / "config" / "tenants"
 OUTDOOR_KEY = TENANTS["eastwind-outdoor"].chat.widget_key  # type: ignore[union-attr]
 HOME_KEY = TENANTS["eastwind-home"].chat.widget_key  # type: ignore[union-attr]
 RETURN_POLICY = "https://help.eastwind-outdoor.example/articles/return-policy"
+# The rate limits count fixed windows of the clock; it's fixed at the start of an hour
+# here, so a test's messages fall in one window however long its turns take.
+WINDOW_START = 1_800_000_000 - 1_800_000_000 % 3600
 
 
 @pytest.fixture
@@ -91,7 +96,8 @@ async def engine(database_url: str) -> AsyncIterator[AsyncEngine]:
 
 
 @pytest.fixture
-async def guard() -> AsyncIterator[ChatGuard]:
+async def guard(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ChatGuard]:
+    monkeypatch.setattr(chat_guard, "time", SimpleNamespace(time=lambda: WINDOW_START))
     client = redis.Redis.from_url(REDIS_URL)
     try:
         await client.ping()

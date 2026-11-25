@@ -131,7 +131,7 @@ def test_every_tenant_owned_table_is_scoped() -> None:
         for mapper in Base.registry.mappers
         if "tenant_id" in mapper.columns and mapper.class_.__tablename__ != "tenants"
     }
-    assert owned == set(TENANT_OWNED) and len(owned) == 17
+    assert owned == set(TENANT_OWNED) and len(owned) == 20
 
 
 @pytest.mark.parametrize("model", TENANT_OWNED, ids=lambda model: model.__name__)

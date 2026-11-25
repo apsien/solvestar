@@ -245,12 +245,15 @@ ENDPOINT_ROLES = {
     ("put", "/console/stores/{tenant}/policy"): "admin",
     ("get", "/console/stores/{tenant}/theme"): "admin",
     ("put", "/console/stores/{tenant}/theme"): "admin",
+    ("get", "/console/stores/{tenant}/rollout"): "admin",
+    ("put", "/console/stores/{tenant}/rollout"): "admin",
 }
 BODIES = {
     f"{CONVERSATION}/messages": {"text": "Hello"},
     "/console/stores/{tenant}/approvals/{approval_id}/decision": {"approved": True},
     "/console/stores/{tenant}/policy": {"source": "rules: []", "based_on": 0},  # refused: 409
     "/console/stores/{tenant}/theme": {"color": None, "logo_url": None},
+    "/console/stores/{tenant}/rollout": {"intent": "*", "stage": "production"},
 }
 USERS = {  # token, role, stores
     "agent-outdoor": (AGENT_OUTDOOR, "agent", {OUTDOOR}),
@@ -704,6 +707,74 @@ async def test_an_admin_sets_the_widgets_theme(client: httpx2.AsyncClient) -> No
     assert bad.status_code == script.status_code == 422
     assert saved.json() == read.json() == theme
     assert home.json() == {"color": None, "logo_url": None}
+
+
+async def test_an_admin_sets_the_rollout_stages(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    path = f"/console/stores/{OUTDOOR}/rollout"
+    async with engine.begin() as conn:  # as no admin has set any yet
+        await conn.execute(text("DELETE FROM rollout_stages"))
+    try:
+        before = await client.get(path, headers=_as(ADMIN_BOTH))
+        unknown = await client.put(
+            path, json={"intent": "smalltalk", "stage": "shadow"}, headers=_as(ADMIN_BOTH)
+        )
+        canary = await client.put(
+            path, json={"intent": "*", "stage": "canary"}, headers=_as(ADMIN_BOTH)
+        )
+        await client.put(path, json={"intent": "*", "stage": "shadow"}, headers=_as(ADMIN_BOTH))
+        after = await client.put(
+            path,
+            json={"intent": "order_status", "stage": "production"},
+            headers=_as(ADMIN_BOTH),
+        )
+        home = await client.get(f"/console/stores/{HOME}/rollout", headers=_as(ADMIN_BOTH))
+    finally:
+        async with engine.begin() as conn:  # the other tests run in production
+            await conn.execute(text("DELETE FROM rollout_stages"))
+
+    assert before.json()["default"] == {"stage": "production", "updated_by": None, "at": None}
+    assert before.json()["stages"] == ["off", "shadow", "production"]
+    assert set(before.json()["intents"]) == {
+        "order_status",
+        "shipping_delivery",
+        "returns_refunds",
+        "damaged_defective",
+        "warranty",
+        "order_change_cancel",
+        "product_question",
+        "account",
+    }
+    assert unknown.status_code == canary.status_code == 422
+    body = after.json()
+    assert (body["default"]["stage"], body["default"]["updated_by"]) == ("shadow", "ada")
+    assert body["intents"]["order_status"]["stage"] == "production"
+    assert body["intents"]["returns_refunds"] is None  # takes the default
+    assert home.json()["default"]["stage"] == "production"  # each store its own
+
+
+async def test_shadow_modes_twins_are_never_listed(
+    client: httpx2.AsyncClient, engine: AsyncEngine
+) -> None:
+    store = AgentStore(sessions(engine))
+    real = await _conversation(store, OUTDOOR, "Where is my order?")
+    with tenant_scope(OUTDOOR):
+        await store.escalate(real, "system", "shadow", "summary")
+        twin = await store.twin(real)
+        await store.escalate(twin, "system", "the AI would hand over", "summary")
+
+    listed = await client.get(f"/console/stores/{OUTDOOR}/conversations", headers=_as(ADMIN_BOTH))
+    queue = await client.get(f"/console/stores/{OUTDOOR}/escalations", headers=_as(ADMIN_BOTH))
+    opened = await client.get(
+        f"/console/stores/{OUTDOOR}/conversations/{twin.id}", headers=_as(ADMIN_BOTH)
+    )
+
+    listed_ids = [row["id"] for row in listed.json()["conversations"]]
+    queued_ids = [row["id"] for row in queue.json()["escalations"]]
+    assert str(real.id) in listed_ids and str(real.id) in queued_ids
+    assert str(twin.id) not in listed_ids + queued_ids
+    assert opened.status_code == 404
 
 
 async def test_a_card_number_in_a_reply_is_removed(

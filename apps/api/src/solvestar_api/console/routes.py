@@ -22,6 +22,9 @@ GET  /console/stores/{tenant}/policy                     the policy in use, as w
 PUT  /console/stores/{tenant}/policy                     save a new version (admin)
 GET  /console/stores/{tenant}/theme                      the chat widget's look (admin)
 PUT  /console/stores/{tenant}/theme                      set it (admin)
+GET  /console/stores/{tenant}/rollout                    the rollout stages: the store's
+                                                         default and each intent's (admin)
+PUT  /console/stores/{tenant}/rollout                    set one (admin)
 
 Taking over (FLOWS.md F4): one person at a time has an escalated conversation's chat; the
 first to ask gets it, and others get 409. Their replies are stored with the role `agent`,
@@ -47,11 +50,11 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Protocol
+from typing import Annotated, Any, Literal, Protocol, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import String, cast, func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -59,11 +62,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from solvestar_api.agent.approvals import Decision, describe
 from solvestar_api.agent.store import AgentStore
 from solvestar_api.agent.support_hours import first_response_due
+from solvestar_api.agent.triage import Intent
 from solvestar_api.console.auth import ConsoleUser, InvalidToken, Role, TokenVerifier
 from solvestar_api.console.dashboard import dashboard
 from solvestar_api.email.replies import queue_reply
 from solvestar_api.email.routes import EmailWorkflows
 from solvestar_api.policies import InvalidPolicy, Policies, StalePolicy
+from solvestar_api.rollout import DEFAULT, STAGES, Stage, Stages
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_api.tenants.theme import Theme, get_theme, set_theme
 from solvestar_db.models import Action, Approval, AuditEvent, Conversation, Message
@@ -115,6 +120,22 @@ class PolicySave(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source: str = Field(min_length=1, max_length=100_000)
     based_on: int  # the version the admin opened
+
+
+# The intents a stage can be set for: "other" (greetings, thanks) has the store's default.
+ROLLOUT_INTENTS = [intent for intent in get_args(Intent) if intent != "other"]
+
+
+class StageUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    intent: str  # an intent, or "*" for the store's default
+    stage: Stage | None  # None: an intent takes the store's default again
+
+    @model_validator(mode="after")
+    def _known_intent(self) -> "StageUpdate":
+        if self.intent != DEFAULT and self.intent not in ROLLOUT_INTENTS:
+            raise ValueError(f"Unknown intent {self.intent!r}")
+        return self
 
 
 class ThemeUpdate(BaseModel):
@@ -203,6 +224,7 @@ async def conversations(
     query = (
         select(Conversation, activity)
         .outerjoin(last, last.c.conversation_id == Conversation.id)
+        .where(Conversation.shadow_of.is_(None))  # not shadow mode's hidden twins
         .order_by(activity.desc())
         .limit(limit)
     )
@@ -243,7 +265,7 @@ async def conversation(
     with tenant_scope(access.tenant.id):  # every query below is this store's
         async with _console(request).sessions() as session:
             found = await session.get(Conversation, conversation_id)
-            if found is None:
+            if found is None or found.shadow_of is not None:  # a twin isn't a conversation
                 raise HTTPException(404, "Unknown conversation")
             messages = await session.execute(
                 select(Message.role, Message.body, Message.pii_tokens, Message.created_at)
@@ -285,7 +307,7 @@ async def escalations(
     query = (
         select(Conversation, since, handoff.c.details)
         .outerjoin(handoff, handoff.c.subject == cast(Conversation.id, String))
-        .where(Conversation.status == "escalated")
+        .where(Conversation.status == "escalated", Conversation.shadow_of.is_(None))
         .order_by(since, Conversation.id)
     )
     support = access.tenant.support
@@ -508,6 +530,44 @@ async def save_theme(
     with tenant_scope(access.tenant.id):
         await set_theme(_console(request).sessions, access.tenant.id, new, access.user.username)
     return {"color": new.color, "logo_url": new.logo_url}
+
+
+@router.get("/stores/{tenant}/rollout")
+async def rollout(
+    request: Request, access: Annotated[StoreAccess, Depends(store_needs("admin"))]
+) -> Any:
+    with tenant_scope(access.tenant.id):
+        return await _rollout(Stages(_console(request).sessions), access.tenant.id)
+
+
+@router.put("/stores/{tenant}/rollout")
+async def set_rollout(
+    request: Request,
+    body: StageUpdate,
+    access: Annotated[StoreAccess, Depends(store_needs("admin"))],
+) -> Any:
+    stages = Stages(_console(request).sessions)
+    with tenant_scope(access.tenant.id):
+        await stages.set(access.tenant.id, body.intent, body.stage, access.user.username)
+        return await _rollout(stages, access.tenant.id)
+
+
+async def _rollout(stages: Stages, tenant_id: str) -> dict[str, Any]:
+    """The store's stages as set, each with who set it and when; the default is
+    production until set."""
+    settings = {s.intent: s for s in await stages.settings(tenant_id)}
+
+    def setting(intent: str) -> dict[str, Any] | None:
+        found = settings.get(intent)
+        if found is None:
+            return None
+        return {"stage": found.stage, "updated_by": found.updated_by, "at": found.updated_at}
+
+    return {
+        "stages": list(STAGES),
+        "default": setting(DEFAULT) or {"stage": "production", "updated_by": None, "at": None},
+        "intents": {intent: setting(intent) for intent in ROLLOUT_INTENTS},
+    }
 
 
 async def _conversation(store: AgentStore, conversation_id: uuid.UUID) -> Conversation:

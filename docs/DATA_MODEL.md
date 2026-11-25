@@ -44,7 +44,7 @@ Locally, both databases live in the same Postgres container for convenience. At 
 
 ## 2. `solvestar` database: built tables
 
-Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1), `0013_email_replies` and `0014_email_authentication` (item 3.2), `0015_email_trace_context` (item 4.1). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
+Created by migrations `0001_initial_schema` (item 1.2), `0002_metering` (item 1.3), `0003_knowledge_base` (item 1.4), `0004_agent_messages` and `0005_order_verifications` (item 1.5), `0006_verifications` (item 2.1), `0007_actions` (item 2.3), `0008_approvals` and `0009_conversation_lifecycle` (item 2.4), `0010_console_settings` (item 2.6), `0011_encrypted_personal_data` (item 2.7), `0012_email_messages` (item 3.1), `0013_email_replies` and `0014_email_authentication` (item 3.2), `0015_email_trace_context` (item 4.1), `0016_shadow_mode` (item 5.1). The models live in `libs/db`, shared by the `api` and `gateway` services; migrations live in `apps/api`.
 
 ### 2.1 Entity relationship diagram
 
@@ -68,6 +68,11 @@ erDiagram
     actions ||--o| approvals : "may need"
     ai_decisions |o--o| metering : "call_id"
     tenants ||--o{ policies : "versions saved in the console"
+    tenants ||--o{ rollout_stages : "stages set in the console"
+    conversations |o--o| conversations : "shadow twin (shadow_of)"
+    conversations ||--o{ shadow_messages : "AI's would-be replies"
+    messages ||--o| shadow_messages : "answered in shadow"
+    shadow_messages ||--o{ shadow_actions : "would-be actions"
 
     tenants {
         string id PK "eastwind-outdoor"
@@ -297,7 +302,8 @@ One row per support conversation on any channel. SolveStar's working record; the
 | `customer_ref_id` | uuid, FK → `customers_ref.id`, nullable, indexed | Set once the customer is identified |
 | `status` | text | Lifecycle state ([FLOWS.md §2](FLOWS.md#2-conversation-lifecycle)): `active` and `escalated` from item 1.5; `pending_approval`, `resolved`, `closed` from item 2.4 |
 | `intent` | text, nullable | Latest specific triage intent, e.g. `order_status`; `other` (greetings, thanks) does not replace an earlier one |
-| `stage` | text | Rollout stage applied to this conversation (`shadow`, `assist`, `canary`, `production`), fixed at start so behaviour is consistent within a conversation |
+| `stage` | text | Rollout stage applied to this conversation (item 5.1): `production` until its intent's stage sends it to the team, then `off` or `shadow`, which it keeps (a conversation with the team stays with it); `shadow` on a twin |
+| `shadow_of` | uuid, FK → `conversations.id`, nullable, indexed | Set on a shadowed conversation's hidden **twin** (item 5.1), to the real conversation: the conversation in which the AI works it, holding the AI's own state (its verifications, codes, transcript, decisions, and costs) apart from the real one. Twins are never listed in the console or counted on the dashboard, and their verification attempts and codes don't count across conversations |
 | `assigned_to` | text, nullable | The user name of the person who took over the escalated conversation's chat in the console; empty while it waits in the team's queue (2.6) |
 | `helpdesk_ticket_id` | text, nullable | The conversation's ticket in the tenant's helpdesk: created at escalation (item 1.5), or when the AI resolved it (item 2.4); one per conversation |
 | `started_at` | timestamptz | |
@@ -425,6 +431,49 @@ A person's decision on an action the policy sends for approval, one per action (
 | `created_at` | timestamptz | |
 
 Audit events: `approval.requested`, `approval.approved`, `approval.rejected`, `approval.expired`, and `approval.email_failed`.
+
+#### `rollout_stages`
+A store's rollout stages (item 5.1, DESIGN.md §10), set by its admins in the console. The stage for a conversation is its intent's, else the store's default (`*`), else `production`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `tenant_id` | text, FK, PK | |
+| `intent` | text, PK | A triage intent, or `*` for the store's default |
+| `stage` | text | `off` (the team answers), `shadow` (the team answers; the AI's replies and actions are recorded), `production` (the AI answers) |
+| `updated_by`, `updated_at` | text, timestamptz | Who set it, when |
+
+Audit events: `rollout.stage_changed` (subject `rollout`, with the intent and the stage from and to), and `rollout.stage_applied` on a conversation sent to the team by its stage (with the stage, and the customer message shadow mode answers from).
+
+#### `shadow_messages`
+What the AI would have replied to each customer message in a shadowed conversation (item 5.1), never delivered.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `tenant_id` | text, FK, indexed | |
+| `conversation_id` | uuid, FK, indexed | The real conversation |
+| `message_id` | uuid, FK → `messages.id`, unique | The customer's message it answers (once per message) |
+| `body` | text | The reply, with emails and phone numbers as placeholders, as in `messages` |
+| `pii_tokens` | bytea, nullable | Their values, encrypted |
+| `handed_over` | boolean | It would have handed the conversation to a person |
+| `handover_reason` | text, nullable | Why; or that its turn failed |
+| `created_at` | timestamptz | |
+| `trace_id` | text, nullable | The shadow turn's trace |
+
+#### `shadow_actions`
+Actions the AI would have taken in a shadowed conversation (item 5.1): validated and checked against verification and the policy as live, then not carried out.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid, PK | |
+| `tenant_id` | text, FK, indexed | |
+| `conversation_id` | uuid, FK, indexed | The real conversation |
+| `shadow_message_id` | uuid, FK, nullable, indexed | The reply it was part of; null until the turn's reply is recorded (a retried turn's unlinked actions are dropped) |
+| `tool`, `order_id` | text | |
+| `args` | bytea | Encrypted, as in `actions` |
+| `policy_outcome` | text | `allow`, `require_approval`, `deny` |
+| `rule_ids`, `policy_version` | jsonb, integer | The rules that decided it, and the policy's version |
+| `created_at` | timestamptz | |
 
 #### `policies`
 Versions of a tenant's policy saved by its admins in the console (item 2.6, DESIGN.md §8). The policy in use is the higher version of the latest row here and the tenant's `config/tenants/<id>/policy.yaml`.

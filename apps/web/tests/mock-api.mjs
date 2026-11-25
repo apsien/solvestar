@@ -164,13 +164,20 @@ const newChat = () => ({
 });
 let CHAT = newChat();
 
-// Home's settings, which the settings test changes, and the decisions sent on Outdoor's
-// pending approval (the approval test); POST /test/reset?what=settings or ?what=decisions.
+// Home's settings, which the settings tests change, and the decisions sent on Outdoor's
+// pending approval (the approval test); POST /test/reset?what=settings (the theme and
+// policy), ?what=rollout, or ?what=decisions.
 // Each test resets only its own, since tests run at the same time.
 const POLICY_SOURCE = "version: 2\nrules: []\ndefaults:\n  issue_refund: allow\n";
+const INTENTS = ["order_status", "returns_refunds", "order_change_cancel"];
 const newSettings = () => ({
   theme: { color: null, logo_url: null },
   policy: { version: 2, source: POLICY_SOURCE, saved_by: null, saved_at: null, history: [] },
+  rollout: {
+    stages: ["off", "shadow", "production"],
+    default: { stage: "production", updated_by: null, at: null },
+    intents: Object.fromEntries(INTENTS.map((intent) => [intent, null])),
+  },
 });
 let SETTINGS = newSettings();
 let DECISIONS = [];
@@ -192,7 +199,7 @@ async function console_(request, response, url) {
   if (!user.stores.some((s) => s.id === store)) return json(response, 403, { detail: "Not your store" });
   const outdoor = store === OUTDOOR.id;
   const rank = { agent: 0, supervisor: 1, admin: 2 }[user.role];
-  if (view === "approvals" || view === "dashboard" || view === "policy" || view === "theme") {
+  if (["approvals", "dashboard", "policy", "theme", "rollout"].includes(view)) {
     if (rank < (view === "approvals" || view === "dashboard" ? 1 : 2)) {
       return json(response, 403, { detail: "Not allowed" });
     }
@@ -215,6 +222,15 @@ async function console_(request, response, url) {
       SETTINGS.theme = theme;
     }
     return json(response, 200, SETTINGS.theme);
+  }
+  if (view === "rollout") {
+    if (request.method === "PUT") {
+      const { intent, stage } = JSON.parse(await read(request));
+      const setting = stage ? { stage, updated_by: user.username, at: new Date().toISOString() } : null;
+      if (intent === "*") SETTINGS.rollout.default = setting ?? { stage: "production", updated_by: null, at: null };
+      else SETTINGS.rollout.intents[intent] = setting;
+    }
+    return json(response, 200, SETTINGS.rollout);
   }
   if (view === "policy") {
     if (request.method === "PUT") {
@@ -304,7 +320,8 @@ createServer((request, response) => {
   } else if (url.pathname === "/test/reset") {
     const what = url.searchParams.get("what");
     if (what === "chat") CHAT = newChat();
-    if (what === "settings") SETTINGS = newSettings();
+    if (what === "settings") SETTINGS = { ...newSettings(), rollout: SETTINGS.rollout };
+    if (what === "rollout") SETTINGS.rollout = newSettings().rollout;
     if (what === "decisions") DECISIONS = [];
     response.writeHead(204).end();
   } else if (url.pathname.startsWith("/oidc/")) {

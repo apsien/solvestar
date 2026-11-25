@@ -348,7 +348,15 @@ async def test_policy_denials_explain_and_change_nothing(
     (action,) = await _actions(engine, done.conversation_id)
     assert action.rule_ids == ["return-window"]
     assert metrics("policy.decisions") == [
-        ({"tenant": "eastwind-outdoor", "tool": "create_return", "outcome": "deny"}, 1)
+        (
+            {
+                "tenant": "eastwind-outdoor",
+                "tool": "create_return",
+                "outcome": "deny",
+                "mode": "live",
+            },
+            1,
+        )
     ]
 
 

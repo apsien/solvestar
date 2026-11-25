@@ -18,7 +18,7 @@ from decimal import Decimal
 from email.utils import make_msgid
 from typing import Any
 
-from sqlalchemy import func, select, update
+from sqlalchemy import String, cast, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -36,13 +36,20 @@ from solvestar_db.models import (
     KBVersion,
     Message,
     OrderVerification,
+    ShadowAction,
+    ShadowMessage,
     Verification,
 )
 from solvestar_db.scope import system_scope
 from solvestar_pii.personal import mask, restore, tokenize
 
-# Phase 1 runs every conversation in production mode; rollout stages arrive in item 5.1.
+# A conversation starts in production; its stage changes when its intent's rollout stage
+# sends it to the team (item 5.1).
 STAGE = "production"
+# The ids of shadow mode's twins (Conversation.shadow_of), as audit subjects: counts across
+# conversations leave the AI's shadow attempts out, so they never lock a real customer out.
+_TWIN_SUBJECTS = select(cast(Conversation.id, String)).where(Conversation.shadow_of.is_not(None))
+_TWINS = select(Conversation.id).where(Conversation.shadow_of.is_not(None))
 
 
 class AlreadyAnswered(Exception):
@@ -642,6 +649,7 @@ class AgentStore:
             AuditEvent.event == "verification.failed",
             AuditEvent.details["order_id"].astext == order_id,
             AuditEvent.created_at >= datetime.now(UTC) - window,
+            AuditEvent.subject.not_in(_TWIN_SUBJECTS),
         )
         async with self._sessions() as session:
             return await session.scalar(query) or 0
@@ -708,6 +716,7 @@ class AgentStore:
             Verification.tenant_id == tenant_id,
             Verification.target_hash == _hash(email),
             Verification.created_at >= datetime.now(UTC) - window,
+            Verification.conversation_id.not_in(_TWINS),
         )
         async with self._sessions() as session:
             return await session.scalar(query) or 0
@@ -899,6 +908,212 @@ class AgentStore:
             )
             session.add(_audit(conversation, "system", "ticket.created", {"ticket_id": ticket_id}))
 
+    # --- Shadow mode (item 5.1) ---------------------------------------------------------
+
+    async def to_shadow(self, conversation: Conversation, stage: str) -> None:
+        """The conversation goes to the team for its rollout stage (off or shadow), from its
+        latest customer message, which shadow mode answers first."""
+        async with self._sessions.begin() as session:
+            await session.execute(
+                update(Conversation).where(Conversation.id == conversation.id).values(stage=stage)
+            )
+            first = await session.scalar(_latest_customer_message(conversation.id))
+            session.add(
+                _audit(
+                    conversation,
+                    "system",
+                    "rollout.stage_applied",
+                    {"stage": stage, "from_message": str(first) if first else None},
+                )
+            )
+
+    async def twin(self, conversation: Conversation) -> Conversation:
+        """The hidden conversation in which the AI works this shadowed one, created on first
+        use. Its own state (verifications, codes, transcript, costs) stays apart."""
+        query = select(Conversation).where(Conversation.shadow_of == conversation.id)
+        async with self._sessions.begin() as session:
+            twin = await session.scalar(query)
+            if twin is None:
+                twin = Conversation(
+                    id=uuid.uuid4(),
+                    tenant_id=conversation.tenant_id,
+                    channel=conversation.channel,
+                    external_ref=f"shadow:{conversation.id}",
+                    status="active",
+                    stage="shadow",
+                    intent=conversation.intent,
+                    shadow_of=conversation.id,
+                )
+                session.add(twin)
+        return twin
+
+    async def next_shadowed(self, conversation_id: uuid.UUID) -> uuid.UUID | None:
+        """The conversation's oldest customer message, since it went to shadow mode, that
+        has no shadow reply yet."""
+        async with self._sessions() as session:
+            applied = await session.scalar(
+                select(AuditEvent.details["from_message"].astext)
+                .where(
+                    AuditEvent.subject == str(conversation_id),
+                    AuditEvent.event == "rollout.stage_applied",
+                    AuditEvent.details["stage"].astext == "shadow",
+                )
+                .order_by(AuditEvent.created_at)
+                .limit(1)
+            )
+            if applied is None:
+                return None
+            since = await session.scalar(
+                select(Message.created_at).where(Message.id == uuid.UUID(applied))
+            )
+            return await session.scalar(
+                select(Message.id)
+                .where(
+                    Message.conversation_id == conversation_id,
+                    Message.role == "customer",
+                    Message.created_at >= since,
+                    Message.id.not_in(select(ShadowMessage.message_id)),
+                )
+                .order_by(Message.created_at, Message.id)
+                .limit(1)
+            )
+
+    async def history_until(
+        self, conversation_id: uuid.UUID, message_id: uuid.UUID
+    ) -> list[tuple[str, str]]:
+        """(role, body) of the messages up to and including this one, as written."""
+        async with self._sessions() as session:
+            until = await session.scalar(select(Message.created_at).where(Message.id == message_id))
+            query = (
+                select(Message.role, Message.body, Message.pii_tokens)
+                .where(Message.conversation_id == conversation_id, Message.created_at <= until)
+                .order_by(Message.created_at, Message.id)
+            )
+            return [
+                (role, restore(body, values)) for role, body, values in await session.execute(query)
+            ]
+
+    async def reset_transcript(
+        self, conversation: Conversation, messages: list[dict[str, Any]]
+    ) -> None:
+        """Replaces a twin's model transcript: each shadow turn starts from the real
+        conversation as it is."""
+        assert conversation.shadow_of is not None, "only a twin's transcript is replaced"
+        async with self._sessions.begin() as session:
+            await session.execute(
+                delete(AgentMessage).where(AgentMessage.conversation_id == conversation.id)
+            )
+            for seq, message in enumerate(messages, start=1):
+                session.add(
+                    AgentMessage(
+                        conversation_id=conversation.id,
+                        tenant_id=conversation.tenant_id,
+                        seq=seq,
+                        role=message["role"],
+                        content=message["content"],
+                    )
+                )
+
+    async def record_shadow_action(
+        self,
+        twin: Conversation,
+        tool: str,
+        order_id: str,
+        args: dict[str, Any],
+        policy_outcome: str,
+        rule_ids: list[str],
+        policy_version: int,
+    ) -> None:
+        assert twin.shadow_of is not None
+        async with self._sessions.begin() as session:
+            session.add(
+                ShadowAction(
+                    tenant_id=twin.tenant_id,
+                    conversation_id=twin.shadow_of,
+                    tool=tool,
+                    order_id=order_id,
+                    args=args,
+                    policy_outcome=policy_outcome,
+                    rule_ids=rule_ids,
+                    policy_version=policy_version,
+                )
+            )
+
+    async def forget_unfinished_shadow_turn(self, conversation_id: uuid.UUID) -> None:
+        """Actions of a shadow turn that didn't finish (a retried step) are dropped."""
+        async with self._sessions.begin() as session:
+            await session.execute(
+                delete(ShadowAction).where(
+                    ShadowAction.conversation_id == conversation_id,
+                    ShadowAction.shadow_message_id.is_(None),
+                )
+            )
+
+    async def record_shadow_reply(
+        self,
+        conversation: Conversation,
+        message_id: uuid.UUID,
+        body: str,
+        handed_over: bool,
+        handover_reason: str | None,
+        trace_id: str | None = None,
+    ) -> None:
+        """What the AI would have replied to this customer message, with the turn's actions.
+        Once per message: a repeat (a retried step) is ignored."""
+        masked, values = tokenize(body)
+        reply_id = uuid.uuid4()
+        statement = (
+            insert(ShadowMessage)
+            .values(
+                id=reply_id,
+                tenant_id=conversation.tenant_id,
+                conversation_id=conversation.id,
+                message_id=message_id,
+                body=masked,
+                pii_tokens=values or None,
+                handed_over=handed_over,
+                handover_reason=handover_reason,
+                trace_id=trace_id,
+            )
+            .on_conflict_do_nothing(index_elements=[ShadowMessage.message_id])
+            .returning(ShadowMessage.id)
+        )
+        async with self._sessions.begin() as session:
+            if await session.scalar(statement) is None:
+                return
+            await session.execute(
+                update(ShadowAction)
+                .where(
+                    ShadowAction.conversation_id == conversation.id,
+                    ShadowAction.shadow_message_id.is_(None),
+                )
+                .values(shadow_message_id=reply_id)
+            )
+
+    async def shadow_replies(
+        self, conversation_id: uuid.UUID
+    ) -> list[tuple[ShadowMessage, list[ShadowAction]]]:
+        """The AI's would-be replies in a shadowed conversation, oldest first, each with its
+        would-be actions; bodies with their values restored."""
+        async with self._sessions() as session:
+            replies = list(
+                await session.scalars(
+                    select(ShadowMessage)
+                    .where(ShadowMessage.conversation_id == conversation_id)
+                    .order_by(ShadowMessage.created_at)
+                )
+            )
+            actions = list(
+                await session.scalars(
+                    select(ShadowAction)
+                    .where(ShadowAction.conversation_id == conversation_id)
+                    .order_by(ShadowAction.created_at)
+                )
+            )
+        for reply in replies:
+            reply.body = restore(reply.body, reply.pii_tokens)
+        return [(r, [a for a in actions if a.shadow_message_id == r.id]) for r in replies]
+
     async def help_center_urls(self, tenant_id: str) -> set[str]:
         """URLs of the articles in the tenant's active knowledge base."""
         query = (
@@ -965,6 +1180,15 @@ async def _stop_waiting(session: AsyncSession, conversation_id: uuid.UUID) -> No
         update(Conversation)
         .where(Conversation.id == conversation_id, Conversation.status == "pending_approval")
         .values(status="active")
+    )
+
+
+def _latest_customer_message(conversation_id: uuid.UUID) -> Any:
+    return (
+        select(Message.id)
+        .where(Message.conversation_id == conversation_id, Message.role == "customer")
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(1)
     )
 
 

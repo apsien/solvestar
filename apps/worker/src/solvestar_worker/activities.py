@@ -6,7 +6,7 @@ solvestar_api.email (replies.py), and solvestar_api.retrieval (ingest.py)."""
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager
-from typing import Any
+from typing import Any, Protocol
 
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -26,6 +26,12 @@ from solvestar_db.models import Approval, Conversation, Email
 from solvestar_db.scope import tenant_scope
 from solvestar_domain.errors import ActionRejected
 from solvestar_worker.workflows import REFUSED
+
+
+class ShadowAgent(Protocol):
+    async def next_shadowed(self, conversation_id: uuid.UUID) -> uuid.UUID | None: ...
+
+    async def shadow_turn(self, conversation_id: uuid.UUID, message_id: uuid.UUID) -> None: ...
 
 
 class ApprovalActivities:
@@ -167,6 +173,39 @@ class EmailActivities:
             self.answer_failed,
             self.send_failed,
         ]
+
+
+class ShadowActivities:
+    """Shadow mode's steps (item 5.1), each in its conversation's tenant scope."""
+
+    def __init__(self, agent: ShadowAgent, store: AgentStore):
+        self._agent = agent
+        self._store = store
+
+    async def _scope(self, conversation_id: str) -> AbstractContextManager[None]:
+        return tenant_scope(await self._store.tenant_of(Conversation, uuid.UUID(conversation_id)))
+
+    @activity.defn(name="next_shadowed")
+    async def next_shadowed(self, conversation_id: str) -> str | None:
+        with await self._scope(conversation_id):
+            message_id = await self._agent.next_shadowed(uuid.UUID(conversation_id))
+        return str(message_id) if message_id else None
+
+    @activity.defn(name="shadow_turn")
+    async def shadow_turn(self, conversation_id: str, message_id: str) -> None:
+        with await self._scope(conversation_id):
+            await self._agent.shadow_turn(uuid.UUID(conversation_id), uuid.UUID(message_id))
+
+    @activity.defn(name="shadow_failed")
+    async def shadow_failed(self, conversation_id: str, message_id: str, reason: str) -> None:
+        with await self._scope(conversation_id):
+            conversation = await self._store.get(uuid.UUID(conversation_id))
+            await self._store.record_shadow_reply(
+                conversation, uuid.UUID(message_id), "", False, f"The AI's turn failed: {reason}"
+            )
+
+    def all(self) -> list[Callable[..., Any]]:
+        return [self.next_shadowed, self.shadow_turn, self.shadow_failed]
 
 
 class IngestionActivities:

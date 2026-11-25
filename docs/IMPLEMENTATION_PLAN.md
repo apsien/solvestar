@@ -52,10 +52,11 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 | 4 | 4. AWS deployment | Done |
 | 4 | 5. Domain and email | Part A done; part B (SES email) last, after Phase 5 |
 | 4 | 6. Observability on AWS | Done |
-| 4 | 7. Load and failure testing | Parts A and B done; parts C to E after 4.9 |
+| 4 | 7. Load and failure testing | Parts A and B done; parts C to E after 5.1 |
 | 4 | 8. MCP for the store's systems | Done |
-| 4 | 9. Site analytics | Next |
-| 5 | Rollout controls, shadow mode, simulator, release safety, demo | Planned |
+| 4 | 9. Site analytics | Done |
+| 5 | 1. Shadow mode and rollout stages | Next |
+| 5 | Assist and canary, traffic simulator, release safety, demo | Planned |
 
 ---
 
@@ -2110,7 +2111,7 @@ Built in two parts, each on its own branch and merged separately:
 | 4.6 Observability on AWS | The local observability stack (collector, Prometheus and alerts, Loki, Tempo, Grafana) in each AWS environment, Grafana signed in through Keycloak | A supervisor sees the dashboards, traces, logs, and alerts of their own chats on the demo; an alert is emailed to the demo's inbox |
 | 4.7 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
 | 4.8 MCP for the store's systems | The store's orders, email, and helpdesk reached through MCP: the simulated store as an MCP server, an MCP adapter in the api beside the REST one; the model's tools and SolveStar's checks unchanged | The tests and evals pass with either adapter |
-| 4.9 Site analytics | Visitor counts for the shared sites, without cookies or names: visitors, countries, pages, referrers, per-person `?ref=` links (Umami in the observability task); CloudFront's reports; GitHub's traffic counts kept past their 14 days | Visitors by country and page for the demo; GitHub traffic history kept |
+| 4.9 Site analytics | Visitor counts for the shared sites, without cookies or names: visitors, countries, pages, referrers, labelled `?utm_source=` links (Umami in the observability task), kept across `aws-down` and `aws-up`; CloudFront's reports | The demo's public pages counted, the console not; the counts survive taking the demo down |
 
 ### 4.1 Instrumentation: Done
 
@@ -2808,6 +2809,57 @@ Built in two parts, each on its own branch and merged separately:
 - **On AWS (demo, about $0.50):** Umami on RDS over TLS; the restore creating an empty database the first time; visits, the country, a `?utm_source=` label, and the widget's events counted; the share link; `make aws-down` exporting to `umami/demo.dump`, and the next `make aws-up` restoring it with the earlier visits. An environment with its domain is now 169 resources (production 173).
 - **Fixed while testing on AWS:** `make aws-up` read the website id from Terraform after changing to the repository's root, so it came back empty and Umami refused the website (400).
 - **Not tested:** `make aws-down`'s question when the export fails (hard to make it fail on purpose).
+
+## Phase 5: Rollout and release safety
+
+| Item | Scope | Acceptance criteria |
+|---|---|---|
+| 5.1 Shadow mode and rollout stages | A rollout stage per store and intent (`off`, `shadow`, `production`); in shadow, the AI works each conversation without delivering anything, a person answers, and the two are compared (DESIGN.md §4.4, §10; FLOWS.md F8) | A shadowed conversation reaches the customer only through a person; the shadow report shows the agreement rate per intent against the 90% target (Project Plan §3) |
+
+The other items (assist and canary, the traffic simulator, release safety, the demo) are planned when they're next.
+
+### 5.1 Shadow mode and rollout stages
+
+**Scope:** the first stage of the rollout the Project Plan describes (its shadow pilot): before the AI talks to a store's customers about something, it handles those conversations in the background while a person answers them, and SolveStar measures how often it would have done what the person did. A stage per store and intent, set by the store's admins in the console. `assist` (the AI drafts, a person approves before it's sent) and `canary` (a share of conversations autonomous) are the next item, 5.2. Previous item merged: 4.9 (`ee33de0`).
+
+**Acceptance criteria:**
+- An admin sets a store's stage, and per intent if they want (for example refunds in `shadow`, everything else in `production`), in the console; it takes effect within seconds, is audited, and goes back as quickly.
+- In a shadowed conversation nothing from the AI reaches the customer or the store: no reply, no change to an order, no verification code sent. The customer is told the team will answer, and a person does, from the console.
+- The AI's would-be reply and actions for each customer message are recorded, with the policy's decision on each action, and shown to the person beside the conversation.
+- The person records what they did when they finish (the intent, and the action on which order, or none); the shadow report shows, per intent, how often the AI agreed (intent, action, escalation), its would-be actions the policy would have denied, and links to each disagreement.
+- `production` (the default) behaves exactly as today; the tests and evals pass unchanged.
+
+**Design:**
+- **Stages** (DESIGN.md §10): `off` (the AI doesn't run; everything goes to the team), `shadow`, `production`. Stored in Postgres, a new table `rollout_stages` (store, intent or `*` for the store's default, stage, who set it, when), read for each message as the policy is (so a change applies to the next message); each change an audit event. The stage that applies is the intent's, else the store's default. The stage is decided after triage on each message (triage runs first, as today): the intent's, else the store's default when triage fails or finds only a greeting; a conversation that has gone to a person (shadow, or escalated) stays with a person.
+- **Shadow, for a customer's message:**
+  - The api records the message and answers the customer at once as an escalation does today ("Thanks, I've added your message for our support team."); the conversation is in the team's queue (escalated, reason `shadow`), where a person takes it over as today.
+  - The AI's turn runs in the background, on the worker (a Temporal workflow per message, so it's retried and never delays the customer): triage, retrieval, the order tools (reads), and the resolution model, exactly as live, with the conversation's actual history as its context: the customer's messages and the person's replies, not its own earlier drafts.
+  - Every write goes to the action executor, whose mode is now per call (`live`, `dry_run`, `shadow`): in `shadow` it validates, checks verification and the policy as live, then records the intended action (`would refund $42 on EO-1043`) and returns a simulated success, without calling the store. Sending a verification code is recorded the same way, not sent.
+  - The reply it would have sent, and its actions, go to two new tables, `shadow_messages` and `shadow_actions` (the mirrors in DESIGN.md §12), never to `messages`, `actions`, or the helpdesk ticket.
+  - Email: the same: the AI's draft is recorded, not sent, and the email goes to the team as an escalated email does today.
+  - **The twin (found while building):** the AI's turn runs in a hidden twin of the conversation (`conversations.shadow_of`), which holds its own verifications, codes, model transcript, and costs, so none of it touches the real conversation; its transcript is rebuilt from the real conversation at each turn. Twins are never listed or counted, and their failed verifications and codes don't count toward the limits across conversations, so the AI's attempts never lock a real customer out.
+  - **Verification by code in shadow (found while building):** this store's policy needs a verified account for every action, and in shadow the customer never gets the AI's code to enter; so an address on an account counts as verified once the AI sends it a code, as if the customer had entered it. Without this every would-be action would be refused for want of a code, and the comparison would measure nothing. The cost: a would-be reply may say it's sending a code, then go on in the same reply as if the customer had entered it (seen in testing).
+- **The customer's side:** for a store whose default stage is `shadow` or `off`, the widget's AI disclosure is replaced by "You're chatting with <store>'s support team." Where only some intents are shadowed, the disclosure stays (the AI answers the rest).
+- **The console:**
+  - Settings (admins): the store's default stage and a stage per intent, with who changed each and when.
+  - A shadowed conversation (agents): the AI's would-be reply under each customer message, and its would-be actions with the policy's decision, marked as not sent; the person replies as today.
+  - Finishing it: a short form, required for shadowed conversations, records what the person did: the intent, and the action (none, refund with its amount, cancel, address change, or handed on) and order. That's the human baseline the design calls for (from the helpdesk, or simulator labels in the demo); here the person states it, since the demo's people act in SolveStar's console.
+  - A shadow report (supervisors): per intent, over the last 7 or 30 days: conversations, agreement on intent, on the action (same action on the same order, an amount within 5%), and on whether to hand over, against the 90% target; would-be actions the policy would have denied (the target is none); each disagreement linking to its conversation.
+- **Metrics:** `shadow.turns` and `shadow.agreements` (by store, intent, and what was compared), on the business dashboard in Grafana.
+- **Not changed:** `production` paths; `actions.mode: dry_run` in `tenant.yaml` keeps its meaning (allowed actions handed to the team); the evals run in `production`.
+- **Tests:** the stage resolution (default, per intent, a conversation that moved to a person stays there); the executor in `shadow` never calling the store and recording the policy's decision; a shadowed chat turn delivering only the hand-over message; the worker's shadow turn recording the reply and actions; the agreement computation; the console's pages (mocked Playwright).
+- **Docs:** DESIGN.md §4.4 and §10 (as built), FLOWS.md F8 (the demo's version: the person in SolveStar's console), DATA_MODEL.md (the three tables), TRY_SOLVESTAR.md (a section showing shadow mode), the README.
+
+**Decisions for approval:**
+1. **Stages in Postgres, set in the console,** rather than in `tenant.yaml`: a stage change, and going back, takes effect in seconds without a deploy, and is audited, as the design asks.
+2. **Three stages now** (`off`, `shadow`, `production`); `assist` and `canary` in 5.2.
+3. **The AI's context in shadow is the actual conversation** (the customer's messages and the person's replies), so each draft is what it would say at that point; its own earlier drafts aren't fed back.
+4. **The human baseline is a short form the person fills in** when finishing a shadowed conversation, rather than inferring what they did from their replies (unreliable) or adding a separate helpdesk.
+5. **The shadow turn runs on the worker** (Temporal), not in the api's request, so the customer never waits for it and a failed turn is retried.
+
+**Not included:** comparing the wording of the AI's reply with the person's (an LLM judge over pairs: a later item, with the judge's calibration); simulated traffic (the simulator item); shadow for whole stores' existing helpdesks through a webhook copy (FLOWS.md F8's customer deployment, needs a real helpdesk).
+
+**Cost:** model calls as a live conversation for each shadowed message (about 1 cent each); testing about $0.20 locally. No new dependencies or containers. About 3–4 days, in two parts: A, stages and shadow execution (the table, the executor's mode, the worker's shadow turn, the hand-over, the settings page); B, the console's shadow view, the finishing form, the report, and the metrics.
 
 ## Candidates for later
 

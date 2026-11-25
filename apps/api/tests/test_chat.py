@@ -35,6 +35,7 @@ from solvestar_api.chat.routes import (
 from solvestar_api.main import create_app
 from solvestar_api.retrieval.ingest import ingest
 from solvestar_api.retrieval.search import Retriever
+from solvestar_api.rollout import Stages
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig, load_tenant_configs
 from solvestar_api.tenants.theme import Theme, set_theme
@@ -290,6 +291,27 @@ async def test_the_widget_gets_its_stores_theme(engine: AsyncEngine, guard: Chat
 
     assert home.json()["theme"] == {"color": "#9a4a2f", "logo_url": "https://cdn.example/h.png"}
     assert outdoor.json()["theme"] == {"color": None, "logo_url": None}
+
+
+async def test_a_store_the_ai_doesnt_answer_says_its_team_is_chatting(
+    engine: AsyncEngine, guard: ChatGuard
+) -> None:
+    service = _service(engine, ScriptedGateway(), guard)
+    stages = Stages(service.store.sessions)
+    try:
+        with tenant_scope("eastwind-home"):
+            await stages.set("eastwind-home", "*", "shadow", "ada")
+        async with _client(service) as client:
+            shadowed = await client.get("/chat/widget", headers={WIDGET_KEY_HEADER: HOME_KEY})
+            with tenant_scope("eastwind-home"):  # the AI answers order status questions
+                await stages.set("eastwind-home", "order_status", "production", "ada")
+            partly = await client.get("/chat/widget", headers={WIDGET_KEY_HEADER: HOME_KEY})
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(sql("DELETE FROM rollout_stages"))
+
+    assert shadowed.json()["disclosure"] == "You're chatting with Eastwind Home's support team."
+    assert partly.json()["disclosure"].startswith("You're chatting with Eastwind Home's AI")
 
 
 async def test_a_card_number_is_removed_and_the_customer_told(

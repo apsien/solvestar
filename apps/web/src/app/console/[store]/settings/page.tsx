@@ -1,8 +1,26 @@
 import { notFound } from "next/navigation";
 
 import { RoleNeeded, StoreNav } from "@/components/console/store-nav";
-import { PolicyEditor, ThemeForm } from "@/components/console/store-settings";
-import { type Me, type PolicySource, type Theme, consoleApi, formatTime } from "@/lib/console/api";
+import { PolicyEditor, RolloutForm, ThemeForm } from "@/components/console/store-settings";
+import {
+  type Me,
+  type PolicySource,
+  type Rollout,
+  type Theme,
+  consoleApi,
+  formatTime,
+} from "@/lib/console/api";
+
+function setTimes(rollout: Rollout): Record<string, string> {
+  const times: Record<string, string> = {};
+  const settings = [["*", rollout.default] as const, ...Object.entries(rollout.intents)];
+  for (const [intent, setting] of settings) {
+    if (setting?.at) {
+      times[intent] = formatTime(setting.at);
+    }
+  }
+  return times;
+}
 
 export default async function Settings({ params }: { params: Promise<{ store: string }> }) {
   const { store: storeId } = await params;
@@ -11,10 +29,11 @@ export default async function Settings({ params }: { params: Promise<{ store: st
   const path = store ? `/stores/${encodeURIComponent(store.id)}` : "";
   const theme = store ? await consoleApi<Theme>(`${path}/theme`) : "forbidden";
   const policy = store ? await consoleApi<PolicySource>(`${path}/policy`) : "forbidden";
+  const rollout = store ? await consoleApi<Rollout>(`${path}/rollout`) : "forbidden";
   if (!store || me === "forbidden") {
     notFound();
   }
-  if (theme === "forbidden" || policy === "forbidden") {
+  if (theme === "forbidden" || policy === "forbidden" || rollout === "forbidden") {
     return <RoleNeeded store={store} current="/settings" role={me.role} />;
   }
 
@@ -54,6 +73,17 @@ export default async function Settings({ params }: { params: Promise<{ store: st
               </ul>
             </details>
           )}
+        </section>
+        <section aria-labelledby="rollout" className="rounded-lg border bg-white p-4 lg:col-span-2">
+          <h2 id="rollout" className="mb-1 font-semibold">
+            Rollout stages
+          </h2>
+          <p className="mb-3 text-sm text-muted-foreground">
+            Who answers each kind of conversation. In shadow, the support team answers and the
+            AI&apos;s replies and actions are recorded, never sent, for comparison. A change
+            applies from the next message; a conversation already with the team stays with it.
+          </p>
+          <RolloutForm store={store.id} rollout={rollout} times={setTimes(rollout)} />
         </section>
       </div>
     </>

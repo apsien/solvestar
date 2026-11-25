@@ -50,6 +50,15 @@ export type PolicySource = {
   history: { version: number; saved_by: string; saved_at: string }[];
 };
 export type Theme = { color: string | null; logo_url: string | null };
+// Rollout stages (solvestar_api/rollout.py): the store's default, and each intent's own
+// stage, null where it takes the default.
+export type Stage = "off" | "shadow" | "production";
+export type StageSetting = { stage: Stage; updated_by: string | null; at: string | null };
+export type Rollout = {
+  stages: Stage[];
+  default: StageSetting;
+  intents: Record<string, StageSetting | null>;
+};
 // The business dashboard (solvestar_api/console/dashboard.py): a store's last days, in UTC.
 export type EscalationReason = "customer_asked" | "abusive" | "high_risk" | "model" | "system";
 export type Dashboard = {

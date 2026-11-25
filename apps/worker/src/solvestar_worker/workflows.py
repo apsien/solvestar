@@ -14,7 +14,11 @@ from temporalio.exceptions import ActivityError, ApplicationError
 with workflow.unsafe.imports_passed_through():
     from solvestar_api.agent.approvals import DECIDE_SIGNAL, WORKFLOW, ApprovalInput, Decision
     from solvestar_api.agent.lifecycle import ConversationState, TicketState
-    from solvestar_api.agent.workflows import CONVERSATION_WORKFLOW, ConversationInput
+    from solvestar_api.agent.workflows import (
+        CONVERSATION_WORKFLOW,
+        SHADOW_WORKFLOW,
+        ConversationInput,
+    )
     from solvestar_api.email.replies import EmailWork
     from solvestar_api.retrieval.ingest import (
         INGESTION_WORKFLOW,
@@ -255,6 +259,54 @@ class ConversationWorkflow:
                 pause = min(pause, ticket.due_in + 1)
             await self._quiet_for(pause)  # or until a signal, such as ticket_changed
         return None
+
+
+# Shadow mode (item 5.1): the AI's turn on a message, tried twice like an email's; the
+# workflow ends after a day without a new message, and the next one starts it again.
+SHADOW_IDLE = timedelta(days=1)
+
+
+@workflow.defn(name=SHADOW_WORKFLOW)
+class ShadowWorkflow:
+    """One per shadowed conversation: the AI's shadow turns on its customer messages, one
+    at a time, oldest first (each message's turn reads the conversation as it was then). A
+    turn that fails twice is recorded as failed, and the next message is worked. Signals
+    (`message`) only wake it up: which messages are left is read from the database."""
+
+    def __init__(self) -> None:
+        self._messages = 0
+
+    @workflow.signal(name="message")
+    def message(self) -> None:
+        self._messages += 1
+
+    async def _message_since(self, signalled: int) -> bool:
+        """Waits up to SHADOW_IDLE for a message after the first `signalled`."""
+        with suppress(asyncio.TimeoutError):
+            await workflow.wait_condition(lambda: self._messages > signalled, timeout=SHADOW_IDLE)
+        return self._messages > signalled
+
+    @workflow.run
+    async def run(self, request: ConversationInput) -> str:
+        conversation_id = request.conversation_id
+        while True:
+            if workflow.info().is_continue_as_new_suggested():
+                workflow.continue_as_new(request)
+            signalled = self._messages
+            message_id = await _call("next_shadowed", conversation_id)
+            if message_id is None:
+                if not await self._message_since(signalled):
+                    return "idle"
+                continue
+            try:
+                await workflow.execute_activity(
+                    "shadow_turn",
+                    args=[conversation_id, message_id],
+                    start_to_close_timeout=ANSWER_TIMEOUT,
+                    retry_policy=ANSWER_RETRY,
+                )
+            except ActivityError as exc:
+                await _call("shadow_failed", conversation_id, message_id, _reason(exc))
 
 
 async def _call(

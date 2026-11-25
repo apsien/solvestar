@@ -10,11 +10,14 @@ The model proposes; code decides. For each action tool call:
 4. Idempotency: the key is a hash of the conversation, the tool, and its arguments. A key
    that already succeeded returns its result without calling the system again; any other
    is checked again, since verification or the order may have changed.
-5. Mode: a denial goes back to the model; an action that needs approval waits for a
-   person's decision in an ApprovalWorkflow (the conversation is handed to the support team
-   instead if the workflow can't be started); an allowed action in dry_run is handed to the
-   support team; an allowed action in live mode calls the system, retrying with the same key
-   while it doesn't answer.
+5. Mode: in shadow mode (the twin of a shadowed conversation, item 5.1) the action and
+   the policy's decision are recorded in `shadow_actions`, and the model is told what live
+   mode would have told it, with nothing done or sent for approval. Otherwise a denial goes
+   back to the model; an action that needs approval waits for a person's decision in an
+   ApprovalWorkflow (the conversation is handed to the support team instead if the workflow
+   can't be started); an allowed action in dry_run is handed to the support team; an
+   allowed action in live mode calls the system, retrying with the same key while it
+   doesn't answer.
 6. Audit: the outcome is recorded in `actions`, and every attempt in `audit_events`.
 
 While an approval is pending, the conversation's other changes are refused, and so is the
@@ -141,7 +144,7 @@ class ActionExecutor:
 
     async def run(self, conversation: Conversation, tool: str, args: ActionInput) -> ActionOutcome:
         """In an action.execute span (DESIGN.md §16.1)."""
-        mode = self._tenants[conversation.tenant_id].actions.mode
+        mode = _mode(conversation, self._tenants[conversation.tenant_id])
         attributes = {"tool": tool, "mode": mode}
         with TRACER.start_as_current_span("action.execute", attributes=attributes) as span:
             outcome = await self._run(conversation, tool, args)
@@ -200,8 +203,21 @@ class ActionExecutor:
         with TRACER.start_as_current_span("policy.evaluate", attributes={"tool": tool}) as span:
             decision = evaluate(policy, tool, facts)
             span.set_attributes({"outcome": decision.outcome, "rule_ids": decision.rule_ids})
-        _POLICY_DECISIONS.add(1, {"tenant": tenant.id, "tool": tool, "outcome": decision.outcome})
-        mode = tenant.actions.mode
+        mode = _mode(conversation, tenant)
+        _POLICY_DECISIONS.add(
+            1, {"tenant": tenant.id, "tool": tool, "outcome": decision.outcome, "mode": mode}
+        )
+        if mode == "shadow":
+            await self._store.record_shadow_action(
+                conversation,
+                tool,
+                request.order_id,
+                request.args,
+                decision.outcome,
+                decision.rule_ids,
+                decision.policy_version,
+            )
+            return _as_live(request, decision, tenant, conversation.channel, order)
 
         async def record(status: str, **fields: Any) -> None:
             await self._store.record_action(
@@ -367,6 +383,42 @@ def _call(
             amount = Money(amount=Decimal(args["amount"]))
             return lambda: actions.issue_refund(order_id, amount, args["reason"], key)
     raise ValueError(f"Not an action: {tool}")
+
+
+def _mode(conversation: Conversation, tenant: TenantConfig) -> str:
+    return "shadow" if conversation.shadow_of is not None else tenant.actions.mode
+
+
+def _as_live(
+    request: _Request, decision: PolicyDecision, tenant: TenantConfig, channel: str, order: Order
+) -> ActionOutcome:
+    """In shadow mode, what live mode would have told the model, so its turn goes on as it
+    would have; nothing was done or sent."""
+    if decision.outcome == "deny":
+        content = (
+            f"Not done: the store's policy doesn't allow this. {decision.reason} Explain "
+            "this to the customer."
+        )
+        return ActionOutcome(content, False, "denied (shadow)")
+    if decision.outcome == "require_approval":
+        outcome = _sent_for_approval(decision, tenant.approvals.sla_hours, channel)
+        return ActionOutcome(outcome.content, False, "sent for approval (shadow)")
+    view: dict[str, Any] = {"result": "done", "order_id": request.order_id}
+    match request.tool:
+        case "cancel_order":
+            view["order_status"] = "cancelled"
+        case "update_shipping_address":
+            view["shipping_address"] = {
+                k: v for k, v in request.args.items() if k != "order_id" and v is not None
+            }
+        case "create_return":
+            view |= {"return_status": "requested", "skus": request.args["skus"]}
+        case "issue_refund":
+            view |= {
+                "refunded": f"{request.args['amount']} {order.total.currency}",
+                "to": "the original payment method",
+            }
+    return ActionOutcome(json.dumps(view, ensure_ascii=False), False, "done (shadow)")
 
 
 def _done(request: _Request, data: dict[str, Any], now: datetime) -> ActionOutcome:

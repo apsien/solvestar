@@ -113,6 +113,7 @@ from solvestar_api.agent.workflows import Workflows
 from solvestar_api.gateway import GatewayCallError, GatewayClient
 from solvestar_api.policies import Policies
 from solvestar_api.retrieval.search import Retriever
+from solvestar_api.rollout import PRODUCTION, Stages
 from solvestar_api.settings import Settings
 from solvestar_api.tenants.config import TenantConfig
 from solvestar_db.models import Action, Conversation
@@ -168,6 +169,9 @@ _CODE_CLAIM = re.compile(
     r"\b(?:sent|emailed)\b[^.]{0,60}\bcode\b|\bcode\b[^.]{0,60}\b(?:sent|on its way)\b",
     re.IGNORECASE,
 )
+_SHADOW_TURNS = METER.create_counter(
+    "shadow.turns", description="The AI's turns in shadowed conversations, by outcome"
+)
 _VERIFICATION_TOOLS = frozenset({"verify_order", "check_verification_code"})
 _CODE_REASONS = {PERSON_REQUESTED: "customer_asked", ABUSIVE: "abusive", HIGH_RISK: "high_risk"}
 
@@ -178,6 +182,17 @@ HANDOFF_REPLY = (
 REPLY_BY_EMAIL = "They'll reply to you by email."
 ASK_FOR_EMAIL = "So they can reply, please share the email address you'd like them to use."
 ESCALATED_REPLY = "Thanks, I've added your message for our support team."
+# A conversation sent to the team by its rollout stage (item 5.1): the reason recorded with
+# the handover, and what the customer is told, with nothing from the AI.
+STAGE_REASONS = {
+    "shadow": "Rollout stage: shadow (the support team answers; the AI's replies are recorded).",
+    "off": "Rollout stage: off (the support team answers).",
+}
+TEAM_REPLIES = {
+    "chat": "Thanks for your message. Someone from our support team will reply here shortly.",
+    "email": "Thanks for your email. Someone from our support team will reply shortly.",
+}
+ALREADY_WITH_THE_TEAM = "Already handed to the support team in an earlier reply."
 # Before the customer's message in the model's transcript: an outcome they were told since
 # the model's last turn.
 OUTCOME_NOTICE = (
@@ -216,6 +231,10 @@ SENDER_NOT_THE_EMAIL = (
     "Not verified: by email, the order's email address must be the address the customer is "
     "writing from. Offer to verify their account with a one-time code instead: it goes to "
     "the address on their account."
+)
+ACCOUNT_VERIFIED = (
+    "Verified: the customer's account is verified. You can now use list_recent_orders, and "
+    "get_order and get_shipment_tracking for any of the customer's orders."
 )
 TOO_MANY_CODES = (
     "Not sent: too many codes have been requested. Offer to pass the request to the support "
@@ -298,6 +317,7 @@ class Agent:
     ):
         self._store = AgentStore(sessions(engine))
         self._policies = Policies(sessions(engine), tenants, settings.tenants_dir)
+        self._stages = Stages(sessions(engine))
         self._actions = ActionExecutor(self._store, systems, tenants, self._policies, workflows)
         self._workflows = workflows
         self._gateway = gateway
@@ -384,6 +404,8 @@ class Agent:
         if conversation.status == "escalated":
             # A person has the conversation; the AI no longer answers (FLOWS.md §2).
             await self._forward_to_ticket(conversation, text)
+            if conversation.stage == "shadow":  # the AI works it in the background
+                await self._shadow(conversation.id)
             if conversation.assigned_to is not None:  # the person in the chat answers
                 yield TurnDone(conversation.id, "", [], escalated=True)
                 return
@@ -397,6 +419,8 @@ class Agent:
                 yield event
             return
 
+        intent = conversation.intent
+        reason = None
         try:
             triaged = await classify(
                 self._gateway,
@@ -419,12 +443,20 @@ class Agent:
             # "other" (thanks, greetings) does not replace a specific intent seen earlier.
             if triaged.triage.intent != "other" or conversation.intent is None:
                 await self._store.set_intent(conversation, triaged.triage.intent)
+                intent = triaged.triage.intent
             yield Triaged(triaged.triage)
             reason = escalation_reason(triaged.triage)
-            if reason:
-                async for event in self._escalate_by_code(conversation, reason):
-                    yield event
-                return
+
+        # The intent's rollout stage (item 5.1): off and shadow send it to the team.
+        stage = await self._stages.stage(tenant_id, intent)
+        if stage != PRODUCTION:
+            async for event in self._to_team(conversation, stage):
+                yield event
+            return
+        if reason:
+            async for event in self._escalate_by_code(conversation, reason):
+                yield event
+            return
 
         # What the customer was told since the model's last turn (an approval's outcome),
         # which its transcript can't hold as a turn of its own.
@@ -439,6 +471,91 @@ class Agent:
             yield event
         if self._workflows is not None:
             await self._workflows.conversation_event(conversation.id, "message")
+
+    async def _to_team(self, conversation: Conversation, stage: str) -> AsyncIterator[AgentEvent]:
+        """Hands the conversation to the support team for its rollout stage, with nothing
+        from the AI; in shadow, the AI then works it in the background."""
+        reason = STAGE_REASONS[stage]
+        await self._store.to_shadow(conversation, stage)
+        await self._hand_over(conversation, "system", reason, reason)
+        reply = TEAM_REPLIES[conversation.channel]
+        await self._store.add_message(conversation, "assistant", reply)
+        if stage == "shadow":
+            await self._shadow(conversation.id)
+        yield Escalated(reason, "rollout")
+        yield TextDelta(reply)
+        yield TurnDone(conversation.id, reply, [], escalated=True)
+
+    async def _shadow(self, conversation_id: uuid.UUID) -> None:
+        """The AI's shadow turns for the conversation's new messages: on the worker, one at a
+        time; without it (the terminal chat, tests), here and now."""
+        if self._workflows is not None:
+            await self._workflows.shadow_event(conversation_id)
+            return
+        while (message_id := await self._store.next_shadowed(conversation_id)) is not None:
+            await self.shadow_turn(conversation_id, message_id)
+
+    async def next_shadowed(self, conversation_id: uuid.UUID) -> uuid.UUID | None:
+        """The next customer message the AI hasn't worked in shadow (for the worker)."""
+        return await self._store.next_shadowed(conversation_id)
+
+    async def shadow_turn(self, conversation_id: uuid.UUID, message_id: uuid.UUID) -> None:
+        """The AI's turn on a customer message in a shadowed conversation, in its twin
+        (item 5.1): triage, retrieval, the order tools, and the resolution model, exactly as
+        live, with the conversation as it really went (the customer's messages and the
+        person's replies) as its context. Nothing is delivered: its reply and actions are
+        recorded (shadow_messages, shadow_actions). Safe to retry."""
+        conversation = await self._store.get(conversation_id)
+        attributes = {"tenant": conversation.tenant_id, "channel": conversation.channel}
+        with TRACER.start_as_current_span("conversation.shadow_turn", attributes=attributes):
+            twin = await self._store.twin(conversation)
+            await self._store.forget_unfinished_shadow_turn(conversation.id)
+            history = _as_it_went(await self._store.history_until(conversation.id, message_id))
+            reply, handed_over, reason = "", False, None
+            if twin.status == "escalated":  # it handed over earlier: the team has it
+                reply, handed_over, reason = ESCALATED_REPLY, True, ALREADY_WITH_THE_TEAM
+            else:
+                async for event in self._shadow_events(twin, history):
+                    match event:
+                        case Escalated(reason=why):
+                            handed_over, reason = True, reason or why
+                        case TurnDone(text=text):
+                            reply = text
+            await self._store.record_shadow_reply(
+                conversation, message_id, reply, handed_over, reason, _trace_id()
+            )
+            outcome = "handed_over" if handed_over else "answered"
+            intent = (await self._store.get(twin.id)).intent or "unknown"
+            _SHADOW_TURNS.add(1, {**attributes, "intent": intent, "outcome": outcome})
+
+    async def _shadow_events(
+        self, twin: Conversation, history: list[tuple[str, str]]
+    ) -> AsyncIterator[AgentEvent]:
+        tenant_id = twin.tenant_id
+        try:
+            triaged = await classify(
+                self._gateway, await self._prompt("triage", tenant_id), tenant_id, twin.id, history
+            )
+        except TriageError as exc:
+            _log_call_failure("Shadow triage", twin.id, exc)
+        else:
+            await self._store.record_decision(
+                twin,
+                "triage",
+                (await self._prompt("triage", tenant_id)).version,
+                triaged.call,
+                triage=triaged.triage.model_dump(),
+            )
+            if triaged.triage.intent != "other" or twin.intent is None:
+                await self._store.set_intent(twin, triaged.triage.intent)
+            reason = escalation_reason(triaged.triage)
+            if reason:
+                async for event in self._escalate_by_code(twin, reason):
+                    yield event
+                return
+        await self._store.reset_transcript(twin, _transcript_of(history))
+        async for event in self._resolve(twin):
+            yield event
 
     async def _resolve(self, conversation: Conversation) -> AsyncIterator[AgentEvent]:
         tenant_id = conversation.tenant_id
@@ -752,6 +869,10 @@ class Agent:
 
         code, verification_id = new_code(), uuid.uuid4()
         expires_at = datetime.now(UTC) + CODE_LIFETIME
+        if conversation.shadow_of is not None:
+            return await self._shadow_code(
+                conversation, block, email, customer.id if customer else None, verification_id
+            )
         if customer is not None:
             try:
                 await notifications.send_verification_code(customer.id, code, expires_at)
@@ -767,6 +888,34 @@ class Agent:
             expires_at,
         )
         return _ToolOutcome(name, _tool_result(block["id"], CODE_SENT), False, "sent")
+
+    async def _shadow_code(
+        self,
+        conversation: Conversation,
+        block: dict[str, Any],
+        email: str,
+        customer_id: str | None,
+        verification_id: uuid.UUID,
+    ) -> _ToolOutcome:
+        """In shadow mode (a twin), the code is recorded, never sent, and the customer can't
+        enter it; so an address on an account counts as verified at once, as if they had,
+        and the AI's would-be actions are judged as they would be once the customer verified
+        (item 5.1). An address on no account verifies nothing, as live."""
+        await self._store.add_code(
+            conversation,
+            verification_id,
+            email,
+            customer_id,
+            code_hash(verification_id, new_code()),
+            datetime.now(UTC) + CODE_LIFETIME,
+        )
+        verification = await self._store.latest_code(conversation.id)
+        if customer_id is None or verification is None:
+            return _ToolOutcome(block["name"], _tool_result(block["id"], CODE_SENT), False, "sent")
+        await self._store.code_verified(conversation, verification, customer_id)
+        return _ToolOutcome(
+            block["name"], _tool_result(block["id"], ACCOUNT_VERIFIED), False, "verified (shadow)"
+        )
 
     async def _check_code(
         self, conversation: Conversation, block: dict[str, Any], code: str
@@ -793,12 +942,9 @@ class Agent:
             verification.id, digits, verification.code_hash
         ):
             await self._store.code_verified(conversation, verification, customer_id)
-            content = (
-                "Verified: the customer's account is verified. You can now use "
-                "list_recent_orders, and get_order and get_shipment_tracking for any of the "
-                "customer's orders."
+            return _ToolOutcome(
+                name, _tool_result(block["id"], ACCOUNT_VERIFIED), False, "verified"
             )
-            return _ToolOutcome(name, _tool_result(block["id"], content), False, "verified")
 
         left = MAX_CODE_ATTEMPTS - verification.attempts - 1
         if left > 0:
@@ -914,8 +1060,12 @@ class Agent:
     async def _escalate_by_code(
         self, conversation: Conversation, reason: str, answer: list[str] | None = None
     ) -> AsyncIterator[AgentEvent]:
-        """Hand over to a person for a reason code detected, with a handoff summary."""
-        summary = await self._handoff_summary(conversation, reason)
+        """Hand over to a person for a reason code detected, with a handoff summary (in
+        shadow mode, a twin, only recorded)."""
+        if conversation.shadow_of is None:
+            summary = await self._handoff_summary(conversation, reason)
+        else:
+            summary = reason
         email = await self._hand_over(conversation, "system", reason, summary)
         yield Escalated(reason, _CODE_REASONS.get(reason, "system"))
         handoff = " ".join(
@@ -952,8 +1102,11 @@ class Agent:
         self, conversation: Conversation, actor: str, reason: str, summary: str
     ) -> str | None:
         """Record the escalation and open a helpdesk ticket. Returns the email address the
-        team will reply to, if the customer is known."""
+        team will reply to, if the customer is known. In shadow mode (a twin), only recorded:
+        no ticket, nothing followed."""
         await self._store.escalate(conversation, actor, reason, summary)
+        if conversation.shadow_of is not None:
+            return None
         email = await self._customer_email(conversation)
         await self._open_ticket(conversation, reason, summary, email)
         if self._workflows is not None:  # follows the ticket, and retries it if it failed
@@ -1175,6 +1328,33 @@ def removed_notice(kinds: frozenset[Kind], channel: str) -> str:
         f"For your security, I removed {removed} from your message. Please don't share card "
         f"numbers, passwords, or ID numbers {HERE[channel]}."
     )
+
+
+def _as_it_went(history: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """A shadowed conversation as the customer saw it: their messages, and the support
+    team's replies as the assistant's; the fixed acknowledgements and notices left out."""
+    roles = {"customer": "customer", "agent": "assistant"}
+    return [(roles[role], body) for role, body in history if role in roles]
+
+
+def _transcript_of(history: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """The model transcript for a shadow turn: alternating turns (a speaker's consecutive
+    messages joined), starting and ending with the customer."""
+    turns: list[dict[str, Any]] = []
+    for role, body in history:
+        speaker = "user" if role == "customer" else "assistant"
+        if not turns and speaker == "assistant":
+            continue
+        if turns and turns[-1]["role"] == speaker:
+            turns[-1]["content"][0]["text"] += f"\n\n{body}"
+        else:
+            turns.append({"role": speaker, "content": [{"type": "text", "text": body}]})
+    return turns
+
+
+def _trace_id() -> str | None:
+    context = trace.get_current_span().get_span_context()
+    return format(context.trace_id, "032x") if context.is_valid else None
 
 
 def handoff_lead(reason: str, channel: str) -> str | None:

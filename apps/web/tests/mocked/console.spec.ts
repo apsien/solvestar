@@ -206,6 +206,42 @@ test("a supervisor decides an approval, with a note to reject", async ({ page, r
   ]);
 });
 
+test("an admin sets the rollout stages", async ({ page, request }) => {
+  await request.post("http://localhost:3199/test/reset?what=rollout");
+  await signIn(page, "ada", "/console/eastwind-home/settings");
+  const rollout = page.locator('section[aria-labelledby="rollout"]');
+  await expect(rollout.getByRole("heading", { name: "Rollout stages" })).toBeVisible();
+  await page.waitForLoadState("networkidle"); // the page's scripts have taken over its forms
+
+  const all = rollout.locator('tr[data-intent="*"]');
+  await all.getByRole("combobox").selectOption("shadow");
+  await all.getByRole("button", { name: "Save" }).click();
+  await expect(all.getByText("Set by ada")).toBeVisible();
+  await expect(all.getByRole("combobox")).toHaveValue("shadow"); // shows what was saved
+  for (const stage of ["off", "shadow"]) {
+    await all.getByRole("combobox").selectOption(stage);
+    await all.getByRole("button", { name: "Save" }).click();
+    await page.waitForLoadState("networkidle"); // the save and the page it returns are done
+    await expect(all.getByRole("combobox")).toHaveValue(stage);
+  }
+  const status = rollout.locator('tr[data-intent="order_status"]');
+  await expect(status.getByRole("combobox")).toHaveValue("default");
+  await expect(status.getByRole("option", { name: "Store default (shadow)" })).toBeAttached();
+  await status.getByRole("combobox").selectOption("production");
+  await status.getByRole("button", { name: "Save" }).click();
+  await expect(status.getByText("Set by ada")).toBeVisible();
+  await expect(status.getByRole("combobox")).toHaveValue("production");
+
+  const saved = await (
+    await request.get("http://localhost:3199/console/stores/eastwind-home/rollout", {
+      headers: { Authorization: "Bearer token-ada" },
+    })
+  ).json();
+  expect(saved.default.stage).toBe("shadow");
+  expect(saved.intents.order_status.stage).toBe("production");
+  expect(saved.intents.returns_refunds).toBeNull();
+});
+
 test("an admin sets the widget's theme and saves a policy version", async ({ page, request }) => {
   await request.post("http://localhost:3199/test/reset?what=settings");
   await signIn(page, "ada", "/console/eastwind-home/settings");

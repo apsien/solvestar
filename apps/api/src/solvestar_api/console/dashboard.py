@@ -66,7 +66,7 @@ async def dashboard(
                         Conversation.channel,
                         Conversation.intent,
                         Conversation.started_at,
-                    ).where(Conversation.started_at >= since)
+                    ).where(Conversation.started_at >= since, Conversation.shadow_of.is_(None))
                 )
             ).all()
             events = (
@@ -77,7 +77,16 @@ async def dashboard(
                         AuditEvent.actor,
                         AuditEvent.details,
                         AuditEvent.created_at,
-                    ).where(AuditEvent.event.in_(_EVENTS), AuditEvent.created_at >= since)
+                    ).where(
+                        AuditEvent.event.in_(_EVENTS),
+                        AuditEvent.created_at >= since,
+                        # Not what the AI would have done in shadow mode's hidden twins.
+                        AuditEvent.subject.not_in(
+                            select(cast(Conversation.id, String)).where(
+                                Conversation.shadow_of.is_not(None)
+                            )
+                        ),
+                    )
                 )
             ).all()
             costs = (

@@ -250,6 +250,13 @@ While a request waits, the same action on the same order isn't sent for approval
 
 Identical to live processing up to the action executor, which records the intended action (`would refund $42 on order 1234`) to `shadow_actions` and returns a simulated success. Customer-facing replies are written to `shadow_messages` and not delivered. The shadow comparison job joins AI decisions with what the human agent actually did (from the helpdesk adapter, or simulator labels in the demo).
 
+As built (item 5.1, part A):
+- **Who answers.** A conversation whose intent's stage is `shadow` goes to the support team as a handover does (its ticket, the team's queue, taking over the chat in the console), and the customer is told the team will reply. In the demo, the people are the console's agents.
+- **The AI's turn.** For each customer message, the worker's `ShadowWorkflow` (one per conversation, messages one at a time) runs the AI's whole turn (triage, retrieval, the order tools, the resolution model) in the conversation's hidden **twin** (`conversations.shadow_of`), which holds the AI's own verifications, codes, transcript, and costs. Its context is the conversation as it went: the customer's messages and the team's replies, not its own earlier drafts. Without a worker (the terminal chat, tests), the turn runs in the request.
+- **Nothing reaches the customer or the store.** The executor validates, checks verification and the policy as live, records the action and the policy's decision in `shadow_actions`, and tells the model what live mode would have; handovers are recorded on the twin (no ticket); one-time codes are recorded, never sent.
+- **Verification by code in shadow.** The customer can't enter a code that was never sent, and this store's policy requires a verified account for every action; so an address on an account counts as verified once the AI sends it a code, as if the customer had entered it, and its would-be actions are judged on the policy rather than refused for want of a code. Its would-be reply may still say it's sending a code (written before the tool answers), then go on in the same reply as if the customer had entered it.
+- **Kept apart.** Twins are never listed in the console or counted on the dashboard; their failed verifications and codes don't count toward the limits across conversations (so the AI's attempts never lock a real customer out).
+
 ---
 
 ## 5. Agent Design
@@ -628,6 +635,8 @@ Stage determines behavior:
 | `production` | Autonomous | Autonomous within policy |
 
 Rollout state lives in Postgres with a short-TTL cache in Redis; changes take effect within seconds, are audited, and can be reverted instantly from the admin console. Stage promotions can require recorded approvals (who, when, evidence link).
+
+As built (item 5.1): stages `off`, `shadow`, and `production` (`assist` and `canary` follow in 5.2), in `rollout_stages`, per store and intent, with the store's default as intent `*`; set by admins in the console's Settings, audited (`rollout.stage_changed`). They're read for each message (no cache), so a change applies to the next one. The stage is decided after triage on each message the AI would answer: the intent's, else the store's default (when triage fails, or for greetings and thanks); a conversation sent to the team by its stage stays with the team. A store whose stages are all `off` or `shadow` shows "You're chatting with <store>'s support team" in the widget instead of the AI disclosure.
 
 ---
 

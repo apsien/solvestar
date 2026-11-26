@@ -9,6 +9,7 @@ AI customer support platform: resolves routine support requests end to end, take
 - [The AI's tools](docs/TOOLS.md): the tools the model can call, when it uses them, and the checks in code around them
 - [MCP](docs/MCP.md): a store's order tools from its MCP server: the server, SolveStar as the host, the reviewed copy, and how to run and check it
 - [Shadow mode](docs/SHADOW_MODE.md): what it is and is for, how it works, turning it on and off, and using it when a store starts and when SolveStar changes
+- [Evals](docs/EVALS.md): what evals are, SolveStar's suites, how a run is graded and gated, running them, reading the report, and adding a case
 - [Data Model](docs/DATA_MODEL.md): database schema and table relationships
 - [Retrieval-Augmented Generation](docs/RAG.md): how help-center knowledge is ingested, searched, reranked, and used by the agent
 - [Starting and stopping](docs/RUNNING.md): bringing every part up and shutting it all down, locally and on AWS, and checking nothing is left running

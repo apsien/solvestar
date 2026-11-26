@@ -44,5 +44,5 @@ test("the tour shows the guide with this environment's addresses", async ({ page
     "href",
     "http://localhost:3001/",
   );
-  expect(await page.content()).not.toContain("demo.solvestar.appliedaieng.com");
+  expect(await page.content()).not.toContain("app.solvestar.appliedaieng.com");
 });

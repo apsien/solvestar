@@ -13,4 +13,5 @@ db_instance_class        = "db.t4g.micro"
 db_backup_retention_days = 1
 redis_node_type          = "cache.t4g.micro"
 log_retention_days       = 3
-domain                   = "demo.solvestar.appliedaieng.com"
+domain                   = "app.solvestar.appliedaieng.com"
+redirect_names           = ["solvestar.appliedaieng.com", "demo.solvestar.appliedaieng.com"]

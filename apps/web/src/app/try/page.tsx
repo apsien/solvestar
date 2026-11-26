@@ -18,10 +18,10 @@ import { originOf } from "@/lib/console/origin";
 export const metadata = { title: "Try SolveStar" };
 
 const GUIDE = path.join(process.cwd(), "..", "..", "docs", "TRY_SOLVESTAR.md");
-const DEMO_WEB = "https://demo.solvestar.appliedaieng.com";
-const DEMO_INBOX = "https://api.demo.solvestar.appliedaieng.com/mailpit/";
-const DEMO_GRAFANA = "https://api.demo.solvestar.appliedaieng.com/grafana/";
-const DEMO_API = "https://api.demo.solvestar.appliedaieng.com";
+const DEMO_WEB = "https://app.solvestar.appliedaieng.com";
+const DEMO_INBOX = "https://api.app.solvestar.appliedaieng.com/mailpit/";
+const DEMO_GRAFANA = "https://api.app.solvestar.appliedaieng.com/grafana/";
+const DEMO_API = "https://api.app.solvestar.appliedaieng.com";
 
 const COMPONENTS: Components = {
   h1: ({ children }) => <h1 className="mb-4 text-3xl font-semibold">{children}</h1>,

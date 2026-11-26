@@ -2112,6 +2112,7 @@ Built in two parts, each on its own branch and merged separately:
 | 4.7 Load and failure testing | k6 load tests, capacity model, failure drills (LLM outage, adapter outage, database failover) | Reliability and load test report (Project Plan D11) |
 | 4.8 MCP for the store's systems | The store's orders, email, and helpdesk reached through MCP: the simulated store as an MCP server, an MCP adapter in the api beside the REST one; the model's tools and SolveStar's checks unchanged | The tests and evals pass with either adapter |
 | 4.9 Site analytics | Visitor counts for the shared sites, without cookies or names: visitors, countries, pages, referrers, labelled `?utm_source=` links (Umami in the observability task), kept across `aws-down` and `aws-up`; CloudFront's reports | The demo's public pages counted, the console not; the counts survive taking the demo down |
+| 4.10 Updated host addresses | The demo at `app.solvestar.appliedaieng.com`, production at `production.solvestar.appliedaieng.com`, the plain address redirecting to the demo | The demo works on its new addresses; the plain address redirects to it |
 
 ### 4.1 Instrumentation: Done
 
@@ -2612,6 +2613,8 @@ Built in two parts, each on its own branch and merged separately:
   | production | `solvestar.appliedaieng.com` | `api.solvestar.appliedaieng.com` | `auth.solvestar.appliedaieng.com` |
   | staging | `staging.solvestar.appliedaieng.com` | `api.staging.solvestar.appliedaieng.com` | `auth.staging.solvestar.appliedaieng.com` |
   | demo | `demo.solvestar.appliedaieng.com` | `api.demo.solvestar.appliedaieng.com` | `auth.demo.solvestar.appliedaieng.com` |
+
+  The demo and production have moved since: see 4.10.
 - **Certificates:** one per environment for its three names, from ACM in `us-east-1` (free), validated through the zone by Terraform and renewed by AWS.
 - **Ingress:** the CloudFront distributions get the names and the certificate; Route 53 alias records point the names at them; the load balancer routes by these host names. Everything that takes its addresses from the ingress (Keycloak's hostname, the console's sign-in, CORS, the widget, the smoke test) follows without changes.
 - **Live check:** `make aws-up PROFILE=demo`, the smoke test, a chat and the console on the new addresses, then destroyed and created again on the same addresses; `make aws-down`. About $0.60 (two creations).
@@ -2809,6 +2812,120 @@ Built in two parts, each on its own branch and merged separately:
 - **On AWS (demo, about $0.50):** Umami on RDS over TLS; the restore creating an empty database the first time; visits, the country, a `?utm_source=` label, and the widget's events counted; the share link; `make aws-down` exporting to `umami/demo.dump`, and the next `make aws-up` restoring it with the earlier visits. An environment with its domain is now 169 resources (production 173).
 - **Fixed while testing on AWS:** `make aws-up` read the website id from Terraform after changing to the repository's root, so it came back empty and Umami refused the website (400).
 - **Not tested:** `make aws-down`'s question when the export fails (hard to make it fail on purpose).
+
+### 4.10 Updated host addresses
+
+**Scope:** new web addresses for the demo and production environments. The demo, the environment that stays up to be shown, moves to `app.solvestar.appliedaieng.com`. Production, which is only up for tests, moves to `production.solvestar.appliedaieng.com`. The plain `solvestar.appliedaieng.com` redirects to the demo's address, so it answers whenever the demo is up. Staging and the environments' names (`PROFILE=demo`, `staging`, `production`) don't change. No service code changes. Previous item merged: 4.9 (`ee33de0`), with the work after it up to `ebc4856`.
+
+**Acceptance criteria:**
+- The demo answers on `app.solvestar.appliedaieng.com` and its `api.`, `auth.`, and `analytics.` addresses, with sign-in, the console, the storefronts' chat, Mailpit, Grafana, and Umami working there.
+- `https://solvestar.appliedaieng.com/<path>?<query>` and `https://demo.solvestar.appliedaieng.com/<path>?<query>` redirect (301) to the same path and query on `https://app.solvestar.appliedaieng.com` while the demo is up.
+- Production's addresses are `production.solvestar.appliedaieng.com` and its `api.`, `auth.`, and `analytics.` addresses.
+
+**Addresses:**
+
+| Environment | Web app (storefronts, console) | API | Sign-in | Analytics |
+|---|---|---|---|---|
+| demo | `app.solvestar.appliedaieng.com` | `api.app.solvestar.appliedaieng.com` | `auth.app.solvestar.appliedaieng.com` | `analytics.app.solvestar.appliedaieng.com` |
+| production | `production.solvestar.appliedaieng.com` | `api.production.solvestar.appliedaieng.com` | `auth.production.solvestar.appliedaieng.com` | `analytics.production.solvestar.appliedaieng.com` |
+| staging (unchanged) | `staging.solvestar.appliedaieng.com` | `api.staging.solvestar.appliedaieng.com` | `auth.staging.solvestar.appliedaieng.com` | `analytics.staging.solvestar.appliedaieng.com` |
+
+**Design:**
+- **The addresses:** `domain` in `demo.tfvars` and `production.tfvars`. Everything that takes its addresses from the ingress (the certificate, the DNS records, the load balancer's host rules, Keycloak's hostname and redirect URIs, Grafana's sign-in, CORS, the widget, the smoke test) follows without changes, as in 4.5.
+- **The redirect:** a new variable, `redirect_names` (empty by default), set in `demo.tfvars` to `["solvestar.appliedaieng.com", "demo.solvestar.appliedaieng.com"]`. Its names are added:
+  - to the web distribution's aliases;
+  - to the certificate's names;
+  - as A and AAAA alias records pointing at the web distribution.
+
+  The load balancer gets one more listener rule: a request whose host is one of these names gets a 301 to `https://<domain>/#{path}?#{query}`. CloudFront already passes the viewer's Host header to the load balancer, which is how the existing host rules work. No new resource kind and no extra cost.
+- **The `/try` page:** the tour (`docs/TRY_SOLVESTAR.md`) is written with the demo's addresses, and the page swaps them for the environment's own. Its four constants move to the new addresses, and its test checks that the new demo address doesn't appear locally.
+- **Umami:** the restored export keeps SolveStar's website with the same id, so the counts carry on. `infra/analytics_setup.py` also updates the website's domain, which is only a label in Umami's dashboard, when it differs from the web app's address.
+- **Docs:** `docs/AWS_RESOURCES.md`, `docs/TRY_SOLVESTAR.md`, the README, and `docs/SHADOW_MODE.md` get the new addresses. 4.5's address table stays as it was built, with a line pointing to this item.
+
+**Decisions for approval:**
+1. **The old demo address redirects too** (decided 2026-11-26): `demo.solvestar.appliedaieng.com` is also in the demo's `redirect_names`, so links already shared keep working, at no extra cost.
+2. **Production is checked with `terraform plan` only** (decided 2026-11-26): it lists what production would get (the certificate's names, the DNS records, the CloudFront aliases, the host rules, Keycloak's redirect URIs, and no redirect rule) without creating anything. Its addresses use the same code as the demo's, which is checked live; bringing production up costs about $0.47 an hour. `make aws-up PROFILE=production` and "Promote to production" bring it up at its new addresses as before, and its first live run on them is 4.7 part D's load tests and drills.
+
+**Live check:** for the demo, `make aws-up PROFILE=demo`, the smoke test, sign-in and the console, a chat on a storefront, Mailpit, Grafana, Umami's counts kept from the export, the redirects from the plain address and the old demo address, then `make aws-down`; for production, `terraform plan` with its profile, initialized as `aws.sh` does for `make aws-up`. About $0.30 (the demo for about two hours; the plan costs nothing).
+
+**How to test** (the AWS CLI signed in: `aws login --profile solvestar --region us-east-2`; this `aws-up` is also the first on AWS for main's Terraform from 4.7 part B and 4.8; it uses the `ebc4856` images CI built, since the only image change, the `/try` page's constants, is covered by the web tests):
+1. The checks:
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make check
+   make check-terraform
+   ```
+   Expect both to pass.
+2. Bring the demo up (Terraform asks for `yes`):
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   IMAGE_TAG=ebc4856 make aws-up PROFILE=demo
+   ```
+   Expect it to end without errors, with `Analytics: SolveStar's website moved to app.solvestar.appliedaieng.com in Umami` among its lines.
+3. Its addresses and the smoke test:
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make aws-status PROFILE=demo
+   IMAGE_TAG=ebc4856 make aws-smoke PROFILE=demo
+   ```
+   Expect the `app.solvestar.appliedaieng.com` addresses, and the smoke test passing.
+4. The redirects:
+   ```
+   curl -sI "https://solvestar.appliedaieng.com/try?utm_source=check" | grep -i -E '^HTTP|^location'
+   curl -sI "https://demo.solvestar.appliedaieng.com/demo/outdoor" | grep -i -E '^HTTP|^location'
+   ```
+   Expect `HTTP/2 301` from each, with the locations `https://app.solvestar.appliedaieng.com:443/try?utm_source=check` and `https://app.solvestar.appliedaieng.com:443/demo/outdoor` (the `:443` may be left out). Then open https://solvestar.appliedaieng.com in a private window: it lands on https://app.solvestar.appliedaieng.com.
+5. The console: get the demo users' password with
+   ```
+   aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text
+   ```
+   open https://app.solvestar.appliedaieng.com/console, and sign in as `sam` with it. Expect the sign-in page on `auth.app.solvestar.appliedaieng.com`, then the console.
+6. A chat: open https://app.solvestar.appliedaieng.com/demo/outdoor, open the chat, and send `What is your return policy?`. Expect a streamed answer.
+7. Mailpit: get its password with
+   ```
+   aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/mailpit --query SecretString --output text
+   ```
+   open https://api.app.solvestar.appliedaieng.com/mailpit/, and sign in as `mailpit` with it. Expect the inbox.
+8. Grafana: get the demo users' password with
+   ```
+   aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text
+   ```
+   open https://api.app.solvestar.appliedaieng.com/grafana/, and sign in as `sam` with it. Expect the dashboards.
+9. Umami: get the `admin_password` value from
+   ```
+   aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/shared/analytics --query SecretString --output text
+   ```
+   open https://analytics.app.solvestar.appliedaieng.com, and sign in as `admin` with it. Expect the SolveStar website with the domain `app.solvestar.appliedaieng.com`, the earlier visits still there, and a visit labelled `check` (`?utm_source=check`) under UTM.
+10. The tour: open https://app.solvestar.appliedaieng.com/try. Expect its links on `app.solvestar.appliedaieng.com` and `api.app.solvestar.appliedaieng.com`, none on `demo.`.
+11. Take the demo down (Terraform asks for `yes`):
+    ```
+    cd ~/code/applied-ai-projects/claude/customer-support-agent
+    make aws-down PROFILE=demo
+    ```
+    Expect the export of the site analytics, then nothing billable left.
+12. Production's plan, creating nothing:
+    ```
+    cd ~/code/applied-ai-projects/claude/customer-support-agent/infra/terraform
+    terraform -chdir=env init -input=false -reconfigure -backend-config="bucket=solvestar-tfstate-$(aws sts get-caller-identity --profile solvestar --region us-east-2 --query Account --output text)" -backend-config="key=env/production.tfstate" -backend-config="region=us-east-2"
+    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=ebc4856 > "$TMPDIR/production-plan.txt"
+    grep -o -E '"[a-z.]*solvestar\.appliedaieng\.com"' "$TMPDIR/production-plan.txt" | sort -u
+    grep -c 'aws_lb_listener_rule.redirect' "$TMPDIR/production-plan.txt"
+    grep '^Plan:' "$TMPDIR/production-plan.txt"
+    ```
+    Expect only `production.`, `api.production.`, `auth.production.`, and `analytics.production.solvestar.appliedaieng.com` and the zone `solvestar.appliedaieng.com`; `0` redirect rules; `Plan: 177 to add, 0 to change, 0 to destroy.`
+
+**Not included:** a marketing page at the plain address (it only redirects); renaming the environments themselves.
+
+**Cost:** no model calls beyond a few chat messages in the live check. About half a day.
+
+**Results** (`feat/host-addresses`, 2026-11-26):
+- **Built as designed.** The redirect is one load-balancer rule, priority 30, with the redirect names on the web distribution, the certificate, and their own A and AAAA records. The demo is now 176 resources, production 177. The 173 in 4.9 was before 4.7 part B's autoscaling, two targets and two policies.
+- **Locally:** `make check` passed (1017 Python tests, 3 skipped; the web app's 42) and `make check-terraform`. `infra/analytics_setup.py` was run against a throwaway Umami 3.4.1: it created the website, left it alone on the next run, and moved its domain to the new address, keeping the share link.
+- **On AWS (demo, about $0.50 with two `aws-up` runs):** the steps above passed on the new addresses: the smoke test, both redirects, sign-in, the console, a chat, Mailpit, Grafana, Umami with its earlier counts and the domain moved, the tour's links. Production's `terraform plan` listed only its new names and no redirect rule.
+- **Met while testing, not caused by this item:**
+  - The first `aws-up` failed at the last step, building the knowledge base: Voyage stopped answering embed calls within the route's 10 seconds, with the gateway's CPU at 7%. Running `aws-up` again finished.
+  - The smoke test needs `IMAGE_TAG` when the working copy has changes, or it expects a `-dirty-` tag; step 3 now gives it.
+  - `aws-down` stopped on four route-table associations when the Mac briefly couldn't resolve AWS's address. Running it again finished, keeping the site analytics' export from the first run.
 
 ## Phase 5: Rollout and release safety
 

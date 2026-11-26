@@ -67,6 +67,12 @@ variable "domain" {
   default = ""
 }
 
+# Names that redirect to the web app's address (4.10), e.g. the zone's plain name. Need a domain.
+variable "redirect_names" {
+  type    = list(string)
+  default = []
+}
+
 variable "dns_zone" {
   type    = string
   default = "solvestar.appliedaieng.com"

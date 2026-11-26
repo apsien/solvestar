@@ -22,7 +22,7 @@ resource "aws_acm_certificate" "this" {
   count                     = var.domain != "" ? 1 : 0
   provider                  = aws.us_east_1
   domain_name               = local.names.web
-  subject_alternative_names = [local.names.api, local.names.auth, local.names.analytics]
+  subject_alternative_names = concat([local.names.api, local.names.auth, local.names.analytics], var.redirect_names)
   validation_method         = "DNS"
   lifecycle {
     create_before_destroy = true
@@ -57,6 +57,19 @@ resource "aws_route53_record" "address" {
   alias {
     name                   = module.ingress.distributions[each.value[0]].domain_name
     zone_id                = module.ingress.distributions[each.value[0]].zone_id
+    evaluate_target_health = false
+  }
+}
+
+# The names that redirect to the web app (4.10), on its distribution.
+resource "aws_route53_record" "redirect" {
+  for_each = var.domain == "" ? {} : { for pair in setproduct(var.redirect_names, ["A", "AAAA"]) : "${pair[0]}-${pair[1]}" => pair }
+  zone_id  = data.aws_route53_zone.this[0].zone_id
+  name     = each.value[0]
+  type     = each.value[1]
+  alias {
+    name                   = module.ingress.distributions["web"].domain_name
+    zone_id                = module.ingress.distributions["web"].zone_id
     evaluate_target_health = false
   }
 }

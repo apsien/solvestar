@@ -33,6 +33,13 @@ variable "names" {
   default = {}
 }
 
+# Other names (4.10) that answer on the web address's distribution with a redirect to it, path
+# and query kept, e.g. the zone's plain name pointing at the demo. On the certificate too.
+variable "redirect_names" {
+  type    = list(string)
+  default = []
+}
+
 variable "certificate_arn" {
   type        = string
   default     = null
@@ -124,7 +131,7 @@ resource "aws_cloudfront_distribution" "this" {
   comment         = "${var.name} ${each.key}"
   price_class     = "PriceClass_100"
   is_ipv6_enabled = true
-  aliases         = contains(keys(var.names), each.key) ? [var.names[each.key]] : []
+  aliases         = contains(keys(var.names), each.key) ? concat([var.names[each.key]], each.key == "web" ? var.redirect_names : []) : []
   origin {
     origin_id   = "alb"
     domain_name = aws_lb.this.dns_name
@@ -170,6 +177,27 @@ resource "aws_lb_listener_rule" "address" {
   condition {
     host_header {
       values = [local.host[each.key]]
+    }
+  }
+}
+
+# The redirect names (4.10) go to the web address, with their path and query.
+resource "aws_lb_listener_rule" "redirect" {
+  count        = length(var.redirect_names) > 0 ? 1 : 0
+  listener_arn = aws_lb_listener.http.arn
+  priority     = 30
+  action {
+    type = "redirect"
+    redirect {
+      host        = local.host["web"]
+      protocol    = "HTTPS"
+      port        = "443"
+      status_code = "HTTP_301"
+    }
+  }
+  condition {
+    host_header {
+      values = var.redirect_names
     }
   }
 }

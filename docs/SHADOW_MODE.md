@@ -144,7 +144,7 @@ Prometheus, which stores these figures for Grafana, doesn't count the first even
 
 Stages are set by the store's **admins** in the console:
 
-1. Open the store's settings: `/console/<store>/settings` (locally http://localhost:3000/console/eastwind-outdoor/settings; on the demo https://demo.solvestar.appliedaieng.com/console/eastwind-outdoor/settings).
+1. Open the store's settings: `/console/<store>/settings` (locally http://localhost:3000/console/eastwind-outdoor/settings; on the demo https://app.solvestar.appliedaieng.com/console/eastwind-outdoor/settings).
 2. Under **Rollout stages**, each row has its own menu and **Save** button:
    - **All conversations (the default):** the store's default, for intents without a stage of their own.
    - A row per intent (Order status, Shipping delivery, Returns refunds, Damaged defective, Warranty, Order change cancel, Product question, Account, Other).

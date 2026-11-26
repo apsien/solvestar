@@ -139,6 +139,7 @@ module "ingress" {
   vpc_id          = module.network.vpc_id
   subnet_ids      = module.network.public_subnet_ids
   names           = local.names
+  redirect_names  = var.domain != "" ? var.redirect_names : []
   certificate_arn = var.domain != "" ? aws_acm_certificate_validation.this[0].certificate_arn : null
   targets = {
     web      = { port = 3000, health_path = "/" }

@@ -18,9 +18,9 @@ What SolveStar runs on AWS: every resource it creates, what each is for, how the
 
 | Environment | What it's for | Its web address | Usually |
 |---|---|---|---|
-| **demo** | Showing SolveStar: the demo storefronts with the chat widget, the console with demo users, email | https://demo.solvestar.appliedaieng.com | Created when needed (or kept running for a portfolio link) |
+| **demo** | Showing SolveStar: the demo storefronts with the chat widget, the console with demo users, email | https://app.solvestar.appliedaieng.com (https://solvestar.appliedaieng.com and the old https://demo.solvestar.appliedaieng.com redirect to it) | Created when needed (or kept running for a portfolio link) |
 | **staging** | Checking a release before production: CI's Deploy workflow puts a commit here and smoke-tests it | https://staging.solvestar.appliedaieng.com | Created for a release, destroyed after |
-| **production** | The production architecture (high availability), for promotions, load tests, and failure drills; in a customer deployment, the customer's live system | https://solvestar.appliedaieng.com | Created for tests, destroyed after |
+| **production** | The production architecture (high availability), for promotions, load tests, and failure drills; in a customer deployment, the customer's live system | https://production.solvestar.appliedaieng.com | Created for tests, destroyed after |
 
 All three hold demo data (the simulated store, the demo users); none serves real customers yet.
 
@@ -76,10 +76,10 @@ The same set in each environment, from the same code. Names use `<env>` for `dem
 | | Generated values | 11 | (Terraform only) | The random passwords and keys above; exist only in Terraform's state |
 | **Load balancer** | Application Load Balancer + listener | 1 + 1 | `solvestar-<env>`, port 80 | Receives CloudFront's requests and sends each to its service by host name |
 | | Target groups | 6 | `solvestar-<env>-web`, `-api`, `-keycloak`, `-mailpit`, `-grafana`, `-umami` | The services' containers behind each address, with health checks |
-| | Routing rules | 7 | | Web, api, sign-in, and analytics addresses to their services; Keycloak's admin pages blocked; Mailpit's inbox at `<api address>/mailpit`; Grafana at `<api address>/grafana` |
+| | Routing rules | 7 (demo 8) | | Web, api, sign-in, and analytics addresses to their services; Keycloak's admin pages blocked; Mailpit's inbox at `<api address>/mailpit`; Grafana at `<api address>/grafana`; in the demo, the redirect names to the web address |
 | **Public addresses** | CloudFront distributions | 4 | web, api, sign-in, analytics | HTTPS for visitors; nothing cached (the pages and api are dynamic); chat's replies stream through |
-| | ACM certificate + its validation | 1 + 1 | the environment's four names, in `us-east-1` | The HTTPS certificate; issued and renewed by AWS, free |
-| | Route 53 records | 12 | 4 for the certificate's validation, 8 for the names (an IPv4 and an IPv6 record each) | Point the names at CloudFront |
+| | ACM certificate + its validation | 1 + 1 | the environment's four names (and the demo's two redirect names), in `us-east-1` | The HTTPS certificate; issued and renewed by AWS, free |
+| | Route 53 records | 12 (demo 18) | 4 for the certificate's validation, 8 for the names (an IPv4 and an IPv6 record each); in the demo, 2 more for validation and 4 for the redirect names | Point the names at CloudFront |
 
 The services, for reference: `api` (chat and console endpoints), `worker` (Temporal workflows: approvals, email conversations, ingestion), `gateway` (the only one that calls the models), `eastwind` (the simulated store's systems), `web` (storefronts, chat widget, console), `temporal` (the workflow server), `keycloak` (console sign-in), `mailpit` (catches outgoing email until SES sends it: 4.5 part B), `observability` (one task: the OpenTelemetry collector, Prometheus with the alert rules, Alertmanager, Loki, Tempo, and Grafana with the dashboards, whose data lasts while the environment runs; and Umami, the site analytics, whose data is in the database and kept across environments by its export).
 
@@ -89,7 +89,7 @@ From each profile (`infra/terraform/environments/<env>.tfvars`):
 
 | | demo | staging | production |
 |---|---|---|---|
-| Addresses (web; api; sign-in; and analytics.<web address> for each) | `demo.solvestar.appliedaieng.com`; `api.demo…`; `auth.demo…` | `staging.solvestar.appliedaieng.com`; `api.staging…`; `auth.staging…` | `solvestar.appliedaieng.com`; `api.solvestar…`; `auth.solvestar…` |
+| Addresses (web; api; sign-in; and analytics.<web address> for each) | `app.solvestar.appliedaieng.com`; `api.app…`; `auth.app…` | `staging.solvestar.appliedaieng.com`; `api.staging…`; `auth.staging…` | `production.solvestar.appliedaieng.com`; `api.production…`; `auth.production…` |
 | Where the services run | Public subnets, each with a public IP (cheaper: no NAT) | as demo | Private subnets, behind NAT gateways |
 | Fargate | **Spot** (about 70% cheaper; AWS can reclaim a container, which ECS replaces within a minute or two) | Regular | Regular |
 | Copies of each service | 1 | 1 | 2 of api, gateway, and web; 1 of the others |
@@ -97,7 +97,7 @@ From each profile (`infra/terraform/environments/<env>.tfvars`):
 | Redis | `cache.t4g.micro`, one node | as demo | `cache.t4g.small`, a replica in the second zone with failover |
 | Logs kept | 3 days | 7 days | 30 days |
 | Created by | `make aws-up PROFILE=demo` | the **Deploy to staging** workflow, or `make aws-up PROFILE=staging` | the **Promote to production** workflow (only the commit staging runs), or `make aws-up PROFILE=production` |
-| Resources | 169 | 169 | 173 |
+| Resources | 176 | 169 | 177 |
 | Cost while up | ~$0.16/hour (~$3.90/day) | ~$0.28/hour (~$6.70/day) | ~$0.47/hour (~$11.30/day) |
 
 Costs while up come mostly from the load balancer (~$0.03/hour), public IPv4 addresses ($0.005/hour each: the containers' in demo and staging), the containers, the database and Redis, and in production the NAT gateways (~$0.09/hour). Umami (the site analytics) adds about $0.01 an hour to each, for the observability task's extra memory. When an environment is destroyed it costs nothing; the shared resources cost about $1.50 a month. These are estimates from AWS's list prices; the real figures are in Cost Explorer a day later.
@@ -108,12 +108,12 @@ Costs while up come mostly from the load balancer (~$0.03/hour), public IPv4 add
 
 | | Address |
 |---|---|
-| Demo storefronts (chat widget) | https://demo.solvestar.appliedaieng.com/demo/outdoor, https://demo.solvestar.appliedaieng.com/demo/home |
-| Console | https://demo.solvestar.appliedaieng.com/console (users `olivia`, `hiro`, `sam`, `ada`; the password: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text`) |
-| API health | https://api.demo.solvestar.appliedaieng.com/healthz (shows the deployed commit) |
-| Outgoing email (Mailpit) | https://api.demo.solvestar.appliedaieng.com/mailpit/ (user `mailpit`; the password: the same command with `solvestar/demo/mailpit`) |
-| Dashboards, traces, logs, alerts (Grafana) | https://api.demo.solvestar.appliedaieng.com/grafana/ (sign in as `sam` or `ada` with the console password) |
-| Site analytics (Umami): visitors, pages, countries, referrers, labelled links (`?utm_source=`), the chat widget's use | https://analytics.demo.solvestar.appliedaieng.com (user `admin`; the password: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/shared/analytics --query SecretString --output text`, `admin_password`). A read-only view to share: https://analytics.demo.solvestar.appliedaieng.com/share/ followed by that secret's `share_id` |
+| Demo storefronts (chat widget) | https://app.solvestar.appliedaieng.com/demo/outdoor, https://app.solvestar.appliedaieng.com/demo/home |
+| Console | https://app.solvestar.appliedaieng.com/console (users `olivia`, `hiro`, `sam`, `ada`; the password: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text`) |
+| API health | https://api.app.solvestar.appliedaieng.com/healthz (shows the deployed commit) |
+| Outgoing email (Mailpit) | https://api.app.solvestar.appliedaieng.com/mailpit/ (user `mailpit`; the password: the same command with `solvestar/demo/mailpit`) |
+| Dashboards, traces, logs, alerts (Grafana) | https://api.app.solvestar.appliedaieng.com/grafana/ (sign in as `sam` or `ada` with the console password) |
+| Site analytics (Umami): visitors, pages, countries, referrers, labelled links (`?utm_source=`), the chat widget's use | https://analytics.app.solvestar.appliedaieng.com (user `admin`; the password: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/shared/analytics --query SecretString --output text`, `admin_password`). A read-only view to share: https://analytics.app.solvestar.appliedaieng.com/share/ followed by that secret's `share_id` |
 
 **In the AWS console** (sign in first at https://console.aws.amazon.com; these links open the right region and redirect to your session. If AWS has moved a page, type the service's name in the console's search bar instead):
 

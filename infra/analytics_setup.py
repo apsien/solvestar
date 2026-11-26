@@ -1,7 +1,8 @@
 """Sets up Umami, the site analytics (4.9): its admin's password and SolveStar's website, with
 a fixed id that the web app is given (SOLVESTAR_ANALYTICS_WEBSITE_ID). Run by
 `make up-observability` locally and `make aws-up` on AWS; does nothing that's already done, so
-an Umami restored from an export is left as it is.
+an Umami restored from an export is left as it is, except for the website's domain, a label in
+Umami's dashboard, which follows the web app's address when that changes (4.10).
 
     uv run python infra/analytics_setup.py <Umami's address> <website id> <the web app's address>
 
@@ -64,12 +65,23 @@ def signed_in(umami: str, password: str) -> dict[str, str]:
 def ensure_website(
     umami: str, auth: dict[str, str], website_id: str, site: str, share_id: str | None
 ) -> bool:
-    """Creates the website unless it's there; True if it was created."""
+    """Creates the website unless it's there, or moves it to the site's domain; True if it was
+    created."""
     response = httpx2.get(
         f"{umami}/api/websites", headers=auth, params={"pageSize": 100}, timeout=10
     )
     response.raise_for_status()
-    if any(w["id"] == website_id for w in response.json()["data"]):
+    domain = urlsplit(site).hostname
+    website = next((w for w in response.json()["data"] if w["id"] == website_id), None)
+    if website:
+        if website["domain"] != domain:
+            httpx2.post(
+                f"{umami}/api/websites/{website_id}",
+                headers=auth,
+                json={"name": website["name"], "domain": domain},
+                timeout=10,
+            ).raise_for_status()
+            print(f"Analytics: SolveStar's website moved to {domain} in Umami")
         return False
     httpx2.post(
         f"{umami}/api/websites",
@@ -77,7 +89,7 @@ def ensure_website(
         json={
             "id": website_id,
             "name": "SolveStar",
-            "domain": urlsplit(site).hostname,
+            "domain": domain,
             "shareId": share_id,
         },
         timeout=10,

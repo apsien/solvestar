@@ -73,6 +73,18 @@ variable "redirect_names" {
   default = []
 }
 
+# A password published on the demo (4.11): the staff sign-ins but the admin's (olivia, hiro,
+# sam) and the inbox use it, and the tour and the home page show it. Empty: all random.
+variable "public_password" {
+  type    = string
+  default = ""
+
+  validation {
+    condition     = var.public_password == "" || var.environment == "demo"
+    error_message = "public_password is published, so it's allowed only on the demo."
+  }
+}
+
 variable "dns_zone" {
   type    = string
   default = "solvestar.appliedaieng.com"

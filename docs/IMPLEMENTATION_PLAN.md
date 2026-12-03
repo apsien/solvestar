@@ -2113,6 +2113,7 @@ Built in two parts, each on its own branch and merged separately:
 | 4.8 MCP for the store's systems | The store's orders, email, and helpdesk reached through MCP: the simulated store as an MCP server, an MCP adapter in the api beside the REST one; the model's tools and SolveStar's checks unchanged | The tests and evals pass with either adapter |
 | 4.9 Site analytics | Visitor counts for the shared sites, without cookies or names: visitors, countries, pages, referrers, labelled `?utm_source=` links (Umami in the observability task), kept across `aws-down` and `aws-up`; CloudFront's reports | The demo's public pages counted, the console not; the counts survive taking the demo down |
 | 4.10 Updated host addresses | The demo at `app.solvestar.appliedaieng.com`, production at `production.solvestar.appliedaieng.com`, the plain address redirecting to the demo | The demo works on its new addresses; the plain address redirects to it |
+| 4.11 A published password on the demo | One password for the demo's staff sign-ins (but the admin) and its inbox, set in `demo.tfvars` and shown on the tour and the home page; other environments unchanged | Visitors sign in and read codes without asking for a password; staging and production keep random passwords and show none |
 
 ### 4.1 Instrumentation: Done
 
@@ -2926,6 +2927,101 @@ Built in two parts, each on its own branch and merged separately:
   - The first `aws-up` failed at the last step, building the knowledge base: Voyage stopped answering embed calls within the route's 10 seconds, with the gateway's CPU at 7%. Running `aws-up` again finished.
   - The smoke test needs `IMAGE_TAG` when the working copy has changes, or it expects a `-dirty-` tag; step 3 now gives it.
   - `aws-down` stopped on four route-table associations when the Mac briefly couldn't resolve AWS's address. Running it again finished, keeping the site analytics' export from the first run.
+
+### 4.11 A published password on the demo
+
+**Scope:** visitors to the demo sign in to the console and Grafana, and read the one-time codes in the inbox, without asking the host for a password. The demo gets one fixed password, set in `demo.tfvars`, for the staff sign-ins `olivia`, `hiro`, and `sam` and for the inbox, and the tour (`/try`) and the home page show it. The admin, `ada`, keeps a random password of her own, given out by the host, so a visitor can't change a store's policy or rollout stages for everyone until the next reset. Staging and production are unchanged: random passwords, none shown. Planned after 4.10 (main at `5d080f3`).
+
+**Acceptance criteria:**
+- On the demo, `olivia`, `hiro`, and `sam` sign in to the console, and `sam` to Grafana, with the published password; the inbox opens with user `mailpit` and the same password; `ada` signs in only with her own password, from Secrets Manager.
+- The tour shows the password wherever it says to sign in or open the inbox, and the home page shows it under "For the support team"; the steps signed in as `ada` still say to ask the host.
+- With no published password (staging, production, locally), the tour and the home page read as now, and every password is random.
+
+**Design:**
+- **Terraform:** a new variable, `public_password` (empty by default; sensitive off, since it's published), set only in `demo.tfvars`.
+  - `infra/terraform/env/secrets.tf`: when it's set, the demo users' credentials and Mailpit's `ui_auth` use it instead of `random_password.demo_users` and `random_password.mailpit`. A new `random_password.demo_admin` is `ada`'s, chosen by username where the realm's users get their credentials; the `demo-users` secret gains `admin_password`. With the variable empty, `ada` gets the same random password as the others, as now.
+  - `infra/terraform/env/services.tf`: the web service gets `SOLVESTAR_PUBLIC_PASSWORD` only when the variable is set.
+  - A check (a variable validation) refuses `public_password` in any environment but `demo`.
+- **The tour:** `docs/TRY_SOLVESTAR.md` keeps saying to ask the host, in three fixed phrases: "the console password from your host" (staff), "the inbox password from your host" (Mailpit), and "the admin password from your host" (`ada`). The intro's "You need two things from your host" becomes a short **Passwords** paragraph in the same terms. The `/try` page, which already swaps the demo's addresses for the environment's own, also swaps the first two phrases for "the password `<password>`" when `SOLVESTAR_PUBLIC_PASSWORD` is set. The swap is a small function in `apps/web/src/lib/`, so its two cases (set and not set) are tested without a server.
+- **The home page:** under "For the support team", when the variable is set: "Sign in as `sam` (supervisor) or `olivia` (agent) with the password `<password>`." Nothing otherwise.
+- **`aws.sh status`:** unchanged; its line for the demo users' secret now also prints `admin_password`.
+- **Docs:** `docs/AWS_RESOURCES.md` (the demo's sign-ins), `docs/RUNNING.md` where it says where the passwords come from, and the variable in `demo.tfvars` with a comment that it's public.
+
+**Decisions for approval:**
+1. **`ada` keeps her own password** (decided 2026-12-02): only the admin can change settings, so publishing her password lets any visitor break the tour for the next one until the demo is reset.
+2. **The password itself is `try-solvestar`** (decided 2026-12-02). It's in `demo.tfvars` in git and on the site; it stays the same across `aws-up` runs until changed there.
+3. **Mailpit shares it**, with user `mailpit` (decided 2026-12-02): one password for visitors to remember. The inbox holds only emails to the made-up `@example.com` customers and the demo's alerts.
+
+**How to test** (the AWS CLI signed in: `aws login --profile solvestar --region us-east-2`; the demo is up from earlier and is taken down and brought up again, since Keycloak and Mailpit read their passwords only when they start):
+1. The checks:
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make check
+   make check-terraform
+   ```
+   Expect both to pass, including the web tests for the tour and the home page with and without a published password.
+2. The tour locally, without a published password (`make up` and `make run-api` running):
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make run-web
+   ```
+   Open http://localhost:3000/try. Expect "the console password from your host" and "the inbox password from your host", as now. Open http://localhost:3000. Expect no password under "For the support team". Stop it with Ctrl-C.
+3. The tour locally, with one:
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   SOLVESTAR_PUBLIC_PASSWORD=try-solvestar make run-web
+   ```
+   Open http://localhost:3000/try. Expect "the password `try-solvestar`" in place of both phrases, and the steps as `ada` still saying "the admin password from your host". Open http://localhost:3000. Expect "Sign in as `sam` (supervisor) or `olivia` (agent) with the password `try-solvestar`." Stop it with Ctrl-C.
+4. The images for this branch (the web app changes):
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make aws-push
+   ```
+5. Take the demo down, then bring it up with this branch (Terraform asks for `yes` each time):
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make aws-down PROFILE=demo
+   make aws-up PROFILE=demo
+   make aws-smoke PROFILE=demo
+   ```
+   Expect the smoke test to pass.
+6. The tour on the demo: open https://app.solvestar.appliedaieng.com/try. Expect the published password in the passwords paragraph and in the steps, and none for `ada`. Open https://app.solvestar.appliedaieng.com. Expect the line under "For the support team".
+7. Sign in with it: open https://app.solvestar.appliedaieng.com/console and sign in as `sam` with the published password. Expect the console. Open https://api.app.solvestar.appliedaieng.com/grafana/. Expect Grafana, signed in as `sam`.
+8. The inbox: open https://api.app.solvestar.appliedaieng.com/mailpit/ and sign in as `mailpit` with the published password. Expect the inbox.
+9. `ada`: sign out of the console at https://app.solvestar.appliedaieng.com/console, and sign in as `ada` with the published password. Expect "Invalid username or password." Then print her own password:
+   ```
+   aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text
+   ```
+   and sign in as `ada` with its `admin_password`. Expect the console, with **Settings**.
+10. Production still random, creating nothing:
+    ```
+    cd ~/code/applied-ai-projects/claude/customer-support-agent/infra/terraform
+    terraform -chdir=env init -input=false -reconfigure -backend-config="bucket=solvestar-tfstate-$(aws sts get-caller-identity --profile solvestar --region us-east-2 --query Account --output text)" -backend-config="key=env/production.tfstate" -backend-config="region=us-east-2"
+    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=5d080f3 > "$TMPDIR/production-plan.txt"
+    grep -c 'SOLVESTAR_PUBLIC_PASSWORD' "$TMPDIR/production-plan.txt"
+    grep '^Plan:' "$TMPDIR/production-plan.txt"
+    ```
+    Expect `0`, and a plan that only adds (production isn't up).
+11. The check against other environments: the same plan with the variable set, which Terraform should refuse:
+    ```
+    cd ~/code/applied-ai-projects/claude/customer-support-agent/infra/terraform
+    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=5d080f3 -var=public_password=try-solvestar 2>&1 | grep -i -m1 'only on the demo'
+    ```
+    Expect the validation's message.
+
+The demo stays up afterwards, for the video; `make aws-down PROFILE=demo` when it's no longer needed.
+
+**Not included:** one-click sign-in (a change to the console's sign-in path); a separate inbox password; showing the password on Keycloak's sign-in page.
+
+**Cost:** no model calls beyond the knowledge-base ingest at `aws-up`, a few cents. The demo for about an hour, about $0.16, plus `aws-push`'s images. About 2 hours of work.
+
+**Results** (`feat/demo-password`, 2026-12-03):
+- **Built as designed.** `docs/RUNNING.md` didn't name the demo's passwords, so it's unchanged; `docs/AWS_RESOURCES.md` gives the demo's sign-ins with the published password and `ada`'s own.
+- **Locally:** `make check-terraform` passed, and the web app's tests for the tour and the home page, with and without a published password. `make check` ran on a heavily loaded Mac (a load average near 100 on 10 cores): the Python suite stopped on a Temporal workflow test's 60-second timeout, and 10 web tests timed out. Every test that failed passed when run again on its own, the workflow tests in 8 seconds; this item changes no Python.
+- **On AWS (demo, about $0.20):** the steps above passed: the smoke test; the password on the tour and the home page, with the steps as `ada` still asking the host; `sam` in the console and Grafana, and the inbox, with it; `ada` refused with it and signed in with her own. Production's `terraform plan` had no `SOLVESTAR_PUBLIC_PASSWORD`, and the same plan with `public_password` set was refused by the validation.
+- **Met while testing, not caused by this item:**
+  - `aws-down` stopped on a subnet's network interfaces when the Mac couldn't resolve AWS's address (it asks the router, which forwards to 8.8.8.8 and can drop some of a burst of lookups). Running it again finished.
+  - `aws-push` stopped after the first of its six images, so `aws-up` failed at seeding the store, unable to pull its image. Running `aws-push` again fails at once, since ECR's tags can't be overwritten; the other five were pushed with the same build commands by hand, and `aws-up` again finished. A follow-up: skip images already in ECR, so a second `aws-push` finishes the job.
 
 ## Phase 5: Rollout and release safety
 

@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
+
 import { expect, test } from "@playwright/test";
+
+import { withPublicPassword } from "../../src/lib/public-password";
 
 // The home page and the tour (/try, docs/TRY_SOLVESTAR.md), with this environment's addresses
 // in place of the demo's: the site's own, the api's (here the mock), and the local inbox.
@@ -45,4 +49,32 @@ test("the tour shows the guide with this environment's addresses", async ({ page
     "http://localhost:3001/",
   );
   expect(await page.content()).not.toContain("app.solvestar.appliedaieng.com");
+});
+
+// The test server publishes "test-password", as the demo publishes its own (4.11).
+test("the demo's published password is on the home page and the tour, but not ada's", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await expect(page.getByText("Sign in as sam (supervisor) or olivia (agent)")).toContainText(
+    "test-password",
+  );
+
+  await page.goto("/try");
+  const text = await page.locator("main").innerText();
+  expect(text).toContain("the password test-password");
+  expect(text).not.toContain("the console password from your host");
+  expect(text).not.toContain("the inbox password from your host");
+  expect(text).toContain("sign in as ada with the admin password from your host");
+});
+
+test("without a published password, the tour says to ask the host", () => {
+  const guide = readFileSync("../../docs/TRY_SOLVESTAR.md", "utf8");
+
+  expect(withPublicPassword(guide, undefined)).toBe(guide);
+  expect(guide.match(/the console password from your host/g)).toHaveLength(6);
+  expect(guide.match(/the inbox password from your host/g)).toHaveLength(4);
+  // Every mention of a password from the host is one of the three phrases.
+  expect(guide.match(/from your host/g)).toHaveLength(13);
+  expect(withPublicPassword(guide, "x")).not.toContain("the console password from your host");
 });

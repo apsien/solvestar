@@ -14,10 +14,10 @@ test("the public pages are counted, through the app's own address", async ({ pag
 
   await script;
   await expect.poll(() => counted(page)).toEqual(["/"]);
-  await expect(page.getByText("Visits to these pages are counted, without cookies")).toBeVisible();
 
   await page.goto("/try?utm_source=test-link");
   await expect.poll(() => counted(page)).toEqual(["/try"]);
+  await expect(page.getByText("Visits to these pages are counted, without cookies")).toBeVisible();
   expect(await page.context().cookies()).toEqual([]);
 });
 

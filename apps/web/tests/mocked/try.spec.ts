@@ -11,7 +11,18 @@ test("the home page introduces SolveStar and links to the tour", async ({ page }
   await page.goto("/");
 
   await expect(page.getByRole("heading", { name: "SolveStar", level: 1 })).toBeVisible();
-  await expect(page.getByText("This is a live demo with two pretend stores")).toBeVisible();
+  await expect(page.getByText("AI customer support for online stores")).toBeVisible();
+  const video = page.getByRole("link", { name: "Video Walkthrough" });
+  await expect(video).toHaveAttribute("href", "https://youtu.be/Qm2rES4doyc");
+  await expect(video).toHaveAttribute("target", "_blank");
+  for (const item of [
+    "Answers customers' queries (returns, refunds, etc.)",
+    "Processes customer requests within the store's rules",
+    "Hands over to the support team when required",
+  ]) {
+    await expect(page.getByText(item)).toBeVisible();
+  }
+  await expect(page.getByText("This is a live demo with two stores")).toBeVisible();
   await expect(page.getByRole("link", { name: "Eastwind Outdoor" })).toHaveAttribute(
     "href",
     "/demo/outdoor",

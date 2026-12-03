@@ -2114,6 +2114,7 @@ Built in two parts, each on its own branch and merged separately:
 | 4.9 Site analytics | Visitor counts for the shared sites, without cookies or names: visitors, countries, pages, referrers, labelled `?utm_source=` links (Umami in the observability task), kept across `aws-down` and `aws-up`; CloudFront's reports | The demo's public pages counted, the console not; the counts survive taking the demo down |
 | 4.10 Updated host addresses | The demo at `app.solvestar.appliedaieng.com`, production at `production.solvestar.appliedaieng.com`, the plain address redirecting to the demo | The demo works on its new addresses; the plain address redirects to it |
 | 4.11 A published password on the demo | One password for the demo's staff sign-ins (but the admin) and its inbox, set in `demo.tfvars` and shown on the tour and the home page; other environments unchanged | Visitors sign in and read codes without asking for a password; staging and production keep random passwords and show none |
+| 4.12 The home page | The star, name and tagline, links to the walkthrough video and the tour, what SolveStar does, the demo's stores as cards, and the console | A visitor sees what SolveStar is and can watch the video or take the tour from the first screen |
 
 ### 4.1 Instrumentation: Done
 
@@ -3022,6 +3023,59 @@ The demo stays up afterwards, for the video; `make aws-down PROFILE=demo` when i
 - **Met while testing, not caused by this item:**
   - `aws-down` stopped on a subnet's network interfaces when the Mac couldn't resolve AWS's address (it asks the router, which forwards to 8.8.8.8 and can drop some of a burst of lookups). Running it again finished.
   - `aws-push` stopped after the first of its six images, so `aws-up` failed at seeding the store, unable to pull its image. Running `aws-push` again fails at once, since ECR's tags can't be overwritten; the other five were pushed with the same build commands by hand, and `aws-up` again finished. A follow-up: skip images already in ECR, so a second `aws-push` finishes the job.
+
+### 4.12 The home page
+
+**Scope:** a home page that introduces SolveStar at a glance and links to the walkthrough video (on YouTube, unlisted: https://youtu.be/Qm2rES4doyc), for visitors who come from a link while the demo is up.
+
+**Acceptance criteria:**
+- The home page shows SolveStar's star and name, the tagline "AI customer support for online stores", and a "Video Walkthrough" button, opening the video on YouTube in a new tab.
+- A "What it does" section with three items: "Answers customers' queries (returns, refunds, etc.)", "Processes customer requests within the store's rules", and "Hands over to the support team when required".
+- The demo's stores, as cards linking to `/demo/outdoor` and `/demo/home`, under "This is a live demo with two stores", and that the customers and orders are made up and the AI is real.
+- "For the support team": the console link, and "Sign in as `sam` (supervisor) or `olivia` (agent) with" the published password when there is one, or "the console password from your host" when there isn't.
+- A "Take the tour" button at the bottom, opening `/try`.
+- No line about visits being counted on the home page (they still are); the tour keeps it.
+- It reads well at phone width, with no sideways scrolling.
+
+**Design:**
+- `apps/web/src/app/page.tsx` only: the site's existing colours, fonts and button style; the star as the same character as the video's cards. No new dependencies, images or third-party scripts: the video is a plain link, not an embedded player.
+- The video's address in one constant in the page.
+- `apps/web/tests/mocked/try.spec.ts`: the home page test also checks the tagline, the three items, and the video link's address and new tab.
+- `apps/web/tests/mocked/analytics.spec.ts`: the line about visits being counted is checked on the tour instead of the home page.
+
+**Decisions for approval:**
+1. **No still from the video** (decided 2026-12-03): the button is enough.
+2. **The video is linked from the home page only,** not from the tour.
+
+**How to test** (`make up` and `make run-api` running, for the local site):
+1. The checks:
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make check
+   ```
+   Expect it to pass, including the web tests for the home page.
+2. The home page locally, without a published password:
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make run-web
+   ```
+   Open http://localhost:3000. Expect the star, "SolveStar", "AI customer support for online stores", the "Video Walkthrough" button, the three items under "What it does", "This is a live demo with two stores", the two store cards, "Sign in as `sam` (supervisor) or `olivia` (agent) with the console password from your host." under "For the support team", "Take the tour" at the bottom, and no line about visits being counted. Click "Video Walkthrough". Expect https://youtu.be/Qm2rES4doyc in a new tab. Click "Take the tour". Expect http://localhost:3000/try. Stop it with Ctrl-C.
+3. The home page locally, with a published password:
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   SOLVESTAR_PUBLIC_PASSWORD=try-solvestar make run-web
+   ```
+   Open http://localhost:3000. Expect "Sign in as `sam` (supervisor) or `olivia` (agent) with the password `try-solvestar`." under "For the support team". Stop it with Ctrl-C.
+4. Phone width: with `make run-web` running, open http://localhost:3000 in Chrome, open the developer tools (Cmd-Option-I), turn on the device toolbar (Cmd-Shift-M), and pick "iPhone 12 Pro". Expect the items and cards stacked, and no sideways scrolling.
+
+**Not included:** deploying to the demo, which waits for the `aws-push` fix (it fails when an image's tag is already in ECR); an embedded player or a still from the video.
+
+**Cost:** no model calls or cloud resources. About 1 hour of work.
+
+**Results** (`feat/home-page`, 2026-12-03):
+- **Built as designed,** with these changes while testing: the video button reads "Video Walkthrough"; "Take the tour" moved to the bottom; "two stores" in place of "two pretend stores"; no line about visits being counted on the home page; the sign-in line always shown, with "the console password from your host" when no password is published; a darker grey for the secondary text and medium weight for the three items, on the home page only.
+- **Locally:** the home page and analytics tests passed. Full runs of `make web-check` on a heavily loaded Mac (load average about 190) each failed one different test elsewhere on a 5-second timeout (the console's takeover, the storefront's chat widget), each passing on its own.
+- **Not deployed:** the demo shows the old home page until the `aws-push` fix.
 
 ## Phase 5: Rollout and release safety
 

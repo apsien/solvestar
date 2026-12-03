@@ -73,7 +73,7 @@ The same set in each environment, from the same code. Names use `<env>` for `dem
 | **Permissions** (IAM) | Roles | 20 | `solvestar-<env>-<service>-execution`, `solvestar-<env>-<service>-task`, and `solvestar-<env>-analytics-execution`, `-analytics-task` | Execution role: lets ECS pull the image and read that service's secrets. Task role: what the service's own code may do in AWS (the gateway's: calling Claude on Bedrock; the analytics tasks': reading and writing that environment's export only) |
 | | Role policies + managed-policy links | 12 + 10 | `read-secrets`, `task`; AWS's `AmazonECSTaskExecutionRolePolicy` | The permissions themselves |
 | **Secrets** | Secrets Manager secrets + their values | 10 + 10 | `solvestar/<env>/db`, `gateway-key`, `pii-key`, `email-webhook`, `eastwind-mcp`, `console`, `keycloak`, `demo-users`, `mailpit`, `grafana` | Generated for each environment: database password and URLs, service keys, the PII encryption key, the simulated store's MCP token (4.8), the console's secrets, Keycloak's realm and admin password, the demo users' and Mailpit's passwords, Grafana's admin password and Keycloak client secret. Deleted at once with the environment |
-| | Generated values | 11 | (Terraform only) | The random passwords and keys above; exist only in Terraform's state |
+| | Generated values | 11 (12 on the demo: `ada`'s own password) | (Terraform only) | The random passwords and keys above; exist only in Terraform's state |
 | **Load balancer** | Application Load Balancer + listener | 1 + 1 | `solvestar-<env>`, port 80 | Receives CloudFront's requests and sends each to its service by host name |
 | | Target groups | 6 | `solvestar-<env>-web`, `-api`, `-keycloak`, `-mailpit`, `-grafana`, `-umami` | The services' containers behind each address, with health checks |
 | | Routing rules | 7 (demo 8) | | Web, api, sign-in, and analytics addresses to their services; Keycloak's admin pages blocked; Mailpit's inbox at `<api address>/mailpit`; Grafana at `<api address>/grafana`; in the demo, the redirect names to the web address |
@@ -109,10 +109,10 @@ Costs while up come mostly from the load balancer (~$0.03/hour), public IPv4 add
 | | Address |
 |---|---|
 | Demo storefronts (chat widget) | https://app.solvestar.appliedaieng.com/demo/outdoor, https://app.solvestar.appliedaieng.com/demo/home |
-| Console | https://app.solvestar.appliedaieng.com/console (users `olivia`, `hiro`, `sam`, `ada`; the password: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text`) |
+| Console | https://app.solvestar.appliedaieng.com/console (users `olivia`, `hiro`, `sam` with the published password, `try-solvestar` in `demo.tfvars`, shown on the tour and the home page; `ada` with her own: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/demo/demo-users --query SecretString --output text`, `admin_password`) |
 | API health | https://api.app.solvestar.appliedaieng.com/healthz (shows the deployed commit) |
-| Outgoing email (Mailpit) | https://api.app.solvestar.appliedaieng.com/mailpit/ (user `mailpit`; the password: the same command with `solvestar/demo/mailpit`) |
-| Dashboards, traces, logs, alerts (Grafana) | https://api.app.solvestar.appliedaieng.com/grafana/ (sign in as `sam` or `ada` with the console password) |
+| Outgoing email (Mailpit) | https://api.app.solvestar.appliedaieng.com/mailpit/ (user `mailpit`; the published password) |
+| Dashboards, traces, logs, alerts (Grafana) | https://api.app.solvestar.appliedaieng.com/grafana/ (sign in as `sam` with the published password, or `ada` with her own) |
 | Site analytics (Umami): visitors, pages, countries, referrers, labelled links (`?utm_source=`), the chat widget's use | https://analytics.app.solvestar.appliedaieng.com (user `admin`; the password: `aws secretsmanager get-secret-value --profile solvestar --region us-east-2 --secret-id solvestar/shared/analytics --query SecretString --output text`, `admin_password`). A read-only view to share: https://analytics.app.solvestar.appliedaieng.com/share/ followed by that secret's `share_id` |
 
 **In the AWS console** (sign in first at https://console.aws.amazon.com; these links open the right region and redirect to your session. If AWS has moved a page, type the service's name in the console's search bar instead):

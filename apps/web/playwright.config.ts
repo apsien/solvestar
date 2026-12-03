@@ -51,6 +51,8 @@ export default defineConfig({
             CONSOLE_SESSION_SECRET: "test-session-secret-0123456789abcdef",
             SOLVESTAR_ANALYTICS_WEBSITE_ID: "test-website",
             SOLVESTAR_ANALYTICS_URL: `${MOCK_API}/umami`,
+            // As on the demo (4.11); the tour without one is tested on its own (try.spec.ts).
+            SOLVESTAR_PUBLIC_PASSWORD: "test-password",
           },
         },
       ],

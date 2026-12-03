@@ -153,7 +153,7 @@ for name, url in json.load(sys.stdin).items():
     --services $(output "$1" services | python3 -c 'import json,sys; print(" ".join(json.load(sys.stdin)))') \
     --query 'services[].[serviceName, runningCount, desiredCount]' --output text |
     awk '{printf "  %-9s %s of %s running\n", $1, $2, $3}'
-  echo "Demo users' password: aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/$1/demo-users --query SecretString --output text"
+  echo "Demo users' password (ada's, if different: admin_password): aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/$1/demo-users --query SecretString --output text"
   echo "Mailpit's (user mailpit): aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/$1/mailpit --query SecretString --output text"
   echo "Umami's (user admin; the share link is <analytics>/share/<share_id>): aws secretsmanager get-secret-value --profile ${AWS_PROFILE:-solvestar} --region $AWS_REGION --secret-id solvestar/shared/analytics --query SecretString --output text"
 }

@@ -15,3 +15,4 @@ redis_node_type          = "cache.t4g.micro"
 log_retention_days       = 3
 domain                   = "app.solvestar.appliedaieng.com"
 redirect_names           = ["solvestar.appliedaieng.com", "demo.solvestar.appliedaieng.com"]
+public_password          = "try-solvestar" # published on the site (4.11): staff sign-ins but ada's, and the inbox

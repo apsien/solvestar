@@ -52,6 +52,14 @@ resource "random_password" "mailpit" {
   special = false
 }
 
+# With a published password (4.11), the admin (ada) keeps one of her own, so a visitor can't
+# change a store's settings.
+resource "random_password" "demo_admin" {
+  count   = var.public_password != "" ? 1 : 0
+  length  = 20
+  special = false
+}
+
 # Grafana (4.6): its own admin, never used to sign in (sign-in is through Keycloak), and its
 # Keycloak client's secret.
 resource "random_password" "grafana_admin" {
@@ -75,6 +83,11 @@ locals {
   # Plain postgresql:// for Umami (4.9) and pg_dump / pg_restore (analytics.tf).
   db_libpq_url = "postgresql://solvestar:${random_password.db.result}@${local.db_host}:5432"
   pii_key      = replace(replace(random_bytes.pii_key.base64, "+", "-"), "/", "_")
+
+  # The demo users' and the inbox's passwords: published on the demo (4.11), random elsewhere.
+  staff_password   = var.public_password != "" ? var.public_password : random_password.demo_users.result
+  admin_password   = var.public_password != "" ? random_password.demo_admin[0].result : random_password.demo_users.result
+  mailpit_password = var.public_password != "" ? var.public_password : random_password.mailpit.result
 
   # The local realm (users, groups, client), with this environment's addresses and passwords.
   local_realm = jsondecode(file("${path.module}/../../compose/keycloak/solvestar-realm.json"))
@@ -114,7 +127,11 @@ locals {
     }])
     users = [
       for u in local.local_realm.users : merge(u, {
-        credentials = [{ type = "password", value = random_password.demo_users.result, temporary = false }]
+        credentials = [{
+          type      = "password"
+          value     = u.username == "ada" ? local.admin_password : local.staff_password
+          temporary = false
+        }]
       })
     ]
   })
@@ -142,8 +159,8 @@ locals {
       admin_password = random_password.keycloak_admin.result
       realm          = jsonencode(local.realm)
     }
-    demo-users = { password = random_password.demo_users.result }
-    mailpit    = { ui_auth = "mailpit:${random_password.mailpit.result}" }
+    demo-users = { password = local.staff_password, admin_password = local.admin_password }
+    mailpit    = { ui_auth = "mailpit:${local.mailpit_password}" }
     grafana = {
       admin_password = random_password.grafana_admin.result
       client_secret  = random_password.grafana_client.result

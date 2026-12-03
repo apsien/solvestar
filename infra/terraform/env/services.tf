@@ -181,7 +181,7 @@ module "web" {
   port             = 3000
   desired_count    = var.running ? var.replicas : 0
   target_group_arn = module.ingress.target_group_arns.web
-  environment = {
+  environment = merge({
     SOLVESTAR_API_URL     = local.urls.api
     SOLVESTAR_INBOX_URL   = "${local.urls.api}/mailpit/" # the tour's links (/try)
     SOLVESTAR_GRAFANA_URL = "${local.urls.api}/grafana/"
@@ -190,7 +190,10 @@ module "web" {
     SOLVESTAR_ANALYTICS_URL        = "http://${local.host.observability}:${local.umami_port}"
     CONSOLE_OIDC_ISSUER            = "${local.urls.auth}/realms/solvestar"
     CONSOLE_OIDC_CLIENT_ID         = "solvestar-console"
-  }
+    },
+    # The demo's published password (4.11), shown on the tour and the home page.
+    var.public_password != "" ? { SOLVESTAR_PUBLIC_PASSWORD = var.public_password } : {},
+  )
   secrets = {
     CONSOLE_SESSION_SECRET     = "${local.secret_ref.console}:session_secret::"
     CONSOLE_OIDC_CLIENT_SECRET = "${local.secret_ref.console}:client_secret::"

@@ -1,7 +1,8 @@
 // "Try SolveStar": the guided tour of the demo (docs/TRY_SOLVESTAR.md), shown on the site.
 // The guide is written with the demo's addresses; they're replaced with this environment's
 // own (the site's address, the api's, the inbox's, and Grafana's), so staging and production link to
-// themselves. Read at request time: the image carries the file next to the app.
+// themselves. On the demo, its published password replaces asking the host (4.11). Read at
+// request time: the image carries the file next to the app.
 
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,6 +15,7 @@ import remarkGfm from "remark-gfm";
 import { Analytics } from "@/components/analytics";
 import { apiUrl } from "@/lib/chat";
 import { originOf } from "@/lib/console/origin";
+import { publicPassword, withPublicPassword } from "@/lib/public-password";
 
 export const metadata = { title: "Try SolveStar" };
 
@@ -57,11 +59,14 @@ export default async function TrySolveStar() {
   const api = apiUrl();
   const inbox = process.env.SOLVESTAR_INBOX_URL ?? "http://localhost:8025/";
   const grafana = process.env.SOLVESTAR_GRAFANA_URL ?? "http://localhost:3001/";
-  const guide = (await readFile(GUIDE, "utf8"))
-    .replaceAll(DEMO_INBOX, inbox)
-    .replaceAll(DEMO_GRAFANA, grafana)
-    .replaceAll(DEMO_API, api)
-    .replaceAll(DEMO_WEB, web);
+  const guide = withPublicPassword(
+    (await readFile(GUIDE, "utf8"))
+      .replaceAll(DEMO_INBOX, inbox)
+      .replaceAll(DEMO_GRAFANA, grafana)
+      .replaceAll(DEMO_API, api)
+      .replaceAll(DEMO_WEB, web),
+    publicPassword(),
+  );
 
   return (
     <main className="mx-auto max-w-3xl px-4 py-12">

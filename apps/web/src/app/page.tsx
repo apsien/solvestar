@@ -1,9 +1,13 @@
 import Link from "next/link";
+import { connection } from "next/server";
 
 import { Analytics } from "@/components/analytics";
 import { DEMO_STORES } from "@/lib/demo-stores";
+import { publicPassword } from "@/lib/public-password";
 
-export default function Home() {
+export default async function Home() {
+  await connection(); // the password is the running environment's, not the build's
+  const password = publicPassword();
   return (
     <main className="mx-auto max-w-xl px-4 py-16">
       <h1 className="mb-2 text-2xl font-semibold">SolveStar</h1>
@@ -41,6 +45,12 @@ export default function Home() {
           The console
         </Link>
       </p>
+      {password && (
+        <p className="mt-2 text-muted-foreground">
+          Sign in as <code>sam</code> (supervisor) or <code>olivia</code> (agent) with the
+          password <code>{password}</code>.
+        </p>
+      )}
       <Analytics notice />
     </main>
   );

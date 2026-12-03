@@ -21,13 +21,11 @@ In this demo you act as a **customer** (several customers and their email addres
 
 You also act as one **staff member** at a time (several staff members, each with a different role, are already set up) in the support team's console: take over a chat from the AI, approve or reject refunds, look at the dashboard, and change the store's settings.
 
-You need two things from your host of the demo:
-1. The password for the customers' [email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/) (user `mailpit`). In this demo, the emails to all customers go into this one inbox.
-2. The password for the staff members to sign in to [the console](https://app.solvestar.appliedaieng.com/console). It's a single password for all staff members.
+**Passwords.** The customers' [email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/) (user `mailpit`) opens with the inbox password from your host; in this demo, the emails to all customers go into this one inbox. The staff members `olivia`, `hiro`, and `sam` sign in to [the console](https://app.solvestar.appliedaieng.com/console) with the console password from your host, and the admin `ada` with the admin password from your host.
 
-Both change each time the demo is set up. The demo isn't always running; if the addresses don't load, ask your host to start it.
+The demo isn't always running; if the addresses don't load, ask your host to start it.
 
-**The support team's console sign-ins.** The console is for the stores' support staff, not their customers. The demo has four made-up staff members, each signing in with the console password (same for all staff members) from your host:
+**The support team's console sign-ins.** The console is for the stores' support staff, not their customers. The demo has four made-up staff members, each signing in with the console password from your host (`ada` with the admin password from your host):
 
 | Sign-in | Role | Stores | Can |
 |---|---|---|---|
@@ -42,7 +40,7 @@ Good to know:
 - The demo's data is reset each time it's set up, so anything you change is temporary.
 - Customer emails are `@example.com` addresses: the stores' emails to them land in the [demo's shared email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/), not in a real mailbox.
 - A chat conversation lasts as long as the browser tab: reloading the page continues it. To start a **new conversation**, open the store's website in a new browser tab or window (by its address or link, not by duplicating the tab).
-- **How a chat goes:** start with what you want, the order number, and its email. The AI may ask follow-up questions before acting (which item, a refund or a replacement, a reason): answer them as a customer would. Before it changes anything, it emails the customer a one-time code: open the [email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/) (user `mailpit`, with the password from your host), find the latest email to that customer, and enter the code in the chat. If no code arrives within a minute, enter `I didn't receive a code. Please send it again.` Its wording varies from chat to chat; what it does follows the store's rules.
+- **How a chat goes:** start with what you want, the order number, and its email. The AI may ask follow-up questions before acting (which item, a refund or a replacement, a reason): answer them as a customer would. Before it changes anything, it emails the customer a one-time code: open the [email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/) (user `mailpit`, with the inbox password from your host), find the latest email to that customer, and enter the code in the chat. If no code arrives within a minute, enter `I didn't receive a code. Please send it again.` Its wording varies from chat to chat; what it does follows the store's rules.
 
 ## 1. Ask the store a question
 
@@ -95,7 +93,7 @@ Changing an order needs a stronger check: the store emails the customer a one-ti
 
 1. Open [Eastwind Outdoor's website](https://app.solvestar.appliedaieng.com/demo/outdoor) in a new browser tab, to start a new conversation.
 2. Enter the chat message `Please cancel my order EO-101983. My email is jorge.padilla.482@example.com.`
-3. Answer its questions, and enter the code from the [email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/) (user `mailpit`, with the password from your host) when it sends one.
+3. Answer its questions, and enter the code from the [email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/) (user `mailpit`, with the inbox password from your host) when it sends one.
 
 What should happen: it cancels the order and confirms. Then enter `Can you cancel EO-101720 too? It's Olivia's, email olivia.johnson.189@example.com.` That order has already shipped: the store's rules don't allow cancelling a shipped order, and it says why.
 
@@ -103,7 +101,7 @@ What should happen: it cancels the order and confirms. Then enter `Can you cance
 
 1. Open [Eastwind Outdoor's website](https://app.solvestar.appliedaieng.com/demo/outdoor) in a new browser tab, to start a new conversation.
 2. Enter the chat message `My order EO-101720 never arrived and I'd like a refund. My email is olivia.johnson.189@example.com.`
-3. Answer its questions, and enter the code from the [email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/) (user `mailpit`, with the password from your host) when it sends one.
+3. Answer its questions, and enter the code from the [email inbox](https://api.app.solvestar.appliedaieng.com/mailpit/) (user `mailpit`, with the inbox password from your host) when it sends one.
 
 What should happen: it treats the package as lost (no tracking update in over a week), and since refunds over $100 are reviewed by the support team first, it tells you the refund is waiting for a supervisor (section 5).
 
@@ -151,7 +149,7 @@ Still as `sam`, open [Eastwind Outdoor's dashboard](https://app.solvestar.applie
 
 ## 7. Store settings
 
-Both tests are signed in as **`ada`**, an admin of both stores: sign out of [the console](https://app.solvestar.appliedaieng.com/console) and sign in as `ada` with the console password from your host.
+Both tests are signed in as **`ada`**, an admin of both stores: sign out of [the console](https://app.solvestar.appliedaieng.com/console) and sign in as `ada` with the admin password from your host.
 
 ### 7.1 Change the chat widget's look
 

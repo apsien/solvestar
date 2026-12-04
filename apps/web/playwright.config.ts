@@ -4,7 +4,8 @@ import { defineConfig, devices } from "@playwright/test";
 // - mocked: the widget and the console against canned api responses (tests/mocked). A test
 //   server on :3150 with a stand-in api on :3199 (tests/mock-api.mjs) for the calls the
 //   Next.js server makes: the widget lookup (proxy.ts), the console's sign-in and endpoints.
-//   The browser's chat calls are intercepted by each test. No models, no cost.
+//   The browser's chat calls are intercepted by each test. No models, no cost. It runs after
+//   warm-up (tests/warm-up), which opens the widget once so that its first compile isn't in a test.
 // - live: a real conversation per brand against the running stack (tests/live), on :3000
 //   (the origin the tenants allow). Run with `make e2e-live`.
 const live = process.env.SOLVESTAR_LIVE === "1";
@@ -19,8 +20,18 @@ export default defineConfig({
   use: { trace: "retain-on-failure" },
   projects: [
     {
+      name: "warm-up",
+      testDir: "tests/warm-up",
+      testMatch: /.*\.setup\.ts/,
+      timeout: 90_000,
+      use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3150" },
+    },
+    {
       name: "mocked",
       testDir: "tests/mocked",
+      dependencies: ["warm-up"],
+      // 10 seconds for each check: the dev server compiles each console action on its first use.
+      expect: { timeout: 10_000 },
       use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3150" },
     },
     {

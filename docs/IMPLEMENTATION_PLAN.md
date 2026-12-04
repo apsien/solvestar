@@ -2115,6 +2115,7 @@ Built in two parts, each on its own branch and merged separately:
 | 4.10 Updated host addresses | The demo at `app.solvestar.appliedaieng.com`, production at `production.solvestar.appliedaieng.com`, the plain address redirecting to the demo | The demo works on its new addresses; the plain address redirects to it |
 | 4.11 A published password on the demo | One password for the demo's staff sign-ins (but the admin) and its inbox, set in `demo.tfvars` and shown on the tour and the home page; other environments unchanged | Visitors sign in and read codes without asking for a password; staging and production keep random passwords and show none |
 | 4.12 The home page | The star, name and tagline, links to the walkthrough video and the tour, what SolveStar does, the demo's stores as cards, and the console | A visitor sees what SolveStar is and can watch the video or take the tour from the first screen |
+| 4.13 The project page | A page at `solvestar.appliedaieng.com`, on GitHub Pages: the video, what SolveStar does, the demo's stores and sign-in, and links to the tour and the source | One link to the main page, up whether or not the demo is |
 
 ### 4.1 Instrumentation: Done
 
@@ -3088,6 +3089,83 @@ The demo stays up afterwards, for the video; `make aws-down PROFILE=demo` when i
 | 5.1 Shadow mode and rollout stages | A rollout stage per store and intent (`off`, `shadow`, `production`); in shadow, the AI works each conversation without delivering anything, a person answers, and the two are compared (DESIGN.md §4.4, §10; FLOWS.md F8) | A shadowed conversation reaches the customer only through a person; the shadow report shows the agreement rate per intent against the 90% target (Project Plan §3) |
 
 The other items (assist and canary, the traffic simulator, release safety, the demo) are planned when they're next.
+
+### 4.13 The project page
+
+**Scope:** a page about SolveStar at `https://solvestar.appliedaieng.com`, the one link to the main page, served by GitHub Pages from this repository, so it stays up whatever state the demo is in. It carries the home page's content (4.12) and links to the video, the demo's tour, the console, and the source. The demo's own home page at `app.solvestar.appliedaieng.com` stays as it is.
+
+**Acceptance criteria:**
+- `https://solvestar.appliedaieng.com` shows, top to bottom: the star, "SolveStar", the tagline "AI customer support for online stores", and a "Video Walkthrough" button (YouTube, new tab); "What it does" with the home page's three items; "The demo stores": "This is a live demo with two stores. Their customers and orders are synthetic data; the AI is real.", and the two stores as cards with their colours and taglines (not links); "For the support team": "The console" (a link to the demo's `/console`, new tab) and "Sign in as `sam` (supervisor) or `olivia` (agent) with the password `try-solvestar`."; a "Take the tour" button (the demo's `/try`, new tab); "GitHub" with a "GitHub SolveStar" button (the repository, new tab), in a colour that reads as a button.
+- It follows the visitor's light or dark setting, and reads well at phone width with no sideways scrolling.
+- It's served over HTTPS (GitHub's certificate), and `http://` redirects to `https://`.
+- It's up while the demo is down.
+- A change under `site/` on `main` publishes it again.
+- `demo.solvestar.appliedaieng.com` still redirects to the demo while the demo is up; `solvestar.appliedaieng.com` no longer does.
+
+**Design:**
+- `site/index.html`: one self-contained page: its styles inline, the star as a character (and as the tab's icon, an inline SVG), no scripts, fonts, images, or third-party requests. The video's address, as on the home page.
+- `.github/workflows/pages.yml`: on a push to `main` that changes `site/**`, and on demand (`workflow_dispatch`): `actions/configure-pages`, `actions/upload-pages-artifact` (the `site/` folder), and `actions/deploy-pages`, with `pages: write` and `id-token: write` only. The repository's Pages source is "GitHub Actions" (set once with `gh`).
+- `infra/terraform/shared/pages.tf`: in the shared zone, the apex's A and AAAA records for GitHub Pages (`185.199.108.153` to `185.199.111.153`, `2606:50c0:8000::153` to `2606:50c0:8003::153`), and the TXT record that verifies the domain for the apsien account (`_github-pages-challenge-apsien`), so no other account's Pages site can claim it. Its value comes from GitHub (Settings → Pages → Add a verified domain); it isn't secret.
+- `infra/terraform/environments/demo.tfvars`: `redirect_names` keeps only `demo.solvestar.appliedaieng.com`, so the demo stops claiming the apex.
+- The repository's Pages settings (with `gh`): the custom domain `solvestar.appliedaieng.com`, then "Enforce HTTPS" once GitHub's certificate is issued.
+- `README.md`: the project page's address under the title.
+
+**Decisions for approval:**
+1. **The address is the zone's own name**, `solvestar.appliedaieng.com`, taken from the demo's redirect names. `demo.solvestar.appliedaieng.com` keeps redirecting to the demo.
+2. **Published by GitHub's own Pages actions**, pinned to their major versions as the repository's other `actions/` are: `actions/configure-pages@v6` (2026-03-25), `actions/upload-pages-artifact@v5` (2026-04-10), `actions/deploy-pages@v5` (v5.0.1, 2026-09-01). New actions for this repository: approved with this item.
+3. **The repository goes public first:** GitHub Pages needs a public repository on the free plan. The branch is merged before; the push and Pages follow the change of visibility.
+4. **The video's address in two places**, the demo's home page and the project page; a new video changes both.
+5. **No analytics on the project page:** no scripts at all. (The demo's pages keep theirs.)
+
+**The rollout** (after the merge):
+1. You make `apsien/solvestar` public (Settings → General → Danger Zone → Change visibility), and turn on secret scanning and push protection (Settings → Code security), and approval for all external contributors' workflows (Settings → Actions → General).
+2. You add the domain to the apsien account (Settings → Pages → Add a verified domain → `solvestar.appliedaieng.com`) and give me the TXT record's value; it goes into `shared/pages.tf` (`github_pages_verification`).
+3. The demo without the apex (`IMAGE_TAG=<commit> make aws-up PROFILE=demo`): its certificate is re-issued for the remaining names (the certificate is created before the old one is destroyed) and its apex records removed. Skipped if the demo is down.
+4. The shared root (`make aws-shared`): the apex records and the TXT record. $0.
+5. Pages on: `gh api -X POST repos/apsien/solvestar/pages -f build_type=workflow`; push `main`; the Pages workflow runs. Then the custom domain (`gh api -X PUT repos/apsien/solvestar/pages -f cname=solvestar.appliedaieng.com`), GitHub's domain check, and "Enforce HTTPS" when the certificate is ready (`-F https_enforced=true`).
+
+**How to test:**
+1. The checks:
+   ```
+   cd ~/code/applied-ai-projects/claude/customer-support-agent
+   make check
+   make check-terraform
+   ```
+   Expect both to pass.
+2. The page locally:
+   ```
+   open ~/code/applied-ai-projects/claude/customer-support-agent/site/index.html
+   ```
+   Expect, top to bottom: the star, "SolveStar", "AI customer support for online stores", and a black "Video Walkthrough" button; "What it does" with three cards; "The demo stores" with "Their customers and orders are synthetic data; the AI is real." and the Eastwind Outdoor and Eastwind Home cards; "For the support team" with "The console" and "Sign in as `sam` (supervisor) or `olivia` (agent) with the password `try-solvestar`."; a black "Take the tour" button; and "GitHub" with a blue "GitHub SolveStar" button. Click each link: the video opens on YouTube; "The console" opens `https://app.solvestar.appliedaieng.com/console`; "Take the tour" opens `https://app.solvestar.appliedaieng.com/try`; "GitHub SolveStar" opens `https://github.com/apsien/solvestar`; each in a new tab. In the browser's developer tools, a 375-pixel-wide view: the cards stack, and nothing scrolls sideways. With the system in dark mode, the page is dark.
+3. After the rollout, the Pages workflow:
+   ```
+   gh run list -R apsien/solvestar --workflow pages.yml --limit 1
+   ```
+   Expect `completed  success`.
+4. The DNS records:
+   ```
+   dig +short solvestar.appliedaieng.com A
+   dig +short solvestar.appliedaieng.com AAAA
+   dig +short TXT _github-pages-challenge-apsien.solvestar.appliedaieng.com
+   ```
+   Expect `185.199.108.153` to `185.199.111.153`, `2606:50c0:8000::153` to `2606:50c0:8003::153`, and the TXT value from GitHub.
+5. HTTPS and the redirect:
+   ```
+   curl -sI http://solvestar.appliedaieng.com | head -3
+   curl -s https://solvestar.appliedaieng.com | grep -o '<title>.*</title>'
+   ```
+   Expect a `301` to `https://solvestar.appliedaieng.com/`, then `<title>SolveStar</title>`.
+6. Open https://solvestar.appliedaieng.com in a private window. Expect the padlock, and, top to bottom: the star, "SolveStar", "AI customer support for online stores", and a black "Video Walkthrough" button; "What it does" with three cards; "The demo stores" with "Their customers and orders are synthetic data; the AI is real." and the Eastwind Outdoor and Eastwind Home cards; "For the support team" with "The console" and "Sign in as `sam` (supervisor) or `olivia` (agent) with the password `try-solvestar`."; a black "Take the tour" button; and "GitHub" with a blue "GitHub SolveStar" button. Click "Take the tour": `https://app.solvestar.appliedaieng.com/try` opens in a new tab.
+7. With the demo up, the demo's other redirect still works:
+   ```
+   curl -sI https://demo.solvestar.appliedaieng.com | grep -iE '^(HTTP|location)'
+   ```
+   Expect a redirect to `https://app.solvestar.appliedaieng.com/`.
+8. With the demo down (`make aws-down PROFILE=demo`), https://solvestar.appliedaieng.com still shows the page.
+
+**Not included:** a link from the demo's home page to the project page; analytics; any change to the demo's own pages.
+
+**Cost:** $0: Pages is free for a public repository, and the records are in the existing zone. No model calls. About 2 hours, plus waiting for GitHub's certificate (usually under an hour).
 
 ### 5.1 Shadow mode and rollout stages
 

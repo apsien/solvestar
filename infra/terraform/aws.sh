@@ -171,15 +171,30 @@ case "${1:-}" in
       "$account.dkr.ecr.$AWS_REGION.amazonaws.com" >/dev/null
     registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
     cd ../..
-    for image in api gateway worker eastwind; do
-      docker buildx build --platform linux/arm64 -f infra/docker/python.Dockerfile --target "$image" \
-        --build-arg VERSION="$tag" -t "$registry/solvestar-$image:$tag" --push -q .
-    done
-    docker buildx build --platform linux/arm64 -f infra/docker/web.Dockerfile \
-      --build-arg VERSION="$tag" -t "$registry/solvestar-web:$tag" --push -q .
-    docker buildx build --platform linux/arm64 -f infra/docker/observability.Dockerfile \
-      --build-arg VERSION="$tag" -t "$registry/solvestar-observability:$tag" --push -q .
-    echo "Pushed the six images, tagged $tag"
+    # <image> <Dockerfile> <target>. An image whose tag is already in ECR is skipped, so a push
+    # that stopped partway finishes on a second run (a tag is there only after a complete push).
+    pushed=0 skipped=0
+    while read -r image dockerfile target <&3; do
+      if aws ecr describe-images --repository-name "solvestar-$image" \
+        --image-ids imageTag="$tag" >/dev/null 2>&1; then
+        echo "solvestar-$image:$tag: already in ECR, skipped"
+        skipped=$((skipped + 1))
+        continue
+      fi
+      docker buildx build --platform linux/arm64 -f "infra/docker/$dockerfile" \
+        ${target:+--target "$target"} \
+        --build-arg VERSION="$tag" -t "$registry/solvestar-$image:$tag" --push -q . >/dev/null
+      echo "solvestar-$image:$tag: pushed"
+      pushed=$((pushed + 1))
+    done 3<<'IMAGES'
+api python.Dockerfile api
+gateway python.Dockerfile gateway
+worker python.Dockerfile worker
+eastwind python.Dockerfile eastwind
+web web.Dockerfile
+observability observability.Dockerfile
+IMAGES
+    echo "Pushed $pushed images, skipped $skipped, tagged $tag"
     ;;
   up)
     profile="${2:?profile: demo, staging, or production}"

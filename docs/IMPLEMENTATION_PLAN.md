@@ -3023,6 +3023,7 @@ The demo stays up afterwards, for the video; `make aws-down PROFILE=demo` when i
 - **Met while testing, not caused by this item:**
   - `aws-down` stopped on a subnet's network interfaces when the Mac couldn't resolve AWS's address (it asks the router, which forwards to 8.8.8.8 and can drop some of a burst of lookups). Running it again finished.
   - `aws-push` stopped after the first of its six images, so `aws-up` failed at seeding the store, unable to pull its image. Running `aws-push` again fails at once, since ECR's tags can't be overwritten; the other five were pushed with the same build commands by hand, and `aws-up` again finished. A follow-up: skip images already in ECR, so a second `aws-push` finishes the job.
+- **Fixed** (`fix/aws-push-skip`): `aws-push` checks ECR for each image's tag before building it and skips the images already there, so a push that stopped partway finishes on a second run (a tag is in ECR only after a complete push). It prints a line per image and "Pushed N images, skipped M, tagged <tag>". The tags, the builds, and the repositories' immutable tags are unchanged.
 
 ### 4.12 The home page
 

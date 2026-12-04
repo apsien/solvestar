@@ -90,6 +90,7 @@ locals {
   mailpit_password = var.public_password != "" ? var.public_password : random_password.mailpit.result
 
   # The local realm (users, groups, client), with this environment's addresses and passwords.
+  # The users' fixed IDs keep Grafana's link to them when Keycloak restarts and re-imports it.
   local_realm = jsondecode(file("${path.module}/../../compose/keycloak/solvestar-realm.json"))
   realm = merge(local.local_realm, {
     clients = concat([

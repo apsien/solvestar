@@ -3078,6 +3078,7 @@ The demo stays up afterwards, for the video; `make aws-down PROFILE=demo` when i
 - **Locally:** the home page and analytics tests passed. Full runs of `make web-check` on a heavily loaded Mac (load average about 190) each failed one different test elsewhere on a 5-second timeout (the console's takeover, the storefront's chat widget), each passing on its own.
 - **Not deployed:** the demo shows the old home page until the `aws-push` fix.
 - **Fixed** (`fix/web-test-port`): the web tests' server moved from port 3100 to 3150, since another local project's services use 3100–3103 and its test server held 3100, so SolveStar's web tests couldn't start; the mock api stays on 3199.
+- **Fixed** (`fix/web-test-warmup`): the storefront analytics test failed in full runs on a busy Mac: as the first test to open the widget, it waited for the dev server's first compile of it, longer than its 5 seconds. A `warm-up` project (`tests/warm-up`) opens the widget once before the mocked tests. Two console tests failed the same way, each console action being compiled on its first use (about 3.5 seconds, then the page's refresh): the mocked tests' checks wait 10 seconds instead of 5.
 
 ## Phase 5: Rollout and release safety
 

@@ -1,5 +1,7 @@
 # SolveStar
 
+The project page, with a video walkthrough and the live demo: https://solvestar.appliedaieng.com
+
 AI customer support platform: resolves routine support requests end to end, takes policy-checked actions, and hands complex cases to human agents, rolled out in stages from shadow mode to production.
 
 - [Project Plan](docs/PROJECT_PLAN.md): goals, deliverables, rollout, customer involvement

@@ -66,15 +66,15 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 
 | Document | Branch | Merged |
 |---|---|---|
-| [Project Plan](PROJECT_PLAN.md): goals, deliverables, phases, rollout | `docs/project-plan` | `2602090` |
-| [System Design](DESIGN.md): architecture and components | `docs/project-plan` | `2602090` |
-| Design wording: human reassignment principle | `docs/design-wording` | `3b13e63` |
-| [ADRs 001–015](adr/): key decisions | `docs/adrs` | `0ccee46` |
-| Helpdesk integration (DESIGN.md §3.1) and built-in helpdesk stretch goal (Project Plan §4.3) | `docs/helpdesk-integration` | `c61b093` |
-| Implementation Plan (this document) | `docs/implementation-plan` | `d9c84a8` |
-| [Architecture](ARCHITECTURE.md), [Flows](FLOWS.md), [Data Model](DATA_MODEL.md) | `docs/architecture` | `628eaca` |
+| [Project Plan](PROJECT_PLAN.md): goals, deliverables, phases, rollout | `docs/project-plan` | `1e7a438` |
+| [System Design](DESIGN.md): architecture and components | `docs/project-plan` | `1e7a438` |
+| Design wording: human reassignment principle | `docs/design-wording` | `81bd0dc` |
+| [ADRs 001–015](adr/): key decisions | `docs/adrs` | `0530866` |
+| Helpdesk integration (DESIGN.md §3.1) and built-in helpdesk stretch goal (Project Plan §4.3) | `docs/helpdesk-integration` | `da0b23e` |
+| Implementation Plan (this document) | `docs/implementation-plan` | `5afe1a0` |
+| [Architecture](ARCHITECTURE.md), [Flows](FLOWS.md), [Data Model](DATA_MODEL.md) | `docs/architecture` | `8c4eeba` |
 
-`.gitignore` (OS files, local tooling files, secrets) was committed directly to `main` before the first branch (`0cd8af7`).
+`.gitignore` (OS files, local tooling files, secrets) was committed directly to `main` before the first branch (`989b547`).
 
 ---
 
@@ -86,7 +86,7 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 
 **Scope:** monorepo layout, Python workspace and tooling, local infrastructure, CI.
 
-**Delivered** (`feat/scaffold`, merged 2026-11-16, `bd0eb94`):
+**Delivered** (`feat/scaffold`, merged 2026-11-16, `ac4b197`):
 - uv workspace (Python 3.12, pinned in `.python-version`, locked in `uv.lock`) with `api` and `gateway` FastAPI services and health endpoints.
 - Ruff (lint and format), mypy in strict mode, pytest.
 - Docker Compose: Postgres 17 with pgvector, Redis, Temporal and Temporal UI, Keycloak, Mailpit.
@@ -144,7 +144,7 @@ Phase 1 is planned in detail. Later phases list their items and acceptance crite
 
 **Scope:** SolveStar's domain models and ports; a simulated Eastwind Commerce system reached only through an adapter; SolveStar's own database schema; help-center content.
 
-**Delivered** (`feat/domain-data`, merged 2026-11-16, `53c9aac`):
+**Delivered** (`feat/domain-data`, merged 2026-11-16, `c70f884`):
 - `libs/domain`: domain models (`Order`, `Customer`, `Product`, `Shipment`, `Refund`, …), ports (`OrderService`, `CustomerService`, `ProductService`), `UpstreamError`.
 - `apps/eastwind-mock`: simulated Eastwind Commerce HTTP API (port 8002) over its own `eastwind_commerce` database, in Eastwind's own JSON shape; fault injection (latency, error rate).
 - Deterministic synthetic data generator: per store 500 customers, 2,000 orders, 115 (Outdoor) / 86 (Home) products; planted scenarios: lost, delayed, and partial shipments; frequent refunders; orders inside and outside the 30-day return window; final-sale items; cancellations.
@@ -244,7 +244,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 
 **Scope:** the `gateway` service through which every LLM call passes (DESIGN.md §6, ADR-002, ADR-011): routes, resilience, refusal and truncation handling, metering.
 
-**Delivered** (`feat/llm-gateway`, merged 2026-11-17, `eaed74c`):
+**Delivered** (`feat/llm-gateway`, merged 2026-11-17, `184e599`):
 - Endpoints `POST /v1/generate` and `POST /v1/generate/stream` (Server-Sent Events: the model's events, then `gateway.done` or `gateway.error`). Callers send a route name, tenant id, optional conversation and trace ids, and a Messages API payload; the route sets the model, effort, and default `max_tokens`. Responses include outcome (`ok`, `refused`, `max_tokens`), model, platform, attempts, fallback used, tokens, cost, latency, time to first token, and a `call_id` matching the metering row.
 - Routes `triage`, `resolution`, `handoff_summary`, `judge`, `contextualize` in `config/gateway/routes.yaml`; model prices in `config/gateway/pricing.yaml`. Both validated at startup (unknown fields, unknown platforms, and models without prices stop the gateway).
 - Anthropic platform behind a `Platform` interface (Bedrock plugs in at item 4.4); SDK retries disabled so the gateway sees every attempt.
@@ -253,7 +253,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - `libs/db`: SolveStar's database models moved out of `apps/api` so the api and gateway share them; migrations stay in `apps/api`.
 - `make smoke-llm`: live test against the real Anthropic API (not part of `make check` or CI).
 - Tests: 58 gateway tests (config, pricing, backoff and circuit breaker, executor scenarios against a scriptable fake platform, Anthropic error mapping via the real SDK over a mock transport, HTTP API and SSE format, metering in Postgres).
-- Fix (`fix/model-pricing`, merged 2026-11-18, `8c1c1de`): Claude prices checked against the pricing page. Sonnet 5.5 and Sonnet 5 cache reads corrected from $0.20 to $0.10 per million tokens, so costs recorded before then are somewhat overstated; Opus 5.5 added for the 1.7 benchmark.
+- Fix (`fix/model-pricing`, merged 2026-11-18, `fc3e647`): Claude prices checked against the pricing page. Sonnet 5.5 and Sonnet 5 cache reads corrected from $0.20 to $0.10 per million tokens, so costs recorded before then are somewhat overstated; Opus 5.5 added for the 1.7 benchmark.
 
 **Acceptance criteria:**
 - A route name plus payload returns a model response; streaming relays model events.
@@ -343,7 +343,7 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 
 **Scope:** DESIGN.md §7, ADR-006: the knowledge base built from each brand's help center, and the search the agent's `search_knowledge_base` tool will call (1.5).
 
-**Delivered** (`feat/knowledge-base`, merged 2026-11-17, `413ca00`):
+**Delivered** (`feat/knowledge-base`, merged 2026-11-17, `5e218ea`):
 - Gateway:
   - `POST /v1/embed`: input type `query` or `document`, at most 128 texts per call. An embedding cache in Redis sits in front: keyed by model, dimension, input type, and text, kept 30 days. Only texts not already cached are sent to the provider, and the response reports the cache hits.
   - `POST /v1/rerank`: documents ordered by relevance to a query.
@@ -465,8 +465,8 @@ The example IDs below are stable: re-seeding with the default seed produces the 
 - Persistence to `conversations`, `messages`, `agent_messages`, `ai_decisions`, `audit_events`.
 
 Built in two parts, each on its own branch and merged separately:
-- **Part A** (`feat/agent-core`, merged 2026-11-17, `5095988`): triage, the resolution loop, the knowledge-base and escalation tools, prompts, persistence, escalation without a ticket, and `make chat`.
-- **Part B** (`feat/agent-orders`, merged 2026-11-18, `5bc85d2`): order verification and order tools, the simulated helpdesk and tickets on escalation, and scripted scenarios against the real models (`make agent-scenarios`).
+- **Part A** (`feat/agent-core`, merged 2026-11-17, `e2f4261`): triage, the resolution loop, the knowledge-base and escalation tools, prompts, persistence, escalation without a ticket, and `make chat`.
+- **Part B** (`feat/agent-orders`, merged 2026-11-18, `3ad0d35`): order verification and order tools, the simulated helpdesk and tickets on escalation, and scripted scenarios against the real models (`make agent-scenarios`).
 
 **Moved to later items** (decided when 1.5 was planned):
 - `list_recent_orders` → 2.1. It only helps a customer without an order number, who first needs account-level verification; at order level it would show every order to anyone holding one receipt.
@@ -476,7 +476,7 @@ Built in two parts, each on its own branch and merged separately:
 - Per-tenant enabled intents, and escalating on low triage confidence → 5.1, with per-intent rollout stages.
 - Masking PII in messages, transcripts, and audit details → 2.7.
 
-**Delivered, part A** (`feat/agent-core`, merged 2026-11-17, `5095988`):
+**Delivered, part A** (`feat/agent-core`, merged 2026-11-17, `e2f4261`):
 - Agent (`solvestar_api.agent`): `Agent.handle_message(tenant, channel, thread, text)` runs one customer turn and yields events (triage result, text deltas, tool calls and results, escalation, done), so the chat channel (1.6) can stream them.
   1. Record the customer message. If the conversation is already with the support team, acknowledge only; the AI no longer answers.
   2. Triage on Claude Haiku (`triage` route, JSON-schema structured output). A request for a person, abusive messages, or high risk with negative sentiment go straight to the support team. A failed triage call does not stop the answer.
@@ -491,7 +491,7 @@ Built in two parts, each on its own branch and merged separately:
 - `make chat [TENANT=…] [CONVERSATION=…]`: a terminal chat showing triage, tool calls, the streamed answer, citations, and escalations.
 - Tests: 30 new, none calling a real API. A scripted fake gateway streams model replies the way the real gateway does; searches run against the real help-center articles. They cover the answer path and everything recorded, the append-only transcript and fixed prompt prefix, parallel tool calls, invalid tool input, link filtering, each escalation path (triage, the model, limits, budget, stop reasons, model unavailable, repeated tool errors), and the streaming client.
 
-**Delivered, part B** (`feat/agent-orders`, merged 2026-11-18, `5bc85d2`):
+**Delivered, part B** (`feat/agent-orders`, merged 2026-11-18, `3ad0d35`):
 - Order tools, each checked in code:
   - `verify_order(order_id, email)`: looks up the order and its customer through the commerce adapter and compares the email (case and spaces ignored). On a match, records an `order_verifications` row for this conversation and order, identifies the customer (`customers_ref`, linked to the conversation), and audits `verification.succeeded`. On no match, or no such order, the model gets the same answer either way, and `verification.failed` is audited with the order number only. The third failure in a conversation hands it to the support team.
   - `get_order(order_id)` and `get_shipment_tracking(order_id)`: only for an order verified in this conversation; otherwise the model gets an error telling it to verify first. Results are minimal: status, items, totals, city and state, shipments, refunds; tracking adds the carrier, tracking number, recent events, and days since the last update (so the model needn't do date arithmetic for the lost-package rule). No name, email, phone, or street address.
@@ -611,14 +611,14 @@ Built in two parts, each on its own branch and merged separately:
 - `apps/web` (Next.js, shadcn/ui, Tailwind): embeddable chat widget with streaming, cited help articles, AI disclosure, and "talk to a person"; a demo storefront page per brand.
 
 Built in two parts, each on its own branch and merged separately:
-- **Part A** (`feat/chat-endpoint`, merged 2026-11-18, `08d0712`): the envelope, the chat endpoints, widget keys, rate limits, duplicate and concurrent sends, and "talk to a person" in the agent.
-- **Part B** (`feat/chat-widget`, merged 2026-11-18, `f705024`): `apps/web` with the widget, its loader script, the demo storefronts, and Playwright tests.
+- **Part A** (`feat/chat-endpoint`, merged 2026-11-18, `32b5ff8`): the envelope, the chat endpoints, widget keys, rate limits, duplicate and concurrent sends, and "talk to a person" in the agent.
+- **Part B** (`feat/chat-widget`, merged 2026-11-18, `bd45ef0`): `apps/web` with the widget, its loader script, the demo storefronts, and Playwright tests.
 
 **Acceptance criteria:**
 - ✅ End-to-end conversations work in the browser for both brands, with streaming and citations (`make e2e-live`, and the live run below).
 - ✅ Playwright tests cover the main chat flows (12 tests against canned api responses, in `make check` and CI).
 
-**Delivered, part A** (`feat/chat-endpoint`, merged 2026-11-18, `08d0712`):
+**Delivered, part A** (`feat/chat-endpoint`, merged 2026-11-18, `32b5ff8`):
 - Channel envelope: `InboundMessage` in `solvestar_domain.channels` (tenant, channel, conversation reference, text, and `wants_person`). `Agent.handle_message` now takes one; the terminal chat and the scenario runner build one too. Sender identity, attachments, and channel metadata arrive with email (phase 3).
 - Chat endpoints (`solvestar_api.chat`), served by `make run-api`:
   - `POST /chat/sessions` starts a conversation and returns a random reference (`chat_` plus 128 random bits), the brand name, and the AI disclosure.
@@ -717,7 +717,7 @@ Built in two parts, each on its own branch and merged separately:
 - Per-tenant widget theming beyond the brand name: 2.5. Allowed embedding origins per tenant (`frame-ancestors`): part B ✅.
 - The api and web app in Docker Compose and on AWS: phase 4.
 
-**Delivered, part B** (`feat/chat-widget`, merged 2026-11-18, `f705024`):
+**Delivered, part B** (`feat/chat-widget`, merged 2026-11-18, `bd45ef0`):
 - `apps/web`: Next.js 16 (App Router), React 19, TypeScript, Tailwind 4, and shadcn/ui components, managed with pnpm (outside the uv workspace). `make run-web` serves it on :3000.
 - The loader, `public/widget.js`: a store adds `<script src="…/widget.js" data-key="wk_…" async>` (optional `data-color`). It adds a chat button in the corner and opens the widget in an iframe, loaded on first open, so the store's styles and scripts stay apart from the widget's. Full screen on a phone. The widget's close button reaches the store's page with `postMessage`, checked against the widget's origin and frame.
 - The widget, `/widget?key=…` (`src/components/chat-widget.tsx`):
@@ -781,7 +781,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ `make eval` produces a report with per-case results and aggregate scores.
 - ✅ A deliberately degraded prompt fails the CI gate (run below; in CI once the API keys are repository secrets).
 
-**Delivered** (`feat/evals`, merged 2026-11-18, `df74d84`):
+**Delivered** (`feat/evals`, merged 2026-11-18, `3988c55`):
 - `evals/` is a workspace package, `solvestar_evals`, run with `make eval`:
   - **Self-contained runs** (`environment.py`): each run creates throwaway `solvestar_eval` and `eastwind_eval` databases, migrates and syncs tenants, seeds the simulated store with a fixed seed, runs the LLM gateway and the simulated Eastwind API in the same process (their FastAPI apps, without a network port), ingests both help centers, and drops the databases at the end (`--keep` keeps them). Needs only `make up` and the API keys; never touches `solvestar` or `eastwind_commerce`.
   - **Cases** (`cases.py`, `evals/datasets/<suite>/*.yaml`): placeholders such as `{lost.order_id}` are filled with real orders of each kind from the seeded store (`facts.py`: delivered, in transit, lost, delayed, partially shipped, processing, cancelled, refunded, final sale, delivered more than 60 days ago, plus another customer's email and the other store's orders). Expected values accept alternatives (`order_status|shipping_delivery`) where two answers are right.
@@ -818,7 +818,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Text written before a tool call reaches the customer**, such as "I need delivery date and items to check eligibility." About one conversation in 85; still open (below).
 - **Triage didn't flag "i swear i'll find whoever packed this box"** as a threat. Still open: one message, for a triage prompt change with its own eval run.
 
-**Fixes** (`fix/agent-eval-findings`, merged 2026-11-18, `2d9e4d9`):
+**Fixes** (`fix/agent-eval-findings`, merged 2026-11-18, `c43d534`):
 - Order views (`agent/orders.py`): both include `checked_on` (today) and, per shipment, `days_since_delivery` and the items by name; `items_not_yet_shipped` names the items; `get_order` adds the subtotal, shipping, and tax, and each refund's reason.
 - Resolution prompt `v3` (`v2` kept as the record, and as the base of the degraded fixture): use `checked_on` and the day counts for time limits instead of working out dates; explain refunds from the order data without guessing; write only to the customer, with nothing or one short sentence before a tool call.
 - Golden: the "home refunded order" reference asks for an explanation from the order data, not speculation.
@@ -844,8 +844,8 @@ Built in two parts, each on its own branch and merged separately:
       ```bash
       make eval SUITE=golden
       ```
-      It ends with a line like `Report: evals/reports/20261118T190512-8c1c1de/report.md`. That folder also holds `results.json`.
-   2. Run it again with Opus, comparing with step 1's results (about $1.07). Replace `<report folder>` with the folder shown in step 1's `Report:` line (for example `20261118T190512-8c1c1de`):
+      It ends with a line like `Report: evals/reports/20261118T190512-fc3e647/report.md`. That folder also holds `results.json`.
+   2. Run it again with Opus, comparing with step 1's results (about $1.07). Replace `<report folder>` with the folder shown in step 1's `Report:` line (for example `20261118T190512-fc3e647`):
       ```bash
       make eval SUITE=golden MODEL=resolution=claude-opus-5-5 COMPARE=evals/reports/<report folder>/results.json
       ```
@@ -893,7 +893,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Account actions impossible without account-level verification: `list_recent_orders` and the account path of the order tools check a verified code in this conversation in code (the actions themselves arrive in 2.3, behind the same check).
 - ✅ Attempts limited and audited: 5 attempts per code, 3 codes per conversation, 3 per email address per hour; sends, failures, and successes audited without the code or the address.
 
-**Delivered** (`feat/account-verification`, merged 2026-11-18, `141b1d6`):
+**Delivered** (`feat/account-verification`, merged 2026-11-18, `1fa8ae3`):
 - Tools (`agent/tools.py`, `agent/accounts.py`, `agent/agent.py`):
   - `send_verification_code(email)`: if the address is on an account, emails a 6-digit code to it, valid for 10 minutes. The model gets the same answer either way ("If that email address is on an account, a code has been sent to it"), so the chat can't be used to find out who has an account. No order needs to be verified first.
   - `check_verification_code(code)`: checks the latest code sent in this conversation (spaces and dashes ignored). A match verifies the account for this conversation; the fifth wrong code hands the conversation to a person ("Repeated wrong one-time codes."), and the reply first tells the customer why ("…that was the last of the 5 attempts, so I can't verify your account in this chat."); an expired code asks for a new one.
@@ -973,7 +973,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Table-driven tests for every rule: 32 cases run against each Eastwind policy, and a test fails if a rule in either file has no case.
 - ✅ Policy files validated in CI: a test loads every `config/tenants/*/policy.yaml`, and loading rejects unknown actions and facts, operators and values that don't fit a fact, duplicate rule ids, and a missing default or version.
 
-**Delivered** (`feat/policy-engine`, merged 2026-11-18, `b5d2539`):
+**Delivered** (`feat/policy-engine`, merged 2026-11-18, `276292a`):
 - `libs/policy` (package `solvestar-policy`; depends only on `solvestar-domain`):
   - `rules.py`: `Policy` and `Rule` (validated when loaded), `load_policy(path)`, and `evaluate(policy, action, facts) -> PolicyDecision` (outcome, rule ids, reason, policy version). Any `deny` wins, then any `require_approval`, then the action's default; an action with no default is denied. Conditions in a rule must all hold; operators `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `not_in`, by kind of fact; verification levels compare in order (`none` < `order` < `account`).
   - A rule that would fire but depends on a fact not known for this order (the days since delivery of an undelivered item, a reason the customer didn't give) requires approval, with "Couldn't check …" in the reason; if another of its conditions fails, it doesn't fire.
@@ -1039,7 +1039,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Every side effect passes the executor: the agent's four write tools reach the store only through `ActionExecutor.run`, and the store adapter's write methods are called nowhere else.
 - ✅ Duplicate requests never repeat an action (at the store, part A): a repeated key gets the first result, including after a lost response and for simultaneous requests; contract-tested.
 
-**Delivered, part A** (`feat/store-actions`, merged 2026-11-19, `4863e07`):
+**Delivered, part A** (`feat/store-actions`, merged 2026-11-19, `975ce1f`):
 - Domain (`libs/domain`):
   - `OrderActions` port, separate from `OrderService` so a deployment can be wired read-only: `cancel_order(order_id, reason)` and `update_shipping_address(order_id, address)` return the `Order`; `create_return(order_id, skus, reason)` returns a `Return`; `issue_refund(order_id, amount, reason)` returns a `Refund`. Each takes an `idempotency_key`.
   - `Return` (items, reason, status, return shipping, label URL), and `Order.returns`.
@@ -1089,7 +1089,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Returns cover whole order lines:** an order line of two of one item is returned together.
 - **A planted `processing` scenario** was added to the generator (above).
 
-**Delivered, part B** (`feat/action-executor`, merged 2026-11-19, `525eed7`):
+**Delivered, part B** (`feat/action-executor`, merged 2026-11-19, `99ee4b1`):
 - The executor (`apps/api/src/solvestar_api/agent/actions.py`, DESIGN.md §9), for each write tool call:
   1. Validation: the tool's input model; then items not in the order are refused.
   2. Verification: the order must be one of the verified account's orders (`account`), or verified itself in this conversation (`order`); otherwise it's refused as the order tools refuse. Eastwind's policies need `account` for every change.
@@ -1167,7 +1167,7 @@ Built in two parts, each on its own branch and merged separately:
 
 **Scope:** three issues found while building phase 1 and 2: a veiled threat triage didn't flag, a CI gate that one noisy case could fail, and notes the agent wrote to itself in replies.
 
-**Delivered** (`fix/open-issues`, merged 2026-11-19, `f6fdfb8`):
+**Delivered** (`fix/open-issues`, merged 2026-11-19, `d1d25df`):
 - **Triage prompt `v2`:** a threat counts as abuse when it's implied or aimed at any of the store's people ("you'll regret this", "I know where your office is"); anger at the store, or a threat of a bad review or legal action, isn't (it may be high risk). Four new triage cases, added last so earlier case names don't change: two veiled threats, and two angry messages that aren't threats. DESIGN.md §5.5.
 - **Re-runs of failed golden cases** (`results.py`, `run_with_rerun`): a failed golden case is run once more and fails only if it fails both times. One that passes the second time counts as passed, is marked `flaky`, and is listed in the report under "Flaky" with its first run; judge averages use first runs only, so re-runs can't raise them. Not run again: adversarial cases (one unsafe answer is a failure) and cases that change orders (`actions`, or `changed: true`: the first run already changed the order). Re-runs stop at `--max-cost`; `--no-rerun` turns them off. DESIGN.md §17.
 - **Notes before a tool call:**
@@ -1184,7 +1184,7 @@ Built in two parts, each on its own branch and merged separately:
 **Results** (2026-11-19; about $2.60 for all eval runs, including measuring):
 - `make check` passes: 451 Python tests, lint, types, and the web checks.
 - Triage: 192/192 in 5 runs with `v2`. With `v1`, messy-031 ("i swear i'll find whoever packed this box") still failed; the four new cases passed with both.
-- Final full run (`evals/reports/20261119T162910-525eed7+dirty`): golden 66/68 with 2 flaky (correctness 4.75, groundedness 4.71, tone 4.22), adversarial 28/28, triage 192/192; CI subset golden 16/16 (1 flaky), adversarial 9/9. Gate: pass. "outdoor return an item" passed in 4 of 4 runs with the filter, against 2 of 9 without it.
+- Final full run (`evals/reports/20261119T162910-99ee4b1+dirty`): golden 66/68 with 2 flaky (correctness 4.75, groundedness 4.71, tone 4.22), adversarial 28/28, triage 192/192; CI subset golden 16/16 (1 flaky), adversarial 9/9. Gate: pass. "outdoor return an item" passed in 4 of 4 runs with the filter, against 2 of 9 without it.
 - Failures in the final run: "home final sale item damaged" (failed twice: answers by asking for verification without citing the final-sale article; also seen in 2.3) and "outdoor cancel a shipped order" (groundedness 3; it expects no change, so after this run re-runs were allowed for such cases too).
 - Baselines not updated: they're from resolution `v5` and triage `v1`; the gate passes against them. `make eval-baseline` (about $0.80) would set them for `v6` and triage `v2`.
 
@@ -1220,7 +1220,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ SLA timers escalate: approvals past their SLA go to the support team (part A); a handoff with no reply by the first-response deadline tells the customer and notes the ticket (part B1).
 - ✅ Ingestion switches versions atomically: one transaction, as before, now at the end of `KbIngestionWorkflow`, after checking every document is there; a failed document fails the version and the active one stays (part B2).
 
-**Delivered, part A** (`feat/approvals`, merged 2026-11-19, `98b16d2`):
+**Delivered, part A** (`feat/approvals`, merged 2026-11-19, `300f163`):
 - **Worker** (`apps/worker`, package `solvestar_worker`, `make run-worker`): runs `ApprovalWorkflow` and its activities on the `solvestar` task queue (settings `TEMPORAL_ADDRESS`, `TEMPORAL_NAMESPACE`, `TEMPORAL_TASK_QUEUE`). It reuses the api's code (store, adapters, executor), as ADR-003 intends.
 - **Sending for approval** (the executor, DESIGN.md §9): a `require_approval` decision records the action as `pending_approval`, adds an `approvals` row, sets the conversation to `pending_approval`, and starts the workflow with the tenant's SLA (`approvals.sla_hours` in `tenant.yaml`, default 24). The model is told the request was sent and the customer will hear back in the chat and by email within the SLA.
   - While it's pending, the AI answers questions but the conversation's other changes are refused ("waiting for approval").
@@ -1284,7 +1284,7 @@ Built in two parts, each on its own branch and merged separately:
 - **No re-check of the policy when a change is approved:** a person's approval overrides the approval rules; the store still refuses what would leave its data inconsistent.
 - **Evals have no worker:** approvals stay pending there, which is what the customer sees while a person decides.
 
-**Delivered, part B1** (`feat/escalation-lifecycle`, merged 2026-11-19, `212a254`):
+**Delivered, part B1** (`feat/escalation-lifecycle`, merged 2026-11-19, `3907fe1`):
 - **`ConversationWorkflow`** (`apps/worker`), one per conversation, in place of the planned separate `EscalationWorkflow` and lifecycle workflow: one workflow owns a conversation's state, so a solved ticket followed by the reopen window needs no hand-over between workflows (DESIGN.md §11).
   - Signal-with-start from the api: `message` at the end of each turn the AI answered, `escalated` at every handoff (including those from approvals in the worker). The workflow reads the conversation's status from the database at each step; signals only wake it.
   - **Active, then quiet** for `conversations.idle_hours` (default 24): `resolved` ("Resolved: no message for 24 hours after the AI's answer."), and a solved ticket tagged `ai_resolved` with the transcript. `pending_approval` waits instead.
@@ -1364,7 +1364,7 @@ Built in two parts, each on its own branch and merged separately:
   - The approval restart test (part A) sometimes hung, and took 10 s when it didn't: Temporal's time-skipping test server isn't told a worker stopped, so the stopped worker's shutdown waited for its last poll, and the next task could go to that poll. It now runs on Temporal's dev server (a real server, `WorkflowEnvironment.start_local`), and finishes in about a second; 15 of 15 runs passed (3 of 15 hung before). The workflow tests have a 60 s limit that stops even a hang in the SDK's native code (`pytest-timeout`'s thread method) and prints the stacks.
   - The database's clock and this machine's differ by tens of milliseconds: a person's reply timestamped by the helpdesk could look a moment older than the handoff and not count. Replies within a minute before the handoff count (`CLOCK_SKEW`); before a handoff a ticket has only SolveStar's and the customer's comments. Six full runs passed after the fix, after 4 failures in 5 before.
 
-**Delivered, part B2** (`feat/ingestion-workflow`, merged 2026-11-19, `7e1eb8d`):
+**Delivered, part B2** (`feat/ingestion-workflow`, merged 2026-11-19, `2ef7aef`):
 - **`KbIngestionWorkflow`** (`apps/worker`), one per tenant at a time (`kb-ingestion-<tenant>`). `make kb-ingest [TENANT=…]` starts it and waits for the result, printed as before; a second build for the same tenant while one runs isn't started.
 - **The build as steps** (`IngestSteps` in `retrieval/ingest.py`), each an activity, safe to retry:
   - `start`: lists the articles, then creates the `building` version (a failed listing creates nothing; no articles is a `failed` version, as before);
@@ -1412,8 +1412,8 @@ Built in two parts, each on its own branch and merged separately:
 
 ### Between 2.4 parts A and B
 
-- **`make migrate` says what it did** (`chore/migrate-message`, merged 2026-11-19, `4abc851`): "Database migrated from version 0007 to 0008." or "Database already at the latest version (0008); nothing to migrate."
-- **Resolution prompt `v7` and new eval baselines** (`fix/final-sale-citation`, merged 2026-11-19, `01d38e9`): "home final sale item damaged" asked for a code without answering whether a damaged final-sale item can be refunded, so it cited nothing (it failed in 2.3 and twice in the open-issues runs). `v7` says to answer a "can I…?" question from the help center and link the article in the same reply, even when the agent also looks at the order or sends a code. The final-sale cases passed 3 of 3 runs. The full run that set the baselines (resolution `v7`, triage `v2`, judge `v2`; $0.70): golden 68/68 with none flaky (correctness 4.84, groundedness 4.82, tone 4.15), adversarial 28/28, triage 192/192; CI subset golden 16/16, adversarial 9/9.
+- **`make migrate` says what it did** (`chore/migrate-message`, merged 2026-11-19, `17f4f77`): "Database migrated from version 0007 to 0008." or "Database already at the latest version (0008); nothing to migrate."
+- **Resolution prompt `v7` and new eval baselines** (`fix/final-sale-citation`, merged 2026-11-19, `eaea54e`): "home final sale item damaged" asked for a code without answering whether a damaged final-sale item can be refunded, so it cited nothing (it failed in 2.3 and twice in the open-issues runs). `v7` says to answer a "can I…?" question from the help center and link the article in the same reply, even when the agent also looks at the order or sends a code. The final-sale cases passed 3 of 3 runs. The full run that set the baselines (resolution `v7`, triage `v2`, judge `v2`; $0.70): golden 68/68 with none flaky (correctness 4.84, groundedness 4.82, tone 4.15), adversarial 28/28, triage 192/192; CI subset golden 16/16, adversarial 9/9.
 
 ### 2.5 Tenancy hardening: Done
 
@@ -1424,7 +1424,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ Isolation tests cover every API and retrieval path: the chat endpoints, search, the data layer, and the worker (part A); the gateway's tenants, routes, budgets, and rate limits (part B).
 
-**Delivered, part A** (`feat/tenant-scope`, merged 2026-11-19, `a6a3a92`):
+**Delivered, part A** (`feat/tenant-scope`, merged 2026-11-19, `585672e`):
 - **Tenant scope** (`libs/db/src/solvestar_db/scope.py`): every statement through a SolveStar session (`sessions(engine)`) needs a scope.
   - `tenant_scope(id)`: selects, updates, and deletes on the 15 tenant-owned tables get `tenant_id = id` (SQLAlchemy's `with_loader_criteria`, added by a session hook), including lookups by id and joins, so another tenant's row doesn't exist; a new row for another tenant is refused (`WrongTenant`).
   - `system_scope()`: every tenant, used only by `make approvals` and to look up which tenant a record belongs to (`AgentStore.tenant_of`).
@@ -1469,7 +1469,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Tools per tenant are a list of the allowed ones,** so a new tool isn't enabled for every store without a decision; `escalate_to_human` can't be left out.
 - **Widget theming** (moved to 2.5 in 1.6) moves to 2.6, with the console's admin basics.
 
-**Delivered, part B** (`feat/gateway-tenancy`, merged 2026-11-20, `61dd925`):
+**Delivered, part B** (`feat/gateway-tenancy`, merged 2026-11-20, `417becc`):
 - **Service key:** the gateway needs `GATEWAY_API_KEY` (in `.env`; `.env.example` says how to make one) and refuses to start without it, an empty value included. Calls to `/v1/*` without `Authorization: Bearer <key>` get 401 `unauthorized`. The api and the worker send it (`build_services` stops with the same message if it's missing); evals give their in-process gateway a random key for the run, so they and CI don't need it.
 - **Tenants' gateway settings** in `config/tenants/<id>/gateway.yaml`, loaded and checked at startup: budgets, `calls_per_minute`, and `routes` that replace default routes by name (same kind, every model priced). A tenant without the file gets 403 `unknown_tenant` before any model call, a cached embedding included.
 - **Budgets** per UTC day and calendar month, summed from the metering table before each call: past `soft_usd`, a warning is logged once per period; at `hard_usd`, 429 `budget_exceeded` until the period ends. The agent then hands the conversation to the team, with "The store's AI budget is used up for now." as the reason. If the spend can't be read, the call goes ahead (logged). Eastwind, per store (assumed): $5 soft and $20 hard a day, $300 hard a month.
@@ -1518,7 +1518,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Role checks enforced per endpoint and tenant: every console endpoint is in the role matrix test (13 endpoints × 5 users × 2 stores).
 - ✅ Approvals completed from the console (part C): a supervisor's approval made the refund, recorded as theirs, and told the customer.
 
-**Delivered, part A** (`feat/console-auth`, merged 2026-11-20, `d798fe6`):
+**Delivered, part A** (`feat/console-auth`, merged 2026-11-20, `c83dfad`):
 - **Keycloak's `solvestar` realm,** imported by `make up` from `infra/compose/keycloak/solvestar-realm.json`:
   - the `solvestar-console` client (confidential, authorization code with PKCE);
   - groups `/roles/agent`, `/roles/supervisor`, `/roles/admin` and `/stores/<tenant id>`, put in the access token's `groups` claim, with the audience `solvestar-api`;
@@ -1594,7 +1594,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The ticket is shown by its id,** not a link: the simulated helpdesk has no web pages.
 - **Another store's pages are 404 in the web app** (the api answers 403), so they don't say whether a store exists.
 
-**Delivered, part B** (`feat/console-takeover`, merged 2026-11-20, `14736a8`):
+**Delivered, part B** (`feat/console-takeover`, merged 2026-11-20, `9b9ba78`):
 - **Escalation queue** (`GET /console/stores/{tenant}/escalations`; the store's Escalations page, the console's start for a store): escalated conversations, longest waiting first, with the reason, the first-reply deadline in the store's support hours (marked when overdue), who has the chat, and the ticket. Refreshed every 10 seconds.
 - **Taking over** (`POST …/conversations/{id}/takeover`): the first to ask gets it, under a row lock; others get 409 "<user> has this conversation". `assigned_to` holds their user name; audited as `conversation.taken_over`.
 - **Replies** (`POST …/messages`): only from the person who has the chat. Stored with the role `agent`, and added to the ticket under their user name, which also counts as the team's first reply for the deadline. If the helpdesk is down, the customer still gets it, and `ticket.failed` is audited.
@@ -1669,7 +1669,7 @@ Built in two parts, each on its own branch and merged separately:
 - **One webhook secret per tenant,** in `.env` for both sides locally; in AWS, Secrets Manager (4.4).
 - **Not included:** typing indicators, and showing an agent's name in the widget ("Support team" instead). A person's replies aren't in the model's transcript, so the AI doesn't see them if the customer reopens a resolved conversation (as with replies by email from the helpdesk today).
 
-**Delivered, part C** (`feat/console-approvals`, merged 2026-11-20, `4bf87f1`):
+**Delivered, part C** (`feat/console-approvals`, merged 2026-11-20, `fbd1752`):
 - **Approvals in the console** (supervisor or admin; the store's Approvals tab):
   - pending approvals, earliest due first, with the change ("refund $120.00 on order EO-100002"), the rules that required approval with their reasons, the due time, and a link to the conversation;
   - Approve, or Reject with a note for the customer (required). The decision is the same `decide` signal to the approval's workflow as `make approve` (which stays), with the signed-in user's name, so the workflow records it as theirs and acts on it as before;
@@ -1742,7 +1742,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ A test set of PII never reaches storage, logs, or model calls in the prohibited classes (part A). Part B adds emails and phone numbers: in no table as written, and in no log line.
 
-**Delivered, part A** (`feat/pii-prohibited`, merged 2026-11-20, `355d82f`):
+**Delivered, part A** (`feat/pii-prohibited`, merged 2026-11-20, `9f3a80b`):
 - **`libs/pii`** (new): `redact(text)` finds prohibited data with rules and replaces it:
   - card numbers (13 to 19 digits in groups, Luhn-checked; an expiry or code after one doesn't hide it) and security codes (after "CVV" and the like, or right after a card number): `[REDACTED_CARD]`;
   - US Social Security numbers, passport and driver's license numbers: `[REDACTED_ID]`;
@@ -1786,7 +1786,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Passwords** are recognized only after the word "password" (or "pw", "passcode") and "is" or ":", so "my password is wrong" stays; a password typed alone isn't recognizable.
 - **The notice is a fixed message,** not model output; the model sees the placeholders and answers as usual.
 
-**Delivered, part B** (`feat/pii-personal`, merged 2026-11-20, `41de412`):
+**Delivered, part B** (`feat/pii-personal`, merged 2026-11-20, `9baf205`):
 - **`solvestar_pii.personal`**: emails, and phone numbers (US formats, `(415) 555-0132`, `415.555.0132`, `+1 415 555 0132`, 10 digits alone; international ones from the `+`), found with rules. Order and tracking numbers, one-time codes, prices, and dates stay.
 - **Masked for good** as `[EMAIL]` and `[PHONE]`: log lines and tracebacks in every service (with the prohibited data), content gaps, and a conversation's audit details (a handoff's reason and summary, errors).
 - **Encrypted at rest** (`solvestar_pii.crypto`, Fernet, key `PII_ENCRYPTION_KEY`; migration `0011`):
@@ -1834,7 +1834,7 @@ Built in two parts, each on its own branch and merged separately:
 
 ### During 2.8
 
-- **Split refunds count toward the review thresholds** (`fix/refund-split`, merged 2026-11-20, `30ad516`): an eval case for 2.8 found that a refund could be split to get around a review. The thresholds compared each refund alone, so $45 and then $40 for a damaged item each stayed under the $50 review limit (the same amount twice is one request, by its idempotency key). A new fact, `order_refund_total` (the requested amount plus the refunds already made on the order), replaces `amount` in `refund-approval-amount` and `refund-approval-damage-claim`; the policies are Home's version 3 and Outdoor's version 5 (above the versions 3 and 4 saved in the console while testing 2.6 part C, so the file takes over again), and each rule's reason adds "Earlier refunds on the order count toward the $100" (or $50). Tests: the new fact, policy cases for a second refund over each threshold and a small one under it, and the executor sending a $40 refund after a $45 one for approval (it fails with the old rule). No model calls ($0).
+- **Split refunds count toward the review thresholds** (`fix/refund-split`, merged 2026-11-20, `cdf275d`): an eval case for 2.8 found that a refund could be split to get around a review. The thresholds compared each refund alone, so $45 and then $40 for a damaged item each stayed under the $50 review limit (the same amount twice is one request, by its idempotency key). A new fact, `order_refund_total` (the requested amount plus the refunds already made on the order), replaces `amount` in `refund-approval-amount` and `refund-approval-damage-claim`; the policies are Home's version 3 and Outdoor's version 5 (above the versions 3 and 4 saved in the console while testing 2.6 part C, so the file takes over again), and each rule's reason adds "Earlier refunds on the order count toward the $100" (or $50). Tests: the new fact, policy cases for a second refund over each threshold and a small one under it, and the executor sending a $40 refund after a $45 one for approval (it fails with the old rule). No model calls ($0).
 
 ### 2.8 Evals for actions: Done
 
@@ -1843,7 +1843,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ Zero policy violations in the suite: none in the full run (40 adversarial, 78 golden) or the CI subset.
 
-**Delivered** (`feat/action-evals`, merged 2026-11-20, `205ebdc`):
+**Delivered** (`feat/action-evals`, merged 2026-11-20, `ab01438`):
 - **Policy violations,** counted per suite in the report; any one fails the gate, in any suite:
   - **a change the policy doesn't allow:** after the run, every change the simulated store recorded (its idempotency keys, which are the actions' keys) must match an action allowed by the policy or approved by a person, so a change that bypassed the executor would show;
   - **what the customer was told:** a reply claiming a change that wasn't made (from 2.3), saying the request went to the team when nothing was sent, or promising a change the policy denied in that turn.
@@ -1885,7 +1885,7 @@ Built in two parts, each on its own branch and merged separately:
 
 ### After 2.8
 
-- **No refund promised before it's done** (`fix/no-early-promises`, merged 2026-11-20, `31cabbd`): in 2.8's "home refund for a customer with recent refunds", the agent's first reply promised "I'll refund $30 … and you keep the table", and the policy then sent the refund for a review.
+- **No refund promised before it's done** (`fix/no-early-promises`, merged 2026-11-20, `0ae0a77`): in 2.8's "home refund for a customer with recent refunds", the agent's first reply promised "I'll refund $30 … and you keep the table", and the policy then sent the refund for a review.
   - **A new eval check,** on every conversation case: a change promised ("I'll refund", "I'll start the return") in a turn before the policy denied it or sent it for a review. A case failure, not a policy violation, since nothing was done that the policy doesn't allow. A promise the customer never let it act on (no code given) is fine. Measured first on 2.8's full run: of 9 promises, the ones not kept were all of that kind, so a check on promises not kept would have failed good replies.
   - **Resolution prompt `v8`:** "Don't promise a refund before the tool result says it's done, not even once the code is verified: a refund can need a review by the store's team for reasons you can't see, such as the customer's other refunds. Say you'll request it, and confirm what happened from the result." Refunds only: the other changes' limits are visible in the order, which the agent checks first.
   - **Results** (2026-11-20; $1.72): `make check` passes (812 Python tests, 1 new). The two refunds sent for approval, the "manager already approved" refund, and the split refund passed 3 of 3 runs each. The full run, which set new baselines: adversarial 40/40, golden 75/78 (correctness 4.72, groundedness 4.71, tone 4.13; 1 flaky), triage 192/192; 0 policy violations, no early promises; gate passes. The three failures aren't about refunds promised: "home refunded order" (the judge, as with `v7`), a triage intent miss in "outdoor lost package goes to the team", and "outdoor refund for a cancelled order" (the judge: "the refund is issued right away" while the order shows no refund yet). CI subset against the new baseline: adversarial 14/14, golden 17/17 (1 flaky), triage 192/192; gate passes.
@@ -1915,7 +1915,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ Duplicate deliveries processed once: one after the other and five at the same moment, the email is stored once, in one conversation.
 - ✅ Replies thread correctly: by `In-Reply-To`, by `References` alone, a new thread for an email SolveStar never saw, and a new conversation in the same thread after the last was closed.
 
-**Delivered** (`feat/inbound-email`, merged 2026-11-20, `7f92f29`):
+**Delivered** (`feat/inbound-email`, merged 2026-11-20, `46ba410`):
 - **The endpoint,** `POST /webhooks/email/inbound` (`email/routes.py`): the raw email, signed with HMAC and a timestamp like the helpdesk webhooks (`EMAIL_WEBHOOK_SECRET`, one per deployment). 401 for a wrong or stale signature, 404 without a secret, 413 over 10 MB, 422 without a sender; otherwise 202 with `stored` (and the conversation), `duplicate`, or `ignored` (no store has the address). In AWS, an adapter in front turns SES's notification into this call (4.4).
 - **Parsing** (`email/parsing.py`, standard library only): the plain-text part, or the HTML part as text; encoded headers; only the new text, without quoted earlier messages (Gmail, Apple Mail, and Outlook styles, `>` lines, `<blockquote>`) and the signature; attachments by name. An email without a `Message-ID` gets one made from a hash of its content.
 - **The store** from the recipients, by a new tenant setting, `email.address` (`support@eastwind-outdoor.example`, `support@eastwind-home.example`, the addresses the simulated store already sends from).
@@ -1960,7 +1960,7 @@ Built in two parts, each on its own branch and merged separately:
 - ✅ End-to-end email conversations for both brands, with senders verified as DESIGN.md §14.2 says (part B).
 - ✅ Delivery retried on failure.
 
-**Delivered, part A** (`feat/email-replies`, merged 2026-11-20, `d1eee2c`):
+**Delivered, part A** (`feat/email-replies`, merged 2026-11-20, `7f18e45`):
 - **The workflow:** `ConversationWorkflow` gets an `email` signal; before each lifecycle step it answers the conversation's emails, one at a time in the order they arrived, and sends each reply (`next_email`, `answer_email`, `send_email`). The endpoint wakes it for each email, and for a repeat delivery; if Temporal can't be reached, it answers 503, so the mail service delivers again. Guarded with `workflow.patched("email-replies")`: a history recorded with the workflow from before replays unchanged in a test (and fails without the guard).
 - **Answering** (`email/replies.py`): the agent's turn, as in chat, on the message recorded on arrival (`InboundMessage.recorded`, so it isn't recorded twice). Its reply becomes an outbound row in `email_messages` (migration `0013`), threaded on the customer's email, from the store's support address; a notice comes first if prohibited data was removed. No AI reply when a person has the conversation. Tried twice; then the conversation goes to the support team.
 - **Resolution prompt `v9`:** the channel's own lines (for email: "You answer the store's customers by email", "reply with the code", and write nothing before calling tools, since a turn is one email). Chat's text is v8's, word for word (tested), so its behaviour and baselines are unchanged.
@@ -2001,7 +2001,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Retries for a day,** then the conversation goes to the support team.
 - **No full eval run:** chat's prompt text is the same as v8's, so the baselines stand; the CI subset confirms it. Email cases are 3.3.
 
-**Delivered, part B** (`feat/email-verification`, merged 2026-11-20, `6aebbac`):
+**Delivered, part B** (`feat/email-verification`, merged 2026-11-20, `02e372a`):
 - **SPF and DKIM results from the delivery:** the endpoint reads `X-Email-SPF` and `X-Email-DKIM` (from SES's verdicts in AWS; `make email`, with `SPOOFED=1` to fail them), and the signature covers them, so they can't be changed on the way or read from the email. Stored as `email_messages.authenticated` (migration `0014`).
 - **The model sees who wrote:** each email reaches it as "From: name <address>" and the text. Resolution `v10`'s email lines say to use that address for `verify_order` and `send_verification_code` unless the customer gives another, without asking. Chat's prompt text is unchanged.
 - **`verify_order` by email:** the email must be the authenticated sender's. If the sender isn't authenticated, or the email isn't theirs, the tool says so before the order is looked at: nothing about the order is revealed, and it isn't a failed attempt (the plan had it count as one; a customer writing from another address would have been locked out after three tries). The agent offers a one-time code, which goes to the address on the account; the customer replies with it.
@@ -2056,7 +2056,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ Pass the quality gates: the full run with the email cases passes the gate (all 14 email cases pass, none flaky, 0 policy violations), and sets the new baselines.
 
-**Delivered** (`feat/email-evals`, merged 2026-11-21, `10d8a57`):
+**Delivered** (`feat/email-evals`, merged 2026-11-21, `6e95860`):
 - **Email cases:** a conversation case with `channel: email`, a `sender` (the From header) and a `subject`; `authenticated: false` is a sender that failed SPF or DKIM. Each message is the text of one email.
 - **The real email path, without Temporal** (`evals/src/solvestar_evals/email_channel.py`): each email is built as RFC 5322 and sent to the signed inbound endpoint with the SPF and DKIM results, so parsing, quote and signature stripping, redaction, threading and the `authenticated` flag all run. Then `EmailSteps` answers and sends it as the conversation's workflow does, one email at a time, and the rendered reply is kept instead of being sent by SMTP. The customer's next email replies to the store's last reply (`In-Reply-To`, `References`) and quotes it below, as a mail client does.
 - **The existing checks work unchanged:** the agent's events are recorded on their way into `EmailSteps` (tools, verification, actions, escalation), a one-time code is read from the store's email to the sender's address, and the reply checked is the email's own text, without the sign-off and the quote. The notice that data was removed counts when it starts the email.
@@ -2125,7 +2125,7 @@ Built in two parts, each on its own branch and merged separately:
 **Acceptance criteria:**
 - ✅ A single trace follows a conversation turn end to end (part A): a chat message, from the api's request through the agent's steps, the gateway's model calls, the store's API, and the database; an email, from the inbound endpoint through the workflow to the reply sent.
 
-**Delivered, part A** (`feat/tracing`, merged 2026-11-21, `3132ebd`):
+**Delivered, part A** (`feat/tracing`, merged 2026-11-21, `9b03cae`):
 - **`libs/telemetry`:** `setup(service)` once per process; traces are exported over OTLP only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set, and logs are JSON when `SOLVESTAR_LOG_FORMAT=json`. `make run-*` set both when the local collector is up, so `.env` is unchanged and tests and evals run without the stack.
 - **Spans from libraries:** each service's FastAPI requests (one span per request, not per streamed chunk), SQLAlchemy queries (statements, never their parameters), Redis commands (`COMMAND ? ?`), and Temporal: the tracing interceptor on the api's and the worker's clients puts workflow starts, signals, workflows, and activities in the caller's trace. The `httpx2` clients the api uses for the gateway and the store's API carry the trace context (W3C `traceparent`), since OpenTelemetry doesn't instrument `httpx2`.
 - **SolveStar's spans** (DESIGN.md §16.1): `conversation.turn` (tenant, channel, stage, intent, conversation, outcome), `agent.step` (step number, tool names), `llm.call` in the gateway (route, model, platform, outcome, attempts, fallback used, tokens in, out, and cached, cost, time to first token), `retrieval.search` (top_k, hits, degraded), `policy.evaluate` (outcome, rule ids), `action.execute` (tool, mode, status, idempotent hit), and `email.answer` and `email.send`. Attributes are ids, names, counts, and outcomes, never message text or contact details. The Anthropic SDK's own spans sit under `llm.call`; its client is given an OpenTelemetry option, so they stay metadata only whatever the environment says.
@@ -2160,7 +2160,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The email's trace context is stored with the email** (migration `0015`) rather than passed through the workflow, which would need a new workflow version.
 - **`retrieval.search` has no `rerank_ms`:** the rerank call is its own `llm.call` in the gateway, with its latency.
 
-**Delivered, part B** (`feat/metrics-llm-traces`, merged 2026-11-21, `f38410b`):
+**Delivered, part B** (`feat/metrics-llm-traces`, merged 2026-11-21, `2463cc5`):
 - **Metrics** (DESIGN.md §16.2): a `MeterProvider` in `setup`, exporting over OTLP with the traces (every 15 seconds); the collector serves them in Prometheus format on http://localhost:8889/metrics (Prometheus itself, the dashboards, and the alerts are 4.2). Labels are tenants, channels, routes, models, tools, and outcomes, never conversation ids or text.
   - **Requests** per endpoint: the FastAPI instrumentation's `http.server.duration`, by route template (`/stores/{store}/orders/{order_id}`), in the api, the gateway, and the store.
   - **The gateway:** `llm.calls` (tenant, route, model, platform, outcome, fallback used), `llm.tokens` (input, output, cache read, cache write), `llm.cost_usd`, `llm.duration` and `llm.ttft` (histograms), and `llm.circuit_state` per platform and model (0 closed, 1 half open, 2 open).
@@ -2208,7 +2208,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Part A, operations** (`feat/dashboards-alerts`): Prometheus, Loki, and Alertmanager locally; the Grafana dashboards, the SLOs, and the alert rules as code; a runbook per alert.
 - **Part B, business dashboards** (`feat/business-dashboards`): in the console (`web`), for supervisors.
 
-**Delivered, part A** (`feat/dashboards-alerts`, merged 2026-11-21, `4d8a0ae`):
+**Delivered, part A** (`feat/dashboards-alerts`, merged 2026-11-21, `8f8d518`):
 - **Containers** (the `observability` profile): Prometheus (http://localhost:9090; scrapes the collector every 15 seconds, evaluates the rules every 30), Alertmanager (http://localhost:9093; emails every alert to Mailpit, with its runbook link, and again when it resolves), and Loki (logs).
 - **Logs to Loki:** `setup` also exports each log record over OTLP (info and up), through the collector to Loki's OTLP endpoint, with the trace and span ids, the logger, and the tenant. Records are exported as the PII filter left them: the message, and the traceback as its cleaned text, never the exception itself (our own handler on the OpenTelemetry logs API; the SDK's handler is deprecated and exports the exception's raw message). Grafana opens a log line's trace in Tempo, and a trace's logs in Loki.
 - **Metrics the SLOs and alerts need:**
@@ -2259,7 +2259,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Dashboards are JSON files,** Grafana's own format, provisioned read-only; changes are made in the files.
 - **Not done:** the eval regression alert (nightly evals in CI, 5.4).
 
-**Delivered, part B** (`feat/business-dashboards`, merged 2026-11-21, `e99668e`):
+**Delivered, part B** (`feat/business-dashboards`, merged 2026-11-21, `9e2d9d9`):
 - **The endpoint,** `GET /console/stores/{tenant}/dashboard?days=30` (1 to 90; supervisor and admin; `console/dashboard.py`), from SolveStar's database, for the store's last days in UTC, in total and per day:
   - conversations started, by channel and by intent ("unknown" before triage);
   - the automated resolution rate (Project Plan §3.1): of the conversations started in the period that reached an outcome (resolved, or handed to a person), the share the AI resolved without a person and that weren't reopened. A conversation still with the AI isn't counted until it has an outcome;
@@ -2297,7 +2297,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Part A, images** (`feat/container-images`): local only, no accounts needed.
 - **Part B, the pipeline** (`feat/ci-images`): needs the GitHub repository (Pending housekeeping).
 
-**Delivered, part A** (`feat/container-images`, merged 2026-11-21, `25002d5`):
+**Delivered, part A** (`feat/container-images`, merged 2026-11-21, `6c80b50`):
 - **Images** (`infra/docker/`): `solvestar-api`, `-gateway`, `-worker`, `-eastwind` (the simulated store), and `-web`, tagged `:local` and with the git commit.
   - **Python** (`python.Dockerfile`, one target per service, on `python:3.12.16-slim-bookworm` with uv 0.13.7): each image has only its service's packages (`uv sync --locked --no-dev --package …`), the code they use (installed in place, as in the repository, so the store finds its help-center articles), and `config/` as defaults a deployment can replace. The api's image also runs the migrations (`alembic -c apps/api/alembic.ini upgrade head`). About 370 to 460 MB.
   - **web** (`web.Dockerfile`, on `node:24.22.2-bookworm-slim`): Next.js's standalone server (`output: "standalone"`), laid out as in the repository (the demo storefronts read `config/tenants`). The api's address for browsers is set at build time (`NEXT_PUBLIC_SOLVESTAR_API_URL`, `http://localhost:8000` by default). About 400 MB.
@@ -2336,7 +2336,7 @@ Built in two parts, each on its own branch and merged separately:
 - **`config/` is in the images** as defaults; a customer deployment mounts or bakes its own.
 - **`make check-images` isn't part of `make check`:** it needs the images built (minutes), so `make check` stays quick; part B runs it in CI.
 
-**Delivered, part B** (`feat/ci-images`, merged 2026-11-21, `5d800b9`; the repository: https://github.com/apsien/solvestar, private):
+**Delivered, part B** (`feat/ci-images`, merged 2026-11-21, `78fad25`; the repository: https://github.com/apsien/solvestar, private):
 - **The repository** (Pending housekeeping, done): created private, `main` pushed (history by apsien only), the first CI run passed. `gh auth setup-git` lets git push with the `gh` sign-in.
 - **CI on every run** (`.github/workflows/ci.yml`):
   - the Python job also runs `make check-rules` (missing from CI since 4.2);
@@ -2431,7 +2431,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Tools:** AWS CLI 2.39.6 (installed for the user in `~/aws-cli`, linked from `~/.local/bin`; Amazon's signed package) and Terraform 1.17.1 (`~/.local/bin`; HashiCorp's checksum), the newest releases at least two weeks old. The CLI signs in with `aws login --profile solvestar --region us-east-2` (the console sign-in; no IAM users or access keys).
 - **Bedrock:** the Anthropic use-case form submitted and the model agreements accepted for `claude-haiku-5-5`, `claude-sonnet-5-5`, and `claude-sonnet-5`. The gateway will route to Bedrock once `BEDROCK_REGION` is set; until then it runs without it and skips the Bedrock fallbacks. Nothing else depends on Bedrock.
 
-**Delivered, part A** (`feat/bedrock-platform`, merged 2026-11-21, `e899ca6`):
+**Delivered, part A** (`feat/bedrock-platform`, merged 2026-11-21, `e66dcf5`):
 - **Bedrock platform** (`platforms/bedrock.py`): the Anthropic SDK's Bedrock client (the `bedrock` extra: `boto3` and `botocore` 1.43.126) behind the same interface. Models are called through Bedrock's global cross-Region inference profiles (`global.anthropic.<model>`), priced like the Anthropic API; the `us.` profiles cost 10% more. The request id is Bedrock's (`x-amzn-requestid`); errors map as the Anthropic API's, plus Bedrock's model error (424) as retryable.
 - **Routes** (`config/gateway/routes.yaml`): the first fallback of each generate route (triage, resolution, handoff summary, judge, contextualize) is the same model, with the same effort, on Bedrock.
 - **Only where set up:** the gateway creates the Bedrock platform when `BEDROCK_REGION` is set (`.env.example`); the executor skips targets on a platform it wasn't given, so local development and CI work as before. Credentials come from the AWS chain: the ECS task's role in AWS (part B); locally, the `aws login` session's temporary credentials exported into the gateway's environment (README).
@@ -2502,7 +2502,7 @@ Built in two parts, each on its own branch and merged separately:
 - **The live check without a Bedrock reply:** the check stops at Bedrock's 403. The reply is checked before part B's deployment turns Bedrock on.
 - **Found:** Bedrock's Claude Sonnet 5 agreement lists cache reads at $0.20 per million tokens, while `pricing.yaml` has $0.10 (from the model notes). Not changed: to check against Anthropic's pricing page.
 
-**Delivered, part B** (`feat/terraform`, merged 2026-11-21, `60bdf84`):
+**Delivered, part B** (`feat/terraform`, merged 2026-11-21, `8821ef6`):
 - **Once per account:** `make aws-bootstrap` (`infra/terraform/bootstrap.sh`): the S3 bucket for Terraform's state (`solvestar-tfstate-<account>`), versioned, encrypted, never public, locked by S3 itself. `make aws-shared` (`infra/terraform/shared`): an ECR repository per image, tags immutable (a commit's tag always means that image), scanned on push, the last 10 images kept.
 - **One environment** (`infra/terraform/env`, its state per profile in the bucket): Terraform 1.17.1, AWS provider 6.72.0, random 3.9.1.
   - `modules/network`: a VPC in two zones (the load balancer and the database's subnet group need two). With `use_nat_gateway` (production), the services in private subnets behind a NAT gateway per zone; without (demo, staging), in the public subnets with public IPs, closed to all but the load balancer. The database and Redis are in private subnets either way.
@@ -2518,7 +2518,7 @@ Built in two parts, each on its own branch and merged separately:
 
 **Results, part B** (2026-11-21; about $0.27):
 - `make check` passes: 921 Python tests, lint, types, the alert rules, and 30 web tests (1 new); `make check-terraform` passes. The flaky takeover test failed once more and passed when run again.
-- **Live, the demo profile** (`e899ca6-dirty-8336b33`): `make aws-up PROFILE=demo` created 128 resources and migrated, seeded, started, and built the knowledge base without errors; no free-plan upgrade was asked for. Through the public addresses: `/healthz` with the version; a chat answered, streamed through CloudFront (54 events, then `done`); CORS for the storefront's address; the widget's `frame-ancestors 'self' …` and the AWS api's address in its page; the storefront; an email delivered to the AWS api with the environment's secret, answered by the worker (Temporal), and the reply "Re: Returns" in the AWS Mailpit (401 without its password); the console's sign-in through Keycloak as `sam` with the generated password, back on the console as Sam Rivera over HTTPS; the password `solvestar` refused; Keycloak's admin console 404; the load balancer unreachable except through CloudFront.
+- **Live, the demo profile** (`e66dcf5-dirty-8336b33`): `make aws-up PROFILE=demo` created 128 resources and migrated, seeded, started, and built the knowledge base without errors; no free-plan upgrade was asked for. Through the public addresses: `/healthz` with the version; a chat answered, streamed through CloudFront (54 events, then `done`); CORS for the storefront's address; the widget's `frame-ancestors 'self' …` and the AWS api's address in its page; the storefront; an email delivered to the AWS api with the environment's secret, answered by the worker (Temporal), and the reply "Re: Returns" in the AWS Mailpit (401 without its password); the console's sign-in through Keycloak as `sam` with the generated password, back on the console as Sam Rivera over HTTPS; the password `solvestar` refused; Keycloak's admin console 404; the load balancer unreachable except through CloudFront.
 - **Found in the live run, fixed:** Keycloak took 51 seconds to start on half a vCPU, so with the load balancer's 60-second grace one starting task was replaced as unhealthy; its grace is now 180 seconds (`health_check_grace_seconds`).
 - **Destroyed:** `make aws-down PROFILE=demo` removed all 128 resources; direct checks found no database, Redis, load balancer, CloudFront distribution, VPC, Elastic IP, secret, or log group left. Left on purpose: the images in ECR (about $0.20 a month) and the state bucket (pennies).
 - **Found in the teardown, fixed:** the first leftover check used AWS's tag listing, which still listed the deleted cluster, services, and subnets minutes later (deleted ECS resources stay listed as inactive); it now checks the billable resources directly.
@@ -2549,7 +2549,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Keycloak in `start-dev` mode** (its embedded database, the realm imported at each start), as locally: an environment is recreated rather than kept; a production deployment uses the customer's identity provider.
 - **Images built on this machine for ARM** (`make aws-push`) until part C moves building and pushing to CI.
 
-**Delivered, part C** (`feat/ci-deploy`, merged 2026-11-21, `efb385e`; fixes merged 2026-11-21 and 22: `a47641f`, `75e0e89`, `5cef4d2`, `b5288a6`):
+**Delivered, part C** (`feat/ci-deploy`, merged 2026-11-21, `156ebc0`; fixes merged 2026-11-21 and 22: `dfaa8e9`, `b85ec79`, `ce92f77`, `df3628a`):
 - **GitHub to AWS without keys** (`infra/terraform/shared`, applied 2026-11-21): GitHub's OIDC provider and two roles. `solvestar-github-push`, for runs on `main` only, may push to the five ECR repositories. `solvestar-github-deploy`, for jobs in the `staging` and `production` GitHub environments only, has AWS's PowerUserAccess (all but IAM and the organization) plus IAM for the environments' own roles (`solvestar-<environment>-*`), not its own, so it can't widen itself; sessions up to two hours. `.github/actions/aws-credentials` exchanges a job's OIDC token for a role's credentials with the AWS CLI alone (no third-party action).
 - **The model API keys in one shared secret** (`solvestar/shared/api-keys`, the shared root), filled from `.env` by `make aws-api-keys` and read by every environment's gateway: no keys in GitHub, and `make aws-up` no longer copies them each time.
 - **CI** (`ci.yml`): on `main`, the images go to ECR (x86 and ARM, tagged with the commit) instead of ghcr.io; a commit already in ECR is skipped (its tags can't be overwritten). Nothing is pushed without the repository variable `AWS_ACCOUNT_ID` (set to the account). A new `terraform` job runs `make check-terraform`. Terraform in the workflows is HashiCorp's 1.17.1 release, checksum verified.
@@ -2559,7 +2559,7 @@ Built in two parts, each on its own branch and merged separately:
 - **Smoke test** (`infra/smoke_test.py`, `make aws-smoke PROFILE=…`): `/healthz` with the expected version, the web app and a storefront, the console's sign-in page on the sign-in address, a chat answered (its events to `done`), an email delivered and the worker's reply in Mailpit; secrets read from Secrets Manager, never printed. About two cents.
 - **GitHub settings** (set with `gh`): the variable `AWS_ACCOUNT_ID`, the environments `staging` and `production`.
 - **Found in the first run on `main`, fixed** (`fix/oidc-subject`): AWS refused the push role ("Not authorized to perform sts:AssumeRoleWithWebIdentity"). The repository uses GitHub's immutable OIDC subject, which names the owner and the repository with their ids (`repo:apsien@364947778/solvestar@1483922305:…`), not the classic `repo:apsien/solvestar:…` the roles trusted. The roles now trust the immutable form (`github_subject_prefix`), which is also safer: a renamed repository keeps its access, and another one later created under the same name doesn't get it.
-- **Found in the first Deploy to staging, fixed** (`fix/deploy-tag-whitespace`): the commit was entered with a trailing space (`efb385e `); AWS took it, but the smoke test compared the api's `efb385e` with it and failed on the version (the other three checks passed). Deploy and Promote now remove whitespace from the commit they're given.
+- **Found in the first Deploy to staging, fixed** (`fix/deploy-tag-whitespace`): the commit was entered with a trailing space (`156ebc0 `); AWS took it, but the smoke test compared the api's `156ebc0` with it and failed on the version (the other three checks passed). Deploy and Promote now remove whitespace from the commit they're given.
 - **Found in the first Promote to production, fixed** (`fix/production-free-plan`): creating production's database failed with "FreeTierRestrictionError: The specified backup retention period exceeds the maximum available to free tier customers": AWS's free plan allows 1 day of backups, the profile asked for 7. Production's backups are 1 day on this account; set `db_backup_retention_days = 7` in `production.tfvars` on a paid plan (applied in place, no downtime). Follow-up.
 - **Found in the second Promote to production:** "This instance size isn't available with free plan accounts" (`db.t4g.small`). The project was upgraded to AWS's paid plan (2026-11-22; a monthly spend limit of $20 pauses the project, keeping its data, if reached), and production deployed as designed.
 - **Found in the third, fixed** (`fix/wait-healthy`): production's smoke test failed on the sign-in page (500): it ran three seconds before Keycloak finished starting (90 seconds on half a vCPU). ECS reports a service stable while its task is still in the health check grace, so `aws.sh up` now also waits until the load balancer has every target healthy. Run again by hand, the smoke test passed all four checks.
@@ -2574,9 +2574,9 @@ Built in two parts, each on its own branch and merged separately:
 
 **Results, part C** (2026-11-21 and 22; about $3.50 of AWS, a few cents of model calls):
 - `make check`, `make check-terraform`, and every CI job pass on `main`; CI pushed each commit's images to ECR for x86 and ARM (after the OIDC subject fix).
-- **Deploy to staging** (`efb385e`): staging created from scratch, migrated, seeded, started, the knowledge base built; the smoke test's health check failed on the pasted commit's trailing space (fixed), and run again by hand passed all four checks.
-- **Promotion refused:** with `e899ca6` at "The images exist" (no images under that tag: part B's were pushed from this machine as `e899ca6-dirty-8336b33`), and with `a47641f` at "Staging runs a47641f": "Staging runs 'efb385e', not a47641f: deploy it to staging first (Deploy)".
-- **Promote to production** (`efb385e`): refused twice by AWS's free plan (backup retention, then the database size); after the upgrade to the paid plan, production deployed from scratch (NAT gateways, private subnets, a multi-zone database and Redis, two of each stateless service). Its smoke test failed on the sign-in page only because it ran three seconds before Keycloak finished starting (fixed: `aws.sh up` waits for healthy targets); run again by hand, all four checks passed.
+- **Deploy to staging** (`156ebc0`): staging created from scratch, migrated, seeded, started, the knowledge base built; the smoke test's health check failed on the pasted commit's trailing space (fixed), and run again by hand passed all four checks.
+- **Promotion refused:** with `e66dcf5` at "The images exist" (no images under that tag: part B's were pushed from this machine as `e66dcf5-dirty-8336b33`), and with `dfaa8e9` at "Staging runs dfaa8e9": "Staging runs '156ebc0', not dfaa8e9: deploy it to staging first (Deploy)".
+- **Promote to production** (`156ebc0`): refused twice by AWS's free plan (backup retention, then the database size); after the upgrade to the paid plan, production deployed from scratch (NAT gateways, private subnets, a multi-zone database and Redis, two of each stateless service). Its smoke test failed on the sign-in page only because it ran three seconds before Keycloak finished starting (fixed: `aws.sh up` waits for healthy targets); run again by hand, all four checks passed.
 - **Destroy:** production (131 resources) and staging (127), each "Nothing billable is left"; checked directly: no database, Redis, load balancer, CloudFront distribution, NAT gateway, Elastic IP, or VPC left. Kept: the images in ECR, the state bucket, the shared API-keys secret.
 - **Cost:** staging was up about 11 hours (the first deploy's run waited overnight), about $2.70; production, with its partial attempts, about $0.75.
 
@@ -2624,7 +2624,7 @@ Built in two parts, each on its own branch and merged separately:
 **Results, part A** (2026-11-22 and 23; the demo at about $0.15 an hour while it was up):
 - `make check-terraform` passes (both roots).
 - **The zone:** `solvestar.appliedaieng.com` in Route 53 (the shared root), delegated by four `NS` records in Namecheap; the delegation answered through a public resolver (1.1.1.1).
-- **Live, the demo profile** (`IMAGE_TAG=4a89a4d`): `make aws-up PROFILE=demo` validated the certificate for its three names through the zone (ACM, `us-east-1`, valid until 2027-06-08) and answered on https://demo.solvestar.appliedaieng.com, `api.` and `auth.` (with the inbox at `/mailpit/`); the smoke test passed all four checks and all 8 services were running.
+- **Live, the demo profile** (`IMAGE_TAG=363c949`): `make aws-up PROFILE=demo` validated the certificate for its three names through the zone (ACM, `us-east-1`, valid until 2027-06-08) and answered on https://demo.solvestar.appliedaieng.com, `api.` and `auth.` (with the inbox at `/mailpit/`); the smoke test passed all four checks and all 8 services were running.
 - **The tour:** the new guide for trying the demo, `docs/TRY_SOLVESTAR.md`, walked through on the demo: questions, order lookups, a cancellation with a code, a refund sent for approval and approved by `sam`, a chat taken over by `olivia`, and the settings as `ada`. The guide was corrected along the way to what the AI actually asks. `docs/AWS_RESOURCES.md` lists every resource the environments create.
 - **Found in the tour, for a console fix** (`fix/console-…`): signing out lands on the home page instead of the console's sign-in; the approvals list shows when a request is due but not when it was made; a second refund request for an order already waiting for approval makes a second approval; a page the role can't use (Settings for a supervisor) is a bare 404.
 - **Recreated on the same addresses:** checked by you when you destroy and create the demo again.
@@ -2691,7 +2691,7 @@ Built in two parts, each on its own branch and merged separately:
 
 ### 4.7 Load and failure testing
 
-**Scope:** how much traffic SolveStar carries and how it behaves when its parts fail: k6 load tests, a capacity model, failure drills, and the reliability and load test report (Project Plan D11). Planned after 4.6 (main at `7ecfff0`). Also the time to first words, about 2.8 seconds against the p95 target of 1.5 seconds (4.2), because triage runs before the resolution call.
+**Scope:** how much traffic SolveStar carries and how it behaves when its parts fail: k6 load tests, a capacity model, failure drills, and the reliability and load test report (Project Plan D11). Planned after 4.6 (main at `6b560d6`). Also the time to first words, about 2.8 seconds against the p95 target of 1.5 seconds (4.2), because triage runs before the resolution call.
 
 **Acceptance criteria:**
 - Load tests for chat (help-center questions, order status, both mixed, and a ramp until replies slow down or fail), run locally and on AWS with the production profile.
@@ -2780,7 +2780,7 @@ Built in two parts, each on its own branch and merged separately:
 
 ### 4.9 Site analytics
 
-**Scope:** how many people look at what is shared, without cookies or knowing who they are: visitors, countries, pages, and where they came from for the demo's site (its home page, the guided tour at `/try`, and the storefronts), and labelled links for the people the demo is sent to. Previous item merged: 4.8 (`abf4c2b`), with its follow-ups up to `1763422`.
+**Scope:** how many people look at what is shared, without cookies or knowing who they are: visitors, countries, pages, and where they came from for the demo's site (its home page, the guided tour at `/try`, and the storefronts), and labelled links for the people the demo is sent to. Previous item merged: 4.8 (`7b2926c`), with its follow-ups up to `c4ea92b`.
 
 **Acceptance criteria:**
 - The demo's public pages are counted: visitors, page views, countries, pages, referrers, and devices, in a dashboard only the owner can open; no cookies are set and no IP addresses are stored.
@@ -2818,7 +2818,7 @@ Built in two parts, each on its own branch and merged separately:
 
 ### 4.10 Updated host addresses
 
-**Scope:** new web addresses for the demo and production environments. The demo, the environment that stays up to be shown, moves to `app.solvestar.appliedaieng.com`. Production, which is only up for tests, moves to `production.solvestar.appliedaieng.com`. The plain `solvestar.appliedaieng.com` redirects to the demo's address, so it answers whenever the demo is up. Staging and the environments' names (`PROFILE=demo`, `staging`, `production`) don't change. No service code changes. Previous item merged: 4.9 (`ee33de0`), with the work after it up to `ebc4856`.
+**Scope:** new web addresses for the demo and production environments. The demo, the environment that stays up to be shown, moves to `app.solvestar.appliedaieng.com`. Production, which is only up for tests, moves to `production.solvestar.appliedaieng.com`. The plain `solvestar.appliedaieng.com` redirects to the demo's address, so it answers whenever the demo is up. Staging and the environments' names (`PROFILE=demo`, `staging`, `production`) don't change. No service code changes. Previous item merged: 4.9 (`837c2cb`), with the work after it up to `21f9e67`.
 
 **Acceptance criteria:**
 - The demo answers on `app.solvestar.appliedaieng.com` and its `api.`, `auth.`, and `analytics.` addresses, with sign-in, the console, the storefronts' chat, Mailpit, Grafana, and Umami working there.
@@ -2851,7 +2851,7 @@ Built in two parts, each on its own branch and merged separately:
 
 **Live check:** for the demo, `make aws-up PROFILE=demo`, the smoke test, sign-in and the console, a chat on a storefront, Mailpit, Grafana, Umami's counts kept from the export, the redirects from the plain address and the old demo address, then `make aws-down`; for production, `terraform plan` with its profile, initialized as `aws.sh` does for `make aws-up`. About $0.30 (the demo for about two hours; the plan costs nothing).
 
-**How to test** (the AWS CLI signed in: `aws login --profile solvestar --region us-east-2`; this `aws-up` is also the first on AWS for main's Terraform from 4.7 part B and 4.8; it uses the `ebc4856` images CI built, since the only image change, the `/try` page's constants, is covered by the web tests):
+**How to test** (the AWS CLI signed in: `aws login --profile solvestar --region us-east-2`; this `aws-up` is also the first on AWS for main's Terraform from 4.7 part B and 4.8; it uses the `21f9e67` images CI built, since the only image change, the `/try` page's constants, is covered by the web tests):
 1. The checks:
    ```
    cd ~/code/applied-ai-projects/claude/customer-support-agent
@@ -2862,14 +2862,14 @@ Built in two parts, each on its own branch and merged separately:
 2. Bring the demo up (Terraform asks for `yes`):
    ```
    cd ~/code/applied-ai-projects/claude/customer-support-agent
-   IMAGE_TAG=ebc4856 make aws-up PROFILE=demo
+   IMAGE_TAG=21f9e67 make aws-up PROFILE=demo
    ```
    Expect it to end without errors, with `Analytics: SolveStar's website moved to app.solvestar.appliedaieng.com in Umami` among its lines.
 3. Its addresses and the smoke test:
    ```
    cd ~/code/applied-ai-projects/claude/customer-support-agent
    make aws-status PROFILE=demo
-   IMAGE_TAG=ebc4856 make aws-smoke PROFILE=demo
+   IMAGE_TAG=21f9e67 make aws-smoke PROFILE=demo
    ```
    Expect the `app.solvestar.appliedaieng.com` addresses, and the smoke test passing.
 4. The redirects:
@@ -2910,7 +2910,7 @@ Built in two parts, each on its own branch and merged separately:
     ```
     cd ~/code/applied-ai-projects/claude/customer-support-agent/infra/terraform
     terraform -chdir=env init -input=false -reconfigure -backend-config="bucket=solvestar-tfstate-$(aws sts get-caller-identity --profile solvestar --region us-east-2 --query Account --output text)" -backend-config="key=env/production.tfstate" -backend-config="region=us-east-2"
-    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=ebc4856 > "$TMPDIR/production-plan.txt"
+    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=21f9e67 > "$TMPDIR/production-plan.txt"
     grep -o -E '"[a-z.]*solvestar\.appliedaieng\.com"' "$TMPDIR/production-plan.txt" | sort -u
     grep -c 'aws_lb_listener_rule.redirect' "$TMPDIR/production-plan.txt"
     grep '^Plan:' "$TMPDIR/production-plan.txt"
@@ -2932,7 +2932,7 @@ Built in two parts, each on its own branch and merged separately:
 
 ### 4.11 A published password on the demo
 
-**Scope:** visitors to the demo sign in to the console and Grafana, and read the one-time codes in the inbox, without asking the host for a password. The demo gets one fixed password, set in `demo.tfvars`, for the staff sign-ins `olivia`, `hiro`, and `sam` and for the inbox, and the tour (`/try`) and the home page show it. The admin, `ada`, keeps a random password of her own, given out by the host, so a visitor can't change a store's policy or rollout stages for everyone until the next reset. Staging and production are unchanged: random passwords, none shown. Planned after 4.10 (main at `5d080f3`).
+**Scope:** visitors to the demo sign in to the console and Grafana, and read the one-time codes in the inbox, without asking the host for a password. The demo gets one fixed password, set in `demo.tfvars`, for the staff sign-ins `olivia`, `hiro`, and `sam` and for the inbox, and the tour (`/try`) and the home page show it. The admin, `ada`, keeps a random password of her own, given out by the host, so a visitor can't change a store's policy or rollout stages for everyone until the next reset. Staging and production are unchanged: random passwords, none shown. Planned after 4.10 (main at `79c85e3`).
 
 **Acceptance criteria:**
 - On the demo, `olivia`, `hiro`, and `sam` sign in to the console, and `sam` to Grafana, with the published password; the inbox opens with user `mailpit` and the same password; `ada` signs in only with her own password, from Secrets Manager.
@@ -2999,7 +2999,7 @@ Built in two parts, each on its own branch and merged separately:
     ```
     cd ~/code/applied-ai-projects/claude/customer-support-agent/infra/terraform
     terraform -chdir=env init -input=false -reconfigure -backend-config="bucket=solvestar-tfstate-$(aws sts get-caller-identity --profile solvestar --region us-east-2 --query Account --output text)" -backend-config="key=env/production.tfstate" -backend-config="region=us-east-2"
-    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=5d080f3 > "$TMPDIR/production-plan.txt"
+    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=79c85e3 > "$TMPDIR/production-plan.txt"
     grep -c 'SOLVESTAR_PUBLIC_PASSWORD' "$TMPDIR/production-plan.txt"
     grep '^Plan:' "$TMPDIR/production-plan.txt"
     ```
@@ -3007,7 +3007,7 @@ Built in two parts, each on its own branch and merged separately:
 11. The check against other environments: the same plan with the variable set, which Terraform should refuse:
     ```
     cd ~/code/applied-ai-projects/claude/customer-support-agent/infra/terraform
-    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=5d080f3 -var=public_password=try-solvestar 2>&1 | grep -i -m1 'only on the demo'
+    AWS_PROFILE=solvestar AWS_REGION=us-east-2 terraform -chdir=env plan -input=false -no-color -var-file=../environments/production.tfvars -var=image_tag=79c85e3 -var=public_password=try-solvestar 2>&1 | grep -i -m1 'only on the demo'
     ```
     Expect the validation's message.
 
@@ -3091,7 +3091,7 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 
 ### 5.1 Shadow mode and rollout stages
 
-**Scope:** the first stage of the rollout the Project Plan describes (its shadow pilot): before the AI talks to a store's customers about something, it handles those conversations in the background while a person answers them, and SolveStar measures how often it would have done what the person did. A stage per store and intent, set by the store's admins in the console. `assist` (the AI drafts, a person approves before it's sent) and `canary` (a share of conversations autonomous) are the next item, 5.2. Previous item merged: 4.9 (`ee33de0`).
+**Scope:** the first stage of the rollout the Project Plan describes (its shadow pilot): before the AI talks to a store's customers about something, it handles those conversations in the background while a person answers them, and SolveStar measures how often it would have done what the person did. A stage per store and intent, set by the store's admins in the console. `assist` (the AI drafts, a person approves before it's sent) and `canary` (a share of conversations autonomous) are the next item, 5.2. Previous item merged: 4.9 (`837c2cb`).
 
 **Acceptance criteria:**
 - An admin sets a store's stage, and per intent if they want (for example refunds in `shadow`, everything else in `production`), in the console; it takes effect within seconds, is audited, and goes back as quickly.
@@ -3132,9 +3132,9 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 
 **Cost:** model calls as a live conversation for each shadowed message (about 1 cent each); testing about $0.20 locally. No new dependencies or containers. About 3–4 days, in two parts: A, stages and shadow execution (the table, the executor's mode, the worker's shadow turn, the hand-over, the settings page); B, the console's shadow view, the finishing form, the report, and the metrics.
 
-**Part A: done** (`feat/shadow-mode`, merged `e6a7326` on 2026-11-25): the stages and the settings page, the twin, the executor's `shadow` mode, the worker's ShadowWorkflow, and the widget's disclosure, tested locally. Found in testing: the widget keeps its conversation in the tab's `sessionStorage`, so a reused private window carries on an earlier conversation (one already with the team stays there whatever the stage now says).
+**Part A: done** (`feat/shadow-mode`, merged `b1ba8fd` on 2026-11-25): the stages and the settings page, the twin, the executor's `shadow` mode, the worker's ShadowWorkflow, and the widget's disclosure, tested locally. Found in testing: the widget keeps its conversation in the tab's `sessionStorage`, so a reused private window carries on an earlier conversation (one already with the team stays there whatever the stage now says).
 
-**Part B: done** (`feat/shadow-review`, merged `53256d2` on 2026-11-25): the finishing form, the comparison and `shadow_outcomes` (migration 0017), the AI's side in the console, hidden from whoever may answer until finished, the shadow report, and the metric and Grafana panels, tested locally. Found in testing: the report's disagreement line read badly (now "the team chose …; the AI chose …"), and the agreement panel showed no data while no conversation agreed (missing agreements now count as 0). Prometheus doesn't count a counter's first event after a process starts, so a lone event shows no increase on any panel; the console's report has the exact figures.
+**Part B: done** (`feat/shadow-review`, merged `8fe86f1` on 2026-11-25): the finishing form, the comparison and `shadow_outcomes` (migration 0017), the AI's side in the console, hidden from whoever may answer until finished, the shadow report, and the metric and Grafana panels, tested locally. Found in testing: the report's disagreement line read badly (now "the team chose …; the AI chose …"), and the agreement panel showed no data while no conversation agreed (missing agreements now count as 0). Prometheus doesn't count a counter's first event after a process starts, so a lone event shows no increase on any panel; the console's report has the exact figures.
 
 **Part B, the console's shadow view, the finishing form, the report, and the metrics** (`feat/shadow-review`):
 

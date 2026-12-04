@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 // Two projects:
 // - mocked: the widget and the console against canned api responses (tests/mocked). A test
-//   server on :3100 with a stand-in api on :3199 (tests/mock-api.mjs) for the calls the
+//   server on :3150 with a stand-in api on :3199 (tests/mock-api.mjs) for the calls the
 //   Next.js server makes: the widget lookup (proxy.ts), the console's sign-in and endpoints.
 //   The browser's chat calls are intercepted by each test. No models, no cost.
 // - live: a real conversation per brand against the running stack (tests/live), on :3000
@@ -21,7 +21,7 @@ export default defineConfig({
     {
       name: "mocked",
       testDir: "tests/mocked",
-      use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3100" },
+      use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3150" },
     },
     {
       name: "live",
@@ -40,8 +40,8 @@ export default defineConfig({
     : [
         { command: "node tests/mock-api.mjs", url: `${MOCK_API}/healthz`, reuseExistingServer: false },
         {
-          command: "pnpm exec next dev --port 3100",
-          url: "http://localhost:3100",
+          command: "pnpm exec next dev --port 3150",
+          url: "http://localhost:3150",
           reuseExistingServer: false,
           timeout: 120_000,
           env: {

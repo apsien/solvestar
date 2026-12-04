@@ -3077,6 +3077,7 @@ The demo stays up afterwards, for the video; `make aws-down PROFILE=demo` when i
 - **Built as designed,** with these changes while testing: the video button reads "Video Walkthrough"; "Take the tour" moved to the bottom; "two stores" in place of "two pretend stores"; no line about visits being counted on the home page; the sign-in line always shown, with "the console password from your host" when no password is published; a darker grey for the secondary text and medium weight for the three items, on the home page only.
 - **Locally:** the home page and analytics tests passed. Full runs of `make web-check` on a heavily loaded Mac (load average about 190) each failed one different test elsewhere on a 5-second timeout (the console's takeover, the storefront's chat widget), each passing on its own.
 - **Not deployed:** the demo shows the old home page until the `aws-push` fix.
+- **Fixed** (`fix/web-test-port`): the web tests' server moved from port 3100 to 3150, since another local project's services use 3100–3103 and its test server held 3100, so SolveStar's web tests couldn't start; the mock api stays on 3199.
 
 ## Phase 5: Rollout and release safety
 

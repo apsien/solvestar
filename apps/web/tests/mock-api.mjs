@@ -458,7 +458,7 @@ createServer((request, response) => {
       JSON.stringify({
         brand: "Eastwind Outdoor",
         disclosure: "You're chatting with Eastwind Outdoor's AI assistant.",
-        allowed_origins: ["http://localhost:3100"],
+        allowed_origins: ["http://localhost:3150"],
       }),
     );
   } else {

@@ -45,7 +45,7 @@ test("the tour shows the guide with this environment's addresses", async ({ page
   await expect(signIns.getByRole("cell", { name: "sam", exact: true })).toBeVisible();
 
   const store = page.getByRole("link", { name: "Eastwind Outdoor's website" }).first();
-  await expect(store).toHaveAttribute("href", "http://localhost:3100/demo/outdoor");
+  await expect(store).toHaveAttribute("href", "http://localhost:3150/demo/outdoor");
   await expect(store).toHaveAttribute("target", "_blank");
   await expect(page.getByRole("link", { name: "email inbox" }).first()).toHaveAttribute(
     "href",
@@ -53,7 +53,7 @@ test("the tour shows the guide with this environment's addresses", async ({ page
   );
   await expect(page.getByRole("link", { name: "Eastwind Outdoor's dashboard" })).toHaveAttribute(
     "href",
-    "http://localhost:3100/console/eastwind-outdoor/dashboard",
+    "http://localhost:3150/console/eastwind-outdoor/dashboard",
   );
   await expect(page.getByRole("link", { name: "Grafana" })).toHaveAttribute(
     "href",

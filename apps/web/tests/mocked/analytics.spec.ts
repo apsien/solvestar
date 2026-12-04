@@ -51,7 +51,7 @@ test("the console, sign-in, and the widget's own page are not counted", async ({
     const filter = (window as unknown as { solvestarAnalyticsFilter: (t: string, p: object) => object | null })
       .solvestarAnalyticsFilter;
     return ["/console", "/console/eastwind-outdoor", "/auth/login", "/widget?key=k", "/try", "/demo/home"]
-      .filter((path) => filter("event", { url: `http://localhost:3100${path}` }) !== null);
+      .filter((path) => filter("event", { url: `http://localhost:3150${path}` }) !== null);
   });
   expect(kept).toEqual(["/try", "/demo/home"]);
 

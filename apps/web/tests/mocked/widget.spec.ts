@@ -281,7 +281,7 @@ test("only the store's allowed sites may frame the widget", async ({ request }) 
   const storefront = await request.get("/demo/outdoor");
 
   expect(allowed.headers()["content-security-policy"]).toBe(
-    "frame-ancestors 'self' http://localhost:3100",
+    "frame-ancestors 'self' http://localhost:3150",
   );
   expect(unknown.headers()["content-security-policy"]).toBe("frame-ancestors 'none'");
   expect(storefront.headers()["content-security-policy"]).toBe("frame-ancestors 'self'");
@@ -295,7 +295,7 @@ test("a widget lookup that failed is not remembered", async ({ request }) => {
 
   expect(whileDown.headers()["content-security-policy"]).toBe("frame-ancestors 'none'");
   expect(afterwards.headers()["content-security-policy"]).toBe(
-    "frame-ancestors 'self' http://localhost:3100",
+    "frame-ancestors 'self' http://localhost:3150",
   );
 });
 

@@ -90,7 +90,7 @@ test("signing out ends the session and asks to sign in again", async ({ page }) 
 
 test("an altered session cookie means signing in again", async ({ page, context }) => {
   await context.addCookies([
-    { name: "solvestar_console", value: "not-a-session", url: "http://localhost:3100" },
+    { name: "solvestar_console", value: "not-a-session", url: "http://localhost:3150" },
   ]);
 
   await page.goto("/console");

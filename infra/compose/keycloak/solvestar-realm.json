@@ -61,6 +61,7 @@
   ],
   "users": [
     {
+      "id": "225eb8c1-6392-4f99-ad2e-7f59bd1b201c",
       "username": "olivia",
       "firstName": "Olivia",
       "lastName": "Park",
@@ -71,6 +72,7 @@
       "groups": ["/roles/agent", "/stores/eastwind-outdoor"]
     },
     {
+      "id": "753f47ed-76b5-4efd-8758-4eca052ca9a2",
       "username": "hiro",
       "firstName": "Hiro",
       "lastName": "Tanaka",
@@ -81,6 +83,7 @@
       "groups": ["/roles/agent", "/stores/eastwind-home"]
     },
     {
+      "id": "7da72563-a87b-464c-99d1-a67452faa59c",
       "username": "sam",
       "firstName": "Sam",
       "lastName": "Rivera",
@@ -91,6 +94,7 @@
       "groups": ["/roles/supervisor", "/stores/eastwind-outdoor"]
     },
     {
+      "id": "338a25c4-8689-470f-a807-ceb71857dc46",
       "username": "ada",
       "firstName": "Ada",
       "lastName": "Okafor",

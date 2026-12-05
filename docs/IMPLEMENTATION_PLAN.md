@@ -3167,6 +3167,12 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 
 **Cost:** $0: Pages is free for a public repository, and the records are in the existing zone. No model calls. About 2 hours, plus waiting for GitHub's certificate (usually under an hour).
 
+**Results** (`feat/project-page`, merged `bed6c2c` on 2026-12-04):
+- The page at https://solvestar.appliedaieng.com, published by the Pages workflow (`actions/configure-pages@v6`, `actions/upload-pages-artifact@v5`, `actions/deploy-pages@v5`); `https://apsien.github.io/solvestar/` and `http://` redirect to it. The domain verified for the apsien account; GitHub's certificate issued within a minute; HTTPS enforced.
+- The demo without the apex: 7 added, 5 changed, 10 destroyed (its certificate re-issued for the remaining names, the apex's redirect and validation records removed, CloudFront moved to the new certificate). `demo.solvestar.appliedaieng.com` still redirects to the demo. The shared root: the apex's A and AAAA records and the TXT record, 3 added.
+- Tested: the checks, the page and its links locally and at its address, the DNS records, the redirects, and the demo's redirect.
+- **Found in the rollout:** `make aws-up` on a demo that's already up first scales its services to zero, then seeds the store and restores the site analytics from the last export (losing visits since); for a change to a running demo, a plain `terraform apply` of the environment (`terraform -chdir=env apply` with `-var-file=../environments/demo.tfvars -var=image_tag=<its running tag>`) is the way. And a resolver that looked the name up between the demo releasing it and the new records appearing keeps "no such record" for up to 15 minutes (the zone's SOA TTL).
+
 ### 5.1 Shadow mode and rollout stages
 
 **Scope:** the first stage of the rollout the Project Plan describes (its shadow pilot): before the AI talks to a store's customers about something, it handles those conversations in the background while a person answers them, and SolveStar measures how often it would have done what the person did. A stage per store and intent, set by the store's admins in the console. `assist` (the AI drafts, a person approves before it's sent) and `canary` (a share of conversations autonomous) are the next item, 5.2. Previous item merged: 4.9 (`837c2cb`).

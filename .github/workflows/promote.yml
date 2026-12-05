@@ -40,3 +40,5 @@ jobs:
     with:
       environment: production
       tag: ${{ needs.tag.outputs.value }}
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}

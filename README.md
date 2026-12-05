@@ -152,7 +152,7 @@ The demo costs about $0.16 an hour while it's up. The console's demo users are t
 
 For people trying the demo, its home page links to a guided tour at `/try` (for example https://app.solvestar.appliedaieng.com/try): [docs/TRY_SOLVESTAR.md](docs/TRY_SOLVESTAR.md), shown with that environment's own addresses. Share the two passwords with them (the console's, and Mailpit's for the inbox); they're not in the guide.
 
-From GitHub (Actions tab, each started by hand): CI on `main` pushes the images to ECR (x86 and ARM, tagged with the commit). **Deploy to staging** deploys a commit to staging and smoke-tests it; **Promote to production** deploys the commit staging runs to production and smoke-tests it; **Destroy** takes either down. They get short-lived AWS credentials from GitHub's OIDC token (no AWS keys in GitHub); they need the repository variable `AWS_ACCOUNT_ID`.
+From GitHub (Actions tab, each started by hand): CI on `main` pushes the images to ECR (x86 and ARM, tagged with the commit). **Deploy to staging** deploys a commit to staging and smoke-tests it; **Promote to production** deploys the commit staging runs to production and smoke-tests it; **Destroy** takes either down. They get short-lived AWS credentials from GitHub's OIDC token (no AWS keys in GitHub); they need the repository secret `AWS_ACCOUNT_ID`.
 
 How the environments relate:
 

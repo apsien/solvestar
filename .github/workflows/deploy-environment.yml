@@ -13,6 +13,9 @@ on:
       tag:
         type: string
         required: true
+    secrets:
+      AWS_ACCOUNT_ID:
+        required: true
 
 permissions:
   contents: read
@@ -41,7 +44,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: ./.github/actions/aws-credentials
         with:
-          role-arn: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/solvestar-github-deploy
+          role-arn: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/solvestar-github-deploy
           region: ${{ env.AWS_REGION }}
           duration-seconds: "7200"
       - name: The images exist

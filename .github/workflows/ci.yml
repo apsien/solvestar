@@ -91,7 +91,7 @@ jobs:
   # (installed packages and the base system are left out: third-party code ships test keys
   # and look-alikes). On main also: built for x86 and ARM and pushed to ECR, tagged with the
   # commit (for rollback and the deploy workflow), with credentials from GitHub's OIDC token
-  # (the push role, infra/terraform/shared). Needs the repository variable AWS_ACCOUNT_ID;
+  # (the push role, infra/terraform/shared). Needs the repository secret AWS_ACCOUNT_ID;
   # without it, nothing is pushed.
   images:
     runs-on: ubuntu-latest
@@ -104,9 +104,9 @@ jobs:
         image: [api, gateway, worker, eastwind, web, observability]
     env:
       DOCKERFILE: ${{ matrix.image == 'web' && 'infra/docker/web.Dockerfile' || matrix.image == 'observability' && 'infra/docker/observability.Dockerfile' || 'infra/docker/python.Dockerfile' }}
-      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ACCOUNT_ID != '' }}
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.AWS_ACCOUNT_ID != '' }}
       AWS_REGION: us-east-2
-      REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-2.amazonaws.com
+      REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-2.amazonaws.com
     steps:
       - uses: actions/checkout@v4
       - id: version
@@ -151,7 +151,7 @@ jobs:
       - if: env.PUSH == 'true'
         uses: ./.github/actions/aws-credentials
         with:
-          role-arn: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/solvestar-github-push
+          role-arn: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/solvestar-github-push
           region: ${{ env.AWS_REGION }}
       # ECR's tags can't be overwritten: a re-run of the same commit pushes nothing.
       - id: pushed

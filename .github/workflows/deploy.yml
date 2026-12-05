@@ -2,7 +2,7 @@
 # (DESIGN.md §21.4); Promote to production then takes the same commit to production. Started
 # by hand: environments are created on demand (make aws-up does the same locally), so the
 # first run creates staging and later runs update it; the Destroy workflow takes it down.
-# Needs the repository variable AWS_ACCOUNT_ID and the deploy role (infra/terraform/shared).
+# Needs the repository secret AWS_ACCOUNT_ID and the deploy role (infra/terraform/shared).
 name: Deploy to staging
 
 on:
@@ -40,3 +40,5 @@ jobs:
     with:
       environment: staging
       tag: ${{ needs.tag.outputs.value }}
+    secrets:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}

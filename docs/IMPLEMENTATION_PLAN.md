@@ -3172,6 +3172,16 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 - The demo without the apex: 7 added, 5 changed, 10 destroyed (its certificate re-issued for the remaining names, the apex's redirect and validation records removed, CloudFront moved to the new certificate). `demo.solvestar.appliedaieng.com` still redirects to the demo. The shared root: the apex's A and AAAA records and the TXT record, 3 added.
 - Tested: the checks, the page and its links locally and at its address, the DNS records, the redirects, and the demo's redirect.
 - **Found in the rollout:** `make aws-up` on a demo that's already up first scales its services to zero, then seeds the store and restores the site analytics from the last export (losing visits since); for a change to a running demo, a plain `terraform apply` of the environment (`terraform -chdir=env apply` with `-var-file=../environments/demo.tfvars -var=image_tag=<its running tag>`) is the way. And a resolver that looked the name up between the demo releasing it and the new records appearing keeps "no such record" for up to 15 minutes (the zone's SOA TTL).
+- **Fix planned** (`fix/account-id-secret`, 2026-12-04): with the repository public, its workflow logs are too, and the AWS account ID (kept out of the history) was in the CI runs' logs about 270 times each (the role ARNs, the ECR registry, the image pushes), as the repository variable `AWS_ACCOUNT_ID` isn't masked. The fix:
+  - The account ID becomes the repository secret `AWS_ACCOUNT_ID`, which GitHub shows as `***` in logs, along with anything holding it. `ci.yml`, `deploy-environment.yml` and `destroy.yml` read `secrets.AWS_ACCOUNT_ID` instead of `vars.AWS_ACCOUNT_ID`, and as `deploy-environment.yml` is called by `deploy.yml` and `promote.yml` (which pass on variables but not secrets), it declares the secret and they pass it; the comments in `ci.yml` and `deploy.yml` and the README say "secret".
+  - After a CI run on main passes with the secret: the variable is deleted, and the earlier runs whose logs hold the account ID (CI 47411686096, 47448547545 and 47458062084) are deleted (`gh run delete`); the Pages run has none and stays.
+  - **How to test:**
+    1. Set the secret (the command asks for the value): `gh secret set AWS_ACCOUNT_ID -R apsien/solvestar`
+    2. After the merge and push, wait for CI on main: `gh run list -R apsien/solvestar -L 3`. It passes, and its images job pushes (or finds the commit already in ECR).
+    3. Count the account ID in that run's logs, without printing it (replace `<run id>` with the run's ID from the list): `ID=$(aws sts get-caller-identity --profile solvestar --region us-east-2 --query Account --output text); gh run view <run id> -R apsien/solvestar --log | grep -c "$ID"`. It prints `0`.
+    4. After the variable and the old runs are deleted: `gh variable list -R apsien/solvestar` prints nothing, and `gh run list -R apsien/solvestar -L 20` shows only the Pages run and the new ones.
+  - **Not run:** Deploy to staging, Promote to production and Destroy, which would create or take down an environment; their workflow files are checked for valid YAML, and they read the secret the same way CI does.
+  - **Cost:** $0. No new dependencies.
 
 ### 5.1 Shadow mode and rollout stages
 

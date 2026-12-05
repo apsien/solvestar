@@ -3183,6 +3183,12 @@ The other items (assist and canary, the traffic simulator, release safety, the d
   - **Not run:** Deploy to staging, Promote to production and Destroy, which would create or take down an environment; their workflow files are checked for valid YAML, and they read the secret the same way CI does.
   - **Cost:** $0. No new dependencies.
   - **Results:** CI on main (run 47469561302) passed, its images pushed with the role from the secret, and the account ID appears 0 times in its logs (`***` in its place). The variable and the three earlier CI runs are deleted; the runs left are that CI run and the Pages run.
+- **Fix planned** (`fix/tour-note`, 2026-12-05): a line under the project page's "Take the tour" button, "A guided walk through the live deployment on AWS.", in the page's muted grey at 0.9rem, so a visitor knows the tour opens the running deployment rather than more of this page. The space above the GitHub section stays the same.
+  - **How to test:**
+    1. Open the page locally: `open /Users/srinivas/code/applied-ai-projects/claude/customer-support-agent/site/index.html`. Under the "Take the tour" button is the grey line "A guided walk through the live deployment on AWS."; the GitHub section follows with the same space as before. Switch the system to dark mode: the line is still readable. Narrow the window to phone width: the line wraps, centred, with no sideways scrolling.
+    2. After the merge and push, wait for the Pages run: `gh run list -R apsien/solvestar -w Pages -L 1`. It passes.
+    3. Check the live page: `curl -s https://solvestar.appliedaieng.com/ | grep -c "live deployment on AWS"`. It prints `1`. Open https://solvestar.appliedaieng.com in the browser and confirm the line looks the same there as it did locally in step 1.
+  - **Cost:** $0.
 
 ### 5.1 Shadow mode and rollout stages
 

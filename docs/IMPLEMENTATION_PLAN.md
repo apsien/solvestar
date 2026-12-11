@@ -3262,6 +3262,11 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 
 **Cost:** $0 (GoatCounter is free for a site like this; a donation is optional). No dependencies in the repository. About an hour, plus the account.
 
+**Results** (`feat/page-analytics`, merged `c0da05e` on 2026-12-11):
+- The page loads GoatCounter's `count.v5.js` (9 June 2025), its integrity hash checked against the downloaded file; nothing on the page changed visibly.
+- Tested: the page locally; live, the script on the page, a visit with `utm_source=test` in the dashboard, the owner's browser left out with `#toggle-goatcounter`, and the page unchanged with the script blocked.
+- **Found in the rollout:** the push's Pages run failed at `deploy-pages` on GitHub's side ("Fetching artifact metadata failed"), as after `fix/tour-note`; a fresh run (`gh workflow run pages.yml --ref main`) published it.
+
 ### 5.1 Shadow mode and rollout stages
 
 **Scope:** the first stage of the rollout the Project Plan describes (its shadow pilot): before the AI talks to a store's customers about something, it handles those conversations in the background while a person answers them, and SolveStar measures how often it would have done what the person did. A stage per store and intent, set by the store's admins in the console. `assist` (the AI drafts, a person approves before it's sent) and `canary` (a share of conversations autonomous) are the next item, 5.2. Previous item merged: 4.9 (`837c2cb`).

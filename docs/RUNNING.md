@@ -1,6 +1,6 @@
 # Starting and stopping SolveStar
 
-How to bring every part of SolveStar up and shut it all down, on this machine and on AWS, and how to check that nothing is left running. First-time setup (`.env`, `make install`, `make seed`) is in the [README's quick start](../README.md#quick-start); the AWS account's one-time setup is in the [README's AWS section](../README.md#aws).
+How to bring every part of SolveStar up and shut it all down, on this machine and on AWS, and how to check that nothing is left running. First-time setup (`.env`, `make install`, `make seed`) is in [DEVELOPMENT.md's quick start](DEVELOPMENT.md#quick-start); the AWS account's one-time setup is in [its AWS section](DEVELOPMENT.md#aws).
 
 ## On this machine
 

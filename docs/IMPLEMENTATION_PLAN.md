@@ -3228,6 +3228,10 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 
 **Cost:** $0, no new dependencies (the images are rendered with the video's existing Playwright setup, outside the repository). About half a day.
 
+**Results** (`docs/readme`, merged `d2c1250` on 2026-12-11):
+- Reviewed on GitHub on the branch before the merge; every relative link and image resolves, and every command from the old README is in the new README or `docs/DEVELOPMENT.md`.
+- **Changed in review:** the diagrams re-rendered with brighter text, lines, and arrows, at twice the size, each linked to its raw file for a full-size view.
+
 ### 4.15 Visitor counts for the project page
 
 **Scope:** count visits to the project page at `https://solvestar.appliedaieng.com` (4.13). A hosted counter, GoatCounter, does it with one script tag.

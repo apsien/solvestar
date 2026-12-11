@@ -2117,6 +2117,7 @@ Built in two parts, each on its own branch and merged separately:
 | 4.12 The home page | The star, name and tagline, links to the walkthrough video and the tour, what SolveStar does, the demo's stores as cards, and the console | A visitor sees what SolveStar is and can watch the video or take the tour from the first screen |
 | 4.13 The project page | A page at `solvestar.appliedaieng.com`, on GitHub Pages: the video, what SolveStar does, the demo's stores and sign-in, and links to the tour and the source | One link to the main page, up whether or not the demo is |
 | 4.14 The README | The README as an introduction: features, an architecture diagram, the main components, three flows with diagrams, the applied-AI pieces, the AWS deployment, the repository layout; the commands moved to `docs/DEVELOPMENT.md` | A reader learns what SolveStar does and how it is built from the README alone, and finds every command in `docs/DEVELOPMENT.md` |
+| 4.15 Visitor counts for the project page | GoatCounter on `solvestar.appliedaieng.com`: visitors, pages, referrers, campaign tags, countries, without cookies, up whether or not the demo is | The owner sees the project page's visits and where they came from |
 
 ### 4.1 Instrumentation: Done
 
@@ -3226,6 +3227,40 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 **Not included:** changes to the other docs beyond `RUNNING.md`'s pointer; the cards' HTML in the repository.
 
 **Cost:** $0, no new dependencies (the images are rendered with the video's existing Playwright setup, outside the repository). About half a day.
+
+### 4.15 Visitor counts for the project page
+
+**Scope:** count visits to the project page at `https://solvestar.appliedaieng.com` (4.13). A hosted counter, GoatCounter, does it with one script tag.
+
+**Acceptance criteria:**
+- A visit to the project page shows in GoatCounter's dashboard within a minute or so: the page, the referrer (the site, and the page on it, a visitor came from), `utm_` campaign tags when a link has them, the country, browser, system, and screen size.
+- The script is GoatCounter's versioned file, at least two weeks old, with a Subresource Integrity hash, so a changed file isn't run; if it's blocked or fails to load, the page works as before.
+- The owner's own visits can be left out (GoatCounter's `#toggle-goatcounter`, a setting kept in that browser).
+
+**Design:**
+- **The account** (the owner, once, with their email): a free GoatCounter site with the code `solvestar`, giving the dashboard `https://solvestar.goatcounter.com`. Settings: the site's domain `solvestar.appliedaieng.com`; nothing else changed.
+- **The page** (`site/index.html`): before `</body>`,
+  ```html
+  <script data-goatcounter="https://solvestar.goatcounter.com/count"
+          async src="https://gc.zgo.at/count.v<N>.js" crossorigin="anonymous"
+          integrity="sha384-<hash>"></script>
+  ```
+  with `<N>` and `<hash>` from GoatCounter's documentation for the chosen version (checked against the downloaded file).
+- **Docs:** the README's line about the project page unchanged; the Pages recipe in the notes gains a short section.
+
+**Decisions for approval:**
+1. GoatCounter, as it's easy to integrate: a free hosted counter and one script tag.
+2. A new third-party script on a public page: GoatCounter's, at a pinned version with an integrity hash.
+
+**How to test:**
+1. Open the page locally: `open /Users/srinivas/code/applied-ai-projects/claude/customer-support-agent/site/index.html`. It looks as before; GoatCounter doesn't count a page opened from a file, so nothing appears in the dashboard.
+2. After the merge and push, wait for the Pages run: `gh run list -R apsien/solvestar -w Pages -L 1`. It passes.
+3. Check the live page has the script: `curl -s https://solvestar.appliedaieng.com/ | grep -c "gc.zgo.at/count.v"`. It prints `1`.
+4. Open https://solvestar.appliedaieng.com/?utm_source=test in a private window (no ad blocker), then open https://solvestar.goatcounter.com: within a minute or two, a visit to `/` shows, with the campaign `test`.
+5. Leave your own visits out: in your usual browser, open https://solvestar.appliedaieng.com/#toggle-goatcounter and confirm the message that visits from this browser are no longer counted. Reload the page, and the dashboard's count doesn't change.
+6. Block the script (in the browser's developer tools, Network → right-click the `count.v` request → Block request URL) and reload: the page looks and works the same.
+
+**Cost:** $0 (GoatCounter is free for a site like this; a donation is optional). No dependencies in the repository. About an hour, plus the account.
 
 ### 5.1 Shadow mode and rollout stages
 

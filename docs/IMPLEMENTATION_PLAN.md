@@ -2116,6 +2116,7 @@ Built in two parts, each on its own branch and merged separately:
 | 4.11 A published password on the demo | One password for the demo's staff sign-ins (but the admin) and its inbox, set in `demo.tfvars` and shown on the tour and the home page; other environments unchanged | Visitors sign in and read codes without asking for a password; staging and production keep random passwords and show none |
 | 4.12 The home page | The star, name and tagline, links to the walkthrough video and the tour, what SolveStar does, the demo's stores as cards, and the console | A visitor sees what SolveStar is and can watch the video or take the tour from the first screen |
 | 4.13 The project page | A page at `solvestar.appliedaieng.com`, on GitHub Pages: the video, what SolveStar does, the demo's stores and sign-in, and links to the tour and the source | One link to the main page, up whether or not the demo is |
+| 4.14 The README | The README as an introduction: features, an architecture diagram, the main components, three flows with diagrams, the applied-AI pieces, the AWS deployment, the repository layout; the commands moved to `docs/DEVELOPMENT.md` | A reader learns what SolveStar does and how it is built from the README alone, and finds every command in `docs/DEVELOPMENT.md` |
 
 ### 4.1 Instrumentation: Done
 
@@ -3190,6 +3191,41 @@ The other items (assist and canary, the traffic simulator, release safety, the d
     3. Check the live page: `curl -s https://solvestar.appliedaieng.com/ | grep -c "live deployment on AWS"`. It prints `1`. Open https://solvestar.appliedaieng.com in the browser and confirm the line looks the same there as it did locally in step 1.
   - **Cost:** $0.
   - **Results:** tested locally (light, dark, phone width) and live. The push's Pages run failed at `deploy-pages` ("Deployment failed, try again later", GitHub's side); re-running that job can't work (the first attempt's artifact stays, so there are two named `github-pages`), and a fresh run started by hand (`gh workflow run pages.yml --ref main`) published it.
+
+### 4.14 The README
+
+**Scope:** the README rewritten as an introduction to SolveStar: what it does, how it is built, and where to read more, with the commands it holds today (setup, quick start, local services, the AWS commands, the command table) moved to a new `docs/DEVELOPMENT.md`. Today the README goes from one paragraph straight into a list of docs and a long quick start whose commands (`make run-api`, ...) mean little before the reader knows the parts.
+
+**Acceptance criteria:**
+- The README, top to bottom: what SolveStar is (with the project page and video); the main features; the architecture, as a diagram and a short table of the main components; three flows, each with a diagram (a question answered from the help center; a refund that needs approval; a hand-over to a person); the applied-AI pieces (the agent and its tools, RAG with its retrieval diagram, MCP, guardrails in code, evals, observability, shadow mode, durable workflows), each in a few lines with a link to its doc; the deployment on AWS; the repository layout (updated: `site/`, `loadtest/`, `config/mcp/`); a short "Running it" pointing to `docs/DEVELOPMENT.md`; the list of docs, last.
+- It describes and links: no section repeats a doc in full.
+- `docs/DEVELOPMENT.md` holds what the README's prerequisites, quick start, local services, simulated systems, AWS, and common commands sections hold today, unchanged in substance; `docs/RUNNING.md` points to it for first-time setup.
+- Every link and image in both files resolves; the diagrams render on GitHub in light and dark mode.
+
+**Design:**
+- **Diagrams:** the architecture and RAG retrieval diagrams are PNGs in `docs/images/`, rendered from the walkthrough video's cards (outside the repository) without the video's caption line, with brighter text, lines, and arrows than the video's, and at twice the size, so they're sharp when opened; each is a link to its full-size file. They are dark, which reads on GitHub's light and dark pages alike. The three flows are Mermaid sequence diagrams (GitHub draws them; text, so easy to keep current), simplified from `docs/FLOWS.md` F2, F5, and F4.
+- **Sources:** each section's facts come from the docs it links (DESIGN.md, ARCHITECTURE.md, FLOWS.md, RAG.md, EVALS.md, MCP.md, SHADOW_MODE.md, AWS_RESOURCES.md).
+
+**Decisions for approval:**
+1. PNGs from the video's cards for the architecture and RAG diagrams; Mermaid for the flows. The cards' HTML stays outside the repository, so a change to those two images is rendered there.
+2. The commands move to a new `docs/DEVELOPMENT.md` rather than into `docs/RUNNING.md` (which is about starting and stopping, not development commands).
+3. The README describes and links; details stay in the docs.
+
+**How to test:**
+1. Read the README on the branch on GitHub, where it renders as visitors see it: https://github.com/apsien/solvestar/blob/docs/readme/README.md (after the branch is pushed, with approval). The two images show, the three Mermaid flows are drawn, and it reads well with GitHub's theme set to light and to dark (Settings → Appearance).
+2. Read `docs/DEVELOPMENT.md` on the branch: https://github.com/apsien/solvestar/blob/docs/readme/docs/DEVELOPMENT.md. Every command the old README had is there.
+3. Check every relative link and image in both files resolves (prints nothing when all do):
+   ```
+   cd /Users/srinivas/code/applied-ai-projects/claude/customer-support-agent && for f in README.md docs/DEVELOPMENT.md; do d=$(dirname $f); grep -oE '\]\([^)]+\)' $f | sed -E 's/^\]\(//; s/\)$//; s/#.*//; s/\?.*//' | grep -vE '^(https?:|$)' | sort -u | while read p; do [ -e "$d/$p" ] || echo "$f: missing $p"; done; done
+   ```
+4. Check no command was lost (prints nothing when every `make` target the old README named is in the new README or DEVELOPMENT.md):
+   ```
+   cd /Users/srinivas/code/applied-ai-projects/claude/customer-support-agent && git show main:README.md | grep -oE 'make [a-z-]+' | sort -u | while read c; do cat README.md docs/DEVELOPMENT.md | grep -q "$c" || echo "missing: $c"; done
+   ```
+
+**Not included:** changes to the other docs beyond `RUNNING.md`'s pointer; the cards' HTML in the repository.
+
+**Cost:** $0, no new dependencies (the images are rendered with the video's existing Playwright setup, outside the repository). About half a day.
 
 ### 5.1 Shadow mode and rollout stages
 

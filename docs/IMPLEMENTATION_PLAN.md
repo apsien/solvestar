@@ -3216,7 +3216,7 @@ The other items (assist and canary, the traffic simulator, release safety, the d
 2. Read `docs/DEVELOPMENT.md` on the branch: https://github.com/apsien/solvestar/blob/docs/readme/docs/DEVELOPMENT.md. Every command the old README had is there.
 3. Check every relative link and image in both files resolves (prints nothing when all do):
    ```
-   cd /Users/srinivas/code/applied-ai-projects/claude/customer-support-agent && for f in README.md docs/DEVELOPMENT.md; do d=$(dirname $f); grep -oE '\]\([^)]+\)' $f | sed -E 's/^\]\(//; s/\)$//; s/#.*//' | grep -vE '^(https?:|$)' | sort -u | while read p; do [ -e "$d/$p" ] || echo "$f: missing $p"; done; done
+   cd /Users/srinivas/code/applied-ai-projects/claude/customer-support-agent && for f in README.md docs/DEVELOPMENT.md; do d=$(dirname $f); grep -oE '\]\([^)]+\)' $f | sed -E 's/^\]\(//; s/\)$//; s/#.*//; s/\?.*//' | grep -vE '^(https?:|$)' | sort -u | while read p; do [ -e "$d/$p" ] || echo "$f: missing $p"; done; done
    ```
 4. Check no command was lost (prints nothing when every `make` target the old README named is in the new README or DEVELOPMENT.md):
    ```

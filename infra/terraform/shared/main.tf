@@ -54,12 +54,24 @@ resource "aws_ecr_lifecycle_policy" "keep_recent" {
   for_each   = aws_ecr_repository.image
   repository = each.value.name
   policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "Keep the last 10 images"
-      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 10 }
-      action       = { type = "expire" }
-    }]
+    # A multi-arch push makes five entries (the tagged index, its x86 and ARM images, two
+    # attestations), so the count is of tagged images: about the last 20 pushes, so an
+    # environment's images outlive the pushes between its deploys. ECR won't expire an image an
+    # index still lists, so the untagged rule only clears what an expired index leaves behind.
+    rules = [
+      {
+        rulePriority = 1
+        description  = "Keep the last 20 tagged images"
+        selection    = { tagStatus = "tagged", tagPatternList = ["*"], countType = "imageCountMoreThan", countNumber = 20 }
+        action       = { type = "expire" }
+      },
+      {
+        rulePriority = 2
+        description  = "Expire untagged images a day after they're pushed"
+        selection    = { tagStatus = "untagged", countType = "sinceImagePushed", countUnit = "days", countNumber = 1 }
+        action       = { type = "expire" }
+      },
+    ]
   })
 }
 
